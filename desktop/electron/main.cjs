@@ -43,6 +43,7 @@ const {
 const {
   localRequestAllowed,
   normalizeLocalOrigin,
+  ownSiteExternalUrl,
   remoteRequestAllowed,
 } = require("./network-policy.cjs");
 const {
@@ -1243,7 +1244,12 @@ async function openWorkspace(
     }
   };
   workspaceView.setVisible(false);
-  workspaceView.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+  // 新开窗口的链接一律不在客户端里开；本工作区自己网站的 https 地址交给系统浏览器（见 ownSiteExternalUrl）。
+  workspaceView.webContents.setWindowOpenHandler(({ url }) => {
+    const target = ownSiteExternalUrl(url, profile.allowedOrigins);
+    if (target) void shell.openExternal(target).catch(() => {});
+    return { action: "deny" };
+  });
   workspaceView.webContents.on("will-navigate", (event, url) => {
     if (!allowedNavigation(url, profile.allowedOrigins)) event.preventDefault();
   });
