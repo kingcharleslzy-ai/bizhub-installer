@@ -1,25 +1,32 @@
+/* 颜色照新客户端的设计变量（biz-data-hub frontend/src/styles/tokens.css）：冷白／石墨灰底子，选中和主按钮只用黑白，点缀只有 532 绿。 */
 :root {
-  --shell-bg: #ececeb;
-  --shell-panel: #ffffff;
-  --shell-panel-solid: #ffffff;
-  --shell-panel-soft: #f5f4f1;
-  --shell-panel-blue: #f3f1eb;
-  --shell-text: #211f1b;
-  --shell-muted: #6d685f;
-  --shell-weak: #918b80;
-  --shell-line: #ddd9d0;
-  --shell-line-soft: #ebe8e1;
-  --shell-accent: #756747;
-  --shell-accent-hover: #3d372b;
-  --shell-accent-soft: #f1eee6;
-  --shell-action: #26221c;
-  --shell-action-hover: #15130f;
-  --shell-action-text: #ffffff;
-  --shell-shade: rgb(239 240 238 / 60%);
-  --preview-sidebar: #18150f;
-  --preview-sidebar-text: #d8d1c2;
-  --preview-surface: #f4f3ef;
-  --preview-panel: #fbfbf9;
+  --shell-bg: oklch(0.976 0.003 255);
+  --shell-panel: oklch(1 0 0);
+  --shell-panel-solid: oklch(1 0 0);
+  --shell-panel-soft: oklch(0.957 0.004 255);
+  --shell-panel-blue: oklch(0.957 0.004 255);
+  --shell-text: oklch(0.2 0.012 255);
+  --shell-muted: oklch(0.44 0.012 255);
+  --shell-weak: oklch(0.6 0.01 255);
+  --shell-line: oklch(0.925 0.005 255);
+  --shell-line-soft: oklch(0.957 0.004 255);
+  --shell-accent: oklch(0.36 0.012 255);
+  --shell-accent-hover: oklch(0.2 0.012 255);
+  --shell-accent-soft: oklch(0.957 0.004 255);
+  --shell-action: oklch(0.2 0.012 255);
+  --shell-action-hover: oklch(0.32 0.012 255);
+  --shell-action-text: oklch(0.99 0 0);
+  --shell-shade: oklch(0.976 0.003 255 / 0.62);
+  --shell-beam: oklch(0.62 0.17 150);
+  --shell-danger: oklch(0.5 0.18 27);
+  --shell-danger-bg: oklch(0.955 0.035 25);
+  --shell-danger-line: oklch(0.85 0.06 25);
+  --shell-shadow: oklch(0.2 0.01 255 / 0.12);
+  --preview-sidebar: oklch(0.976 0.003 255);
+  --preview-sidebar-text: oklch(0.44 0.012 255);
+  --preview-sidebar-selected: oklch(0.2 0.012 255 / 0.07);
+  --preview-surface: oklch(1 0 0);
+  --preview-panel: oklch(1 0 0);
   color: var(--shell-text);
   background: var(--shell-bg);
   font-family: Inter, ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
@@ -28,27 +35,33 @@
 }
 
 :root[data-theme="dark"] {
-  --shell-bg: #11100d;
-  --shell-panel: #1e1c18;
-  --shell-panel-solid: #1e1c18;
-  --shell-panel-soft: #26231e;
-  --shell-panel-blue: #25221c;
-  --shell-text: #f2efe8;
-  --shell-muted: #bdb6aa;
-  --shell-weak: #8f887d;
-  --shell-line: #403b33;
-  --shell-line-soft: #312e28;
-  --shell-accent: #c1ad78;
-  --shell-accent-hover: #e0d1a5;
-  --shell-accent-soft: #302b22;
-  --shell-action: #e7e0d1;
-  --shell-action-hover: #f4efe5;
-  --shell-action-text: #1c1914;
-  --shell-shade: rgb(10 9 7 / 58%);
-  --preview-sidebar: #0e0d0b;
-  --preview-sidebar-text: #c7c0b3;
-  --preview-surface: #181612;
-  --preview-panel: #211f1a;
+  --shell-bg: oklch(0.163 0.006 255);
+  --shell-panel: oklch(0.195 0.007 255);
+  --shell-panel-solid: oklch(0.195 0.007 255);
+  --shell-panel-soft: oklch(0.238 0.008 255);
+  --shell-panel-blue: oklch(0.238 0.008 255);
+  --shell-text: oklch(0.955 0.004 255);
+  --shell-muted: oklch(0.76 0.008 255);
+  --shell-weak: oklch(0.6 0.01 255);
+  --shell-line: oklch(1 0 0 / 0.075);
+  --shell-line-soft: oklch(1 0 0 / 0.05);
+  --shell-accent: oklch(0.84 0.008 255);
+  --shell-accent-hover: oklch(1 0 0);
+  --shell-accent-soft: oklch(0.238 0.008 255);
+  --shell-action: oklch(0.955 0.004 255);
+  --shell-action-hover: oklch(1 0 0);
+  --shell-action-text: oklch(0.18 0.01 255);
+  --shell-shade: oklch(0.163 0.006 255 / 0.6);
+  --shell-beam: oklch(0.78 0.17 150);
+  --shell-danger: oklch(0.78 0.12 25);
+  --shell-danger-bg: oklch(0.55 0.18 27 / 0.22);
+  --shell-danger-line: oklch(0.55 0.18 27 / 0.5);
+  --shell-shadow: oklch(0 0 0 / 0.4);
+  --preview-sidebar: oklch(0.163 0.006 255);
+  --preview-sidebar-text: oklch(0.6 0.01 255);
+  --preview-sidebar-selected: oklch(1 0 0 / 0.085);
+  --preview-surface: oklch(0.163 0.006 255);
+  --preview-panel: oklch(0.195 0.007 255);
 }
 
 * { box-sizing: border-box; }
@@ -78,18 +91,18 @@ button { -webkit-app-region: no-drag; }
   justify-content: space-between;
   height: 36px;
   padding: 0 14px;
-  color: #f5ead0;
-  background: #272319;
+  color: var(--shell-action-text);
+  background: var(--shell-action);
   font-size: 11px;
   -webkit-app-region: drag;
 }
 .guest-banner.mac { padding-left: 86px; }
 .guest-banner button {
   padding: 4px 9px;
-  border: 1px solid #756542;
+  border: 1px solid currentColor;
   border-radius: 6px;
-  color: #f5ead0;
-  background: #393121;
+  color: var(--shell-action-text);
+  background: transparent;
   cursor: pointer;
 }
 
@@ -145,19 +158,14 @@ button { -webkit-app-region: no-drag; }
   padding: 30px 18px;
   color: var(--preview-sidebar-text);
   background: var(--preview-sidebar);
+  border-right: 1px solid var(--shell-line);
 }
 .preview-brand { display: flex; align-items: center; gap: 11px; margin: 8px 6px 38px; }
-.preview-brand > span {
-  display: grid;
-  width: 32px;
-  height: 32px;
-  place-items: center;
-  border: 1px solid rgb(255 255 255 / 16%);
-  border-radius: 8px;
-  background: #3a3221;
-  font-size: 11px;
-}
-.preview-nav-label { margin: 0 12px 12px; color: #8f8268; font-size: 10px; letter-spacing: .12em; }
+.preview-brand { color: var(--shell-text); }
+.preview-brand svg { width: 26px; height: 28px; }
+.preview-brand .logo-ink { fill: currentColor; stroke: currentColor; }
+.preview-brand .logo-beam { fill: var(--shell-beam); }
+.preview-nav-label { margin: 0 12px 12px; color: var(--shell-weak); font-size: 10px; letter-spacing: .12em; }
 .preview-nav, .preview-sidebar-foot {
   display: flex;
   align-items: center;
@@ -168,7 +176,7 @@ button { -webkit-app-region: no-drag; }
   border-radius: 8px;
   font-size: 13px;
 }
-.preview-nav.active { color: #fff; background: #2b271e; }
+.preview-nav.active { color: var(--shell-text); background: var(--preview-sidebar-selected); }
 .preview-nav i, .preview-sidebar-foot i {
   width: 14px;
   height: 14px;
@@ -198,7 +206,7 @@ button { -webkit-app-region: no-drag; }
 .preview-table-row span:nth-child(1) { width: 65%; }
 .preview-table-row span:nth-child(2) { width: 88%; }
 .preview-table-row span:nth-child(3) { width: 72%; }
-.preview-table-row span:nth-child(4) { width: 55%; background: #c7b276; }
+.preview-table-row span:nth-child(4) { width: 55%; background: var(--shell-beam); opacity: .5; }
 
 .login-panel {
   z-index: 1;
@@ -211,7 +219,7 @@ button { -webkit-app-region: no-drag; }
   border: 1px solid var(--shell-line);
   border-radius: 13px;
   background: var(--shell-panel);
-  box-shadow: 0 20px 54px rgb(24 22 18 / 20%);
+  box-shadow: 0 20px 54px var(--shell-shadow);
   animation: login-enter 320ms cubic-bezier(.2, .75, .25, 1) both;
 }
 
@@ -311,8 +319,7 @@ button:focus-visible { outline: 3px solid color-mix(in srgb, var(--shell-accent)
 .local-create form { display: grid; gap: 11px; }
 .form-actions { display: flex; justify-content: flex-end; gap: 8px; }
 .form-actions .primary-button { padding: 0 14px; }
-.error-message { margin: 14px 0 0; padding: 10px 11px; border: 1px solid #d8a9a3; border-radius: 8px; color: #9b382f; background: #fff4f2; font-size: 11px; line-height: 1.45; }
-:root[data-theme="dark"] .error-message { border-color: #744a46; color: #f0aaa3; background: #382421; }
+.error-message { margin: 14px 0 0; padding: 10px 11px; border: 1px solid var(--shell-danger-line); border-radius: 8px; color: var(--shell-danger); background: var(--shell-danger-bg); font-size: 11px; line-height: 1.45; }
 
 .update-row {
   display: flex;

@@ -232,18 +232,23 @@ onBeforeUnmount(() => {
 
       <div class="workspace-backdrop" aria-hidden="true">
         <aside class="preview-sidebar">
-          <div class="preview-brand"><span>BH</span><b>BizHub BOS</b></div>
+          <div class="preview-brand">
+            <svg viewBox="10 6 84 90" aria-hidden="true"><path class="logo-ink" d="M18 14H50a15 15 0 0 1 0 30H18Z" fill="none" style="fill:none" stroke-width="8"/><path class="logo-ink" d="M14 54H66a19 19 0 0 1 0 38H14Z" stroke="none"/><rect class="logo-beam" x="76" y="10" width="14" height="14"/></svg>
+            <b>BizHub BOS</b>
+          </div>
+          <div class="preview-nav active"><i></i><span>工作台</span></div>
+          <div class="preview-nav"><i></i><span>公司动态</span></div>
           <div class="preview-nav-label">业务</div>
-          <div class="preview-nav active"><i></i><span>经营概览</span></div>
-          <div class="preview-nav"><i></i><span>采购</span></div>
+          <div class="preview-nav"><i></i><span>生长</span></div>
+          <div class="preview-nav"><i></i><span>加工</span></div>
           <div class="preview-nav"><i></i><span>销售</span></div>
+          <div class="preview-nav"><i></i><span>采购</span></div>
           <div class="preview-nav"><i></i><span>库存</span></div>
-          <div class="preview-nav"><i></i><span>基础资料</span></div>
           <div class="preview-sidebar-foot"><i></i><span>设置</span></div>
         </aside>
         <section class="preview-workspace">
           <header class="preview-toolbar">
-            <div><b>经营概览</b><span>业务工作台</span></div>
+            <div><b>工作台</b><span>要你处理的、异常、关注</span></div>
             <div class="preview-search"></div>
           </header>
           <div class="preview-summary">
