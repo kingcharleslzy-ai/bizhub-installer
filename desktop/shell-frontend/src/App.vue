@@ -102,7 +102,7 @@ const updateLabel = computed(() => {
   if (state.value.updateStatus === "installing") return "正在重启更新…";
   if (state.value.updateStatus === "error") return "暂时无法检查更新";
   if (state.value.updateStatus === "up-to-date") return "已是最新版本";
-  return state.value.appVersion ? `客户端 ${state.value.appVersion}` : "BizHub Desktop";
+  return state.value.appVersion ? `客户端 ${state.value.appVersion}` : "BizHub BOS";
 });
 const updateAttention = computed(() => (
   ["available", "downloading", "downloaded", "installing"].includes(state.value.updateStatus)
