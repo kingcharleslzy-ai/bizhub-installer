@@ -81,6 +81,8 @@ module.exports = {
     afterCopyExtraResources: [relinkRuntimeSymlinks],
     ignore: [
       /^\/\.runtime-venv($|\/)/,
+      // 图标源文件只在打包时用（icon、setupIcon），不进程序包。
+      /^\/assets($|\/)/,
       /^\/config($|\/)/,
       /^\/electron-windows-sign\.log$/,
       /^\/forge\.config\.cjs$/,

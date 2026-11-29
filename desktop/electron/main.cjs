@@ -490,8 +490,9 @@ function showAttentionNotification(input) {
   return { status: "shown" };
 }
 
-// 应用图标：打进安装包里的名片标志（assets/icon.png），窗口和托盘都用它。
-const APP_ICON_PATH = path.join(__dirname, "..", "assets", "icon.png");
+// 托盘图标：名片上那个标志缩成 32 像素直接写在这里（程序包里只放名单上的文件）；
+// 窗口和程序本身的图标由打包时写进去（forge 的 icon），不用在这里给。
+const TRAY_ICON_PNG = "iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAAEhUlEQVR42sVXTWwbRRT+ZnbWm6TJNoldUBt+mkrkBjmgpheKoKhphYREBRduIEiapFSqQJSKvwMHJAhRD0gVBQnEDYwqTiQNlRIQVyMq5JI0JfykSYWatGpie+3d+Xkc1nbtxLFNk8BbjezdnZ33zXvfe/MeUCJExIjIwhYJEVlExEqfiVLljDECoGcXFu67e3v7AcvmXVoZB2QAxv+ltvAbSwhfGzWzfDM7wRibW6WrbOfs7NmEnUplPggCmaZNFilVOpXKDicSCZsxhqIliIjF43ErmUxGvKz/bek3mzyIiMjzcmPJZDISj8dDdxR8nkpl3s/P8YnI0OaLya9NqVRmuMAJAMDVq0v3SKlyRKQqKTfGVB1rNYXXOiCUlMqfn79xLwBwAHDdhl4hLAcAAWCr+cQYqzq01uXz81cFYQBICCvius6hYhQIYXXlla8R3/fheVkIW6xZkghoaWmGZd2OXGkU0jILAGgSDXAsu2KMWJbVVQRAgL1650opCCFw7tw3OHnqTQjbRhAEZVYhIsRiUQz092Fg4CUwMEwu/IyhH0egSeO9nn4898BBKKMheFl6YcRgl+WB9SSby+H64iIGB/rhui7ImFB5uBFcvPgLjg0N4u/F63j3nbeQDjKYXZ4HSGM5yNRMFzUBcM5h2zbefuMUYjtiFee8fPwEPhw5jeN9/djd1oGnd+8HMWCPu6toraqSzmRHSmI/nzjCv599/gU1NrfR1NQ0+X5A2WyOfD8g3w/I8zySUlEi8RPxyDYaHRuvKycREaW97Om6LFCQ5uZmRCKrCRXeT01fBhFhRywaElErWJyHUQK2URcwCCHw2+wsfN+HMQaccxARiAjJS7/ixCuv4dH9j6C7+yEQEQS3apu9XgCel0Xq1iKefOoIlFRr3such4d7evDxmY/AOYcxpiws7xhAYZFDvQfx5Vdfw3EcENHq4xUdHbuwr2dv2fOClTbFArfjPkw8Zc84w/z8AqanL0NKiVgshgOPPwbXbQER1eWGdQForSGEwPh3FzA0eBTb3ChkBRcwBnBugfGQbns6O/HpJ2ewr2dvXZaoaYGmpka4bXchFotCKb1e9ZEHw/HX3Bz6+ofww+QFtLZur2mJmo4yhqCUglI6/1tpaCilIaVEW1sbZn//AxOT34MxBmNM9SjbgroPjAFLSzeK9xsmYenRW3temL67ux8sumVDAIwhSCkhpYJSsqpyIsLi0hJefOH5Igkta4MAGhocRKNRtLe3ViFhnrCNjTg2eBSvn3y1vkOoAIABcnVBIkSI7dlnjuDw4V5wxterWYq+Ds+LSF1UYQRZBBBofaUJlU8Nx3HgOE7dJNRag+cPomp0CbS+UgSQDnLjzbrBF5YlKtWFtZhcKYVXSRhMaR1kpH8epaXxSioz/F+V5SsrmZGi7rAxobAx8XJjW96Y5Pzzo6MzDhHxsu6IMYZEImGnMtlhKdVWtGaZdDozEo8nIwWdKPV1acN47drN+1238QnLFl1klGPozrIiB8As4WupZhZTtyY6d+78s2Jz+n+25/8ArkgYa3oMokMAAAAASUVORK5CYII=";
 
 function createAttentionBadgeIcon() {
   const size = 16;
@@ -2418,7 +2419,7 @@ function showMainWindow() {
 
 function createWindowsTrayIcon() {
   // 托盘图标和应用图标同一个标志（名片那个），缩到托盘大小。
-  return nativeImage.createFromPath(APP_ICON_PATH).resize({ width: 16, height: 16, quality: "best" });
+  return nativeImage.createFromDataURL(`data:image/png;base64,${TRAY_ICON_PNG}`).resize({ width: 16, height: 16, quality: "best" });
 }
 
 function installBackgroundTray() {
@@ -2449,7 +2450,6 @@ async function createMainWindow() {
     autoHideMenuBar: process.platform === "win32",
     backgroundColor: publicDesktopPreferences().effectiveTheme === "dark" ? "#15191d" : "#f4f6f8",
     title: "BizHub BOS",
-    icon: APP_ICON_PATH,
     ...(process.platform === "darwin" ? {
       titleBarStyle: "hiddenInset",
       trafficLightPosition: { x: 12, y: 13 },
