@@ -550,6 +550,8 @@ try {
       response.end(`${JSON.stringify({
         schema_version: "bizhub.desktop-workspace-directory-response.v1",
         workspaces: [issueEnvelope()],
+        // 要了才给这个账号登 ERPNext 用的账号名（和登录框里的账号名不同）。
+        ...(parsed.include_erpnext_user === true ? { erpnext_user: "synthetic.operator@example.invalid" } : {}),
       })}\n`);
     });
   });
@@ -790,6 +792,7 @@ try {
     || directoryRequests[0].includes("password")
     || cloudLoginRequests.length !== 1
     || JSON.parse(cloudLoginRequests[0]).pwd !== "correct-cloud-password"
+    || JSON.parse(cloudLoginRequests[0]).usr !== "synthetic.operator@example.invalid"
   ) {
     fail("desktop_account_flow_credential_routing_invalid");
   }

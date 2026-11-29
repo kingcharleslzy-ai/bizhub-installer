@@ -171,7 +171,9 @@ test("sends only the account identifier and returns verified workspaces", async 
   assert.deepEqual(JSON.parse(request.init.body), {
     schema_version: DIRECTORY_REQUEST_SCHEMA,
     account_id: "charles.example",
+    include_erpnext_user: true,
   });
+  assert.equal(result.erpnextUser, null);
   assert.equal(request.init.body.includes("password"), false);
   assert.equal(request.init.redirect, "error");
 });

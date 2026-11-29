@@ -1685,7 +1685,7 @@ async function lookupAccount(input, generation = accountLookupGeneration.begin()
       });
     });
     return accountLookupGeneration.isCurrent(generation)
-      ? { status: result.status, profiles: resolvedProfiles }
+      ? { status: result.status, profiles: resolvedProfiles, erpnextUser: result.erpnextUser || null }
       : null;
   } catch (error) {
     accountLookupGeneration.commit(generation, () => {
@@ -1744,7 +1744,8 @@ async function loginEnterprise(input, generation = accountLookupGeneration.begin
     const authenticatedSession = await openWorkspace(
       profile,
       workspace.partitionName,
-      { password: normalized.password, accountId: normalized.accountId, isCurrent },
+      // 登 ERPNext 用账号目录给的 ERPNext 账号名；目录没给时用登录框里的账号名。
+      { password: normalized.password, accountId: lookup.erpnextUser || normalized.accountId, isCurrent },
     );
     if (!isCurrent()) return workspaceState;
     let rememberError = "";
