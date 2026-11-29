@@ -1,5 +1,5 @@
 import { execFileSync, spawn } from "node:child_process";
-import { generateKeyPairSync, sign } from "node:crypto";
+import { generateKeyPairSync, randomBytes, sign } from "node:crypto";
 import { createServer } from "node:https";
 import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -35,15 +35,6 @@ const rememberedSessionSmokeSupported = !(
 
 function fail(code, detail = "") {
   throw new Error(detail ? `${code}:${detail}` : code);
-}
-
-function jwtWithExpiry(expiresAtSeconds) {
-  return [
-    Buffer.from(JSON.stringify({ alg: "HS256", typ: "JWT" })).toString("base64url"),
-    Buffer.from(JSON.stringify({ exp: expiresAtSeconds, sub: "dashboard-operator" }))
-      .toString("base64url"),
-    "synthetic-signature",
-  ].join(".");
 }
 
 async function unusedPort() {
@@ -198,8 +189,8 @@ const directoryRequests = [];
 const cloudLoginRequests = [];
 const nativeWindowRoundtrips = [];
 let cloudLogoutRequests = 0;
-let cloudLogoutAuthorization = "";
-let syntheticSessionToken = "";
+// 假工作区的 ERPNext 会话凭证（sid）：只在这次冒烟里用。
+const syntheticSid = randomBytes(16).toString("hex");
 const issuedWorkspaceExpiries = [];
 let cacheMarkerRequests = 0;
 let macosFixture = null;
@@ -364,7 +355,6 @@ try {
   ], { stdio: "ignore" });
   const directoryPort = await unusedPort();
   const now = Date.now();
-  syntheticSessionToken = jwtWithExpiry(Math.floor(now / 1000) + 3600);
   const workspaceOrigin = `https://127.0.0.1:${directoryPort}`;
   const { privateKey, publicKey } = generateKeyPairSync("ed25519");
   const keyId = "desktop-account-smoke-key";
@@ -470,14 +460,11 @@ try {
       response.end(`<!doctype html><html><body><main id="workspace-status">Workspace Login</main>
         <button id="workspace-logout" type="button">退出账号</button>
         <script>
-          if (localStorage.getItem("token")) {
-            document.getElementById("workspace-status").textContent = "Workspace Ready";
-          }
+          fetch("/api/method/bizhub_erp.api.desktop_boot", { credentials: "include" }).then((response) => {
+            if (response.ok) document.getElementById("workspace-status").textContent = "Workspace Ready";
+          });
           document.getElementById("workspace-logout").addEventListener("click", () => {
-            localStorage.removeItem("bizhub_access_profile");
-            localStorage.removeItem("bizhub_account_name");
-            localStorage.removeItem("token");
-            void fetch("/api/auth/logout", {
+            void fetch("/api/method/logout", {
               method: "POST",
               credentials: "include",
               keepalive: true,
@@ -495,40 +482,40 @@ try {
       response.end(`cache-marker-${cacheMarkerRequests}`);
       return;
     }
-    if (request.method === "POST" && requestUrl.pathname === "/api/auth/login") {
+    // 假 ERPNext：自带登录设 sid 会话凭证，桌面版启动读口认它，自带退出把它换成 Guest。
+    if (request.method === "POST" && requestUrl.pathname === "/api/method/login") {
       const chunks = [];
       request.on("data", (chunk) => chunks.push(chunk));
       request.on("end", () => {
         const body = Buffer.concat(chunks).toString("utf8");
         cloudLoginRequests.push(body);
         const parsed = JSON.parse(body);
-        if (parsed.password !== "correct-cloud-password") {
+        if (parsed.pwd !== "correct-cloud-password") {
           response.writeHead(401, { "Content-Type": "application/json" });
-          response.end(`${JSON.stringify({ detail: "密码错误" })}\n`);
+          response.end(`${JSON.stringify({ message: "Invalid Login. Try again." })}\n`);
           return;
         }
         response.writeHead(200, {
           "Content-Type": "application/json",
-          "Set-Cookie": "bizhub_auth=synthetic-cookie; HttpOnly; Secure; SameSite=Lax; Path=/",
+          "Set-Cookie": `sid=${syntheticSid}; Max-Age=3600; HttpOnly; Secure; SameSite=Lax; Path=/`,
         });
-        response.end(`${JSON.stringify({
-          token: syntheticSessionToken,
-          account_name: "Synthetic Operator",
-          roles: ["admin"],
-          permissions: ["dashboard.read"],
-          access_profile_version: 1,
-        })}\n`);
+        response.end(`${JSON.stringify({ message: "Logged In", full_name: "Synthetic Operator" })}\n`);
       });
       return;
     }
-    if (request.method === "POST" && requestUrl.pathname === "/api/auth/logout") {
+    if (request.method === "GET" && requestUrl.pathname === "/api/method/bizhub_erp.api.desktop_boot") {
+      const signedIn = String(request.headers.cookie || "").split(/;\s*/).includes(`sid=${syntheticSid}`);
+      response.writeHead(signedIn ? 200 : 403, { "Content-Type": "application/json" });
+      response.end(signedIn ? "{\"message\":{\"user\":\"synthetic@example.invalid\"}}\n" : "{}\n");
+      return;
+    }
+    if (request.method === "POST" && requestUrl.pathname === "/api/method/logout") {
       cloudLogoutRequests += 1;
-      cloudLogoutAuthorization = String(request.headers.authorization || "");
       response.writeHead(200, {
         "Content-Type": "application/json",
-        "Set-Cookie": "bizhub_auth=; Max-Age=0; HttpOnly; Secure; SameSite=Lax; Path=/",
+        "Set-Cookie": "sid=Guest; HttpOnly; Secure; SameSite=Lax; Path=/",
       });
-      response.end("{\"ok\":true}\n");
+      response.end("{}\n");
       return;
     }
     if (request.method !== "POST" || requestUrl.pathname !== "/v1/desktop/workspaces/resolve") {
@@ -802,7 +789,7 @@ try {
     directoryRequests.length !== 1
     || directoryRequests[0].includes("password")
     || cloudLoginRequests.length !== 1
-    || JSON.parse(cloudLoginRequests[0]).password !== "correct-cloud-password"
+    || JSON.parse(cloudLoginRequests[0]).pwd !== "correct-cloud-password"
   ) {
     fail("desktop_account_flow_credential_routing_invalid");
   }
@@ -813,16 +800,14 @@ try {
   {
     const workspaceCdp = await workspaceCdpClient();
     const state = await evaluate(workspaceCdp, `(async () => ({
-      text: document.body.innerText,
+      boot: await fetch("/api/method/bizhub_erp.api.desktop_boot").then((response) => response.status),
       token: localStorage.getItem("token"),
-      profile: localStorage.getItem("bizhub_access_profile"),
       desktopInfo: await window.bizhubDesktop?.getInfo()
     }))()`);
     workspaceCdp.close();
     if (
-      !state.text.includes("Workspace Ready")
-      || state.token !== syntheticSessionToken
-      || !state.profile?.includes("dashboard.read")
+      state.boot !== 200
+      || state.token !== null
       || state.desktopInfo?.schemaVersion !== "bizhub.desktop-cloud-info.v1"
       || state.desktopInfo?.mode !== "cloud"
       || state.desktopInfo?.appVersion !== packageJson.version
@@ -1072,7 +1057,7 @@ try {
     const rememberedSessionBytes = await readFile(rememberedSessionPath, "utf8");
     if (
       !rememberedSessionBytes.includes("charles.example")
-      || rememberedSessionBytes.includes(syntheticSessionToken)
+      || rememberedSessionBytes.includes(syntheticSid)
       || !rememberedSessionBytes.includes("bizhub.desktop-encrypted-session.v1")
       || rememberedSessionBytes.includes("correct-cloud-password")
     ) {
@@ -1116,14 +1101,14 @@ try {
       const restartedSession = await evaluate(workspaceCdp, `(async () => ({
         cookie: document.cookie,
         storage: localStorage.getItem("w1_session"),
-        token: localStorage.getItem("token"),
+        boot: await fetch("/api/method/bizhub_erp.api.desktop_boot").then((response) => response.status),
         cache: await fetch("/cache-marker").then((response) => response.text()),
       }))()`);
       workspaceCdp.close();
       if (
         restartedSession.cookie.includes("w1_session=remembered")
         || restartedSession.storage !== null
-        || restartedSession.token !== syntheticSessionToken
+        || restartedSession.boot !== 200
         || cacheMarkerRequests !== cacheRequestsBeforeRestart + 1
       ) {
         fail("desktop_account_flow_cross_restart_auto_login_invalid");
@@ -1152,10 +1137,7 @@ try {
     if (!signedOutAccount || signedOutAccount.session !== null) {
       fail("desktop_account_flow_forget_did_not_clear_session");
     }
-    if (
-      cloudLogoutRequests !== 1
-      || cloudLogoutAuthorization !== ""
-    ) {
+    if (cloudLogoutRequests !== 1) {
       fail("desktop_account_flow_cloud_logout_missing");
     }
   } else {

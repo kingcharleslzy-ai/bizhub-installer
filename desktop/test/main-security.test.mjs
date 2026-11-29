@@ -38,7 +38,6 @@ test("remote content uses the hardened WebContentsView boundary", async () => {
     "clearStorageData",
     "clearCache",
     "cloudLoginScript",
-    "sessionStorageScript",
     "saveDesktopAccount",
     "safeStorage",
     "clearAccountSession",

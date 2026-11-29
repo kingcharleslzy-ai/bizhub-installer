@@ -37,29 +37,6 @@ function validateStringList(value, code) {
   return [...value];
 }
 
-function cloudTokenExpiresAt(token) {
-  if (
-    typeof token !== "string"
-    || token.length < 20
-    || token.length > 8192
-    || !/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(token)
-  ) {
-    fail("desktop_remembered_session_invalid");
-  }
-  try {
-    const payload = JSON.parse(Buffer.from(token.split(".")[1], "base64url").toString("utf8"));
-    if (!Number.isSafeInteger(payload.exp) || payload.exp < 1) {
-      fail("desktop_remembered_session_invalid");
-    }
-    return payload.exp * 1000;
-  } catch (error) {
-    if (error instanceof Error && error.message === "desktop_remembered_session_invalid") {
-      throw error;
-    }
-    fail("desktop_remembered_session_invalid");
-  }
-}
-
 function localTokenPayload(token) {
   if (
     typeof token !== "string"
@@ -97,39 +74,31 @@ function localTokenPayload(token) {
   }
 }
 
-// 同一次登录顺带登上的 ERPNext 会话凭证（可选）：格式不对就整份不认；过期了只丢掉这一项，老系统照常自动登录。
-function validateErpnextSession(value, now) {
+// 云端工作区的登录凭证就是 ERPNext 的会话凭证（网址上的 sid，会过期、可在 ERPNext 里撤销）。格式不对整份不认。
+function validateErpnextSession(value) {
   exactKeys(value, ["expiresAt", "sid"], "desktop_remembered_session_invalid");
   const sid = String(value.sid || "");
   const expiresAt = Number(value.expiresAt);
   if (!/^[A-Za-z0-9]{16,256}$/.test(sid) || !Number.isFinite(expiresAt)) fail("desktop_remembered_session_invalid");
-  return expiresAt > now + 30_000 ? { expiresAt, sid } : null;
+  return { expiresAt, sid };
 }
 
-function validateCloudSession(value, { now = Date.now(), allowExpired = false } = {}) {
-  const hasErpnext = value && typeof value === "object" && Object.prototype.hasOwnProperty.call(value, "erpnext");
-  exactKeys(
-    value,
-    ["accessProfileVersion", "accountName", "permissions", "roles", "token", ...(hasErpnext ? ["erpnext"] : [])],
-    "desktop_remembered_session_invalid",
-  );
-  const erpnext = hasErpnext ? validateErpnextSession(value.erpnext, now) : null;
+// 记住的云端登录只存显示名和 ERPNext 会话凭证。0.1.30 及以前记住的还带着老后台的令牌和权限：
+// 只取其中的 ERPNext 会话接着用、老令牌丢掉；里面没有 ERPNext 会话的，当作过期，要再输一次密码。
+const LEGACY_CLOUD_SESSION_KEYS = ["accessProfileVersion", "accountName", "permissions", "roles", "token"];
+
+function validateCloudSession(value, { now = Date.now() } = {}) {
+  const has = (key) => value && typeof value === "object" && Object.prototype.hasOwnProperty.call(value, key);
+  if (has("token")) {
+    exactKeys(value, [...LEGACY_CLOUD_SESSION_KEYS, ...(has("erpnext") ? ["erpnext"] : [])], "desktop_remembered_session_invalid");
+  } else {
+    exactKeys(value, ["accountName", "erpnext"], "desktop_remembered_session_invalid");
+  }
   const accountName = String(value.accountName || "").trim();
-  if (!accountName || accountName.length > 128 || Number(value.accessProfileVersion) !== 1) {
-    fail("desktop_remembered_session_invalid");
-  }
-  const token = String(value.token || "");
-  if (!allowExpired && cloudTokenExpiresAt(token) <= now + 30_000) {
-    fail("desktop_remembered_session_expired");
-  }
-  return {
-    accessProfileVersion: 1,
-    accountName,
-    permissions: validateStringList(value.permissions, "desktop_remembered_session_invalid"),
-    roles: validateStringList(value.roles, "desktop_remembered_session_invalid"),
-    token,
-    ...(erpnext ? { erpnext } : {}),
-  };
+  if (!accountName || accountName.length > 128) fail("desktop_remembered_session_invalid");
+  const erpnext = has("erpnext") ? validateErpnextSession(value.erpnext) : null;
+  if (!erpnext || erpnext.expiresAt <= now + 30_000) fail("desktop_remembered_session_expired");
+  return { accountName, erpnext };
 }
 
 function validateLocalSession(value, { now = Date.now(), allowExpired = false } = {}) {
@@ -606,7 +575,6 @@ module.exports = {
   saveRememberedSession,
   savedAccountsFilePath,
   setActiveAccount,
-  tokenExpiresAt: cloudTokenExpiresAt,
   validateCloudSession,
   validateLocalSession,
   validateRememberedSession,
