@@ -59,6 +59,8 @@ module.exports = {
     appCategoryType: "public.app-category.business",
     asar: true,
     executableName: "BizHub Desktop",
+    // 图标用名片上那个标志（白底黑色 B 形、右上 532 绿方块），macOS 取 icon.icns、Windows 取 icon.ico。
+    icon: "assets/icon",
     ...(windowsSigning ? {
       windowsSign: windowsSigning,
     } : {}),
@@ -107,6 +109,7 @@ module.exports = {
       config: {
         name: "bizhub_desktop",
         setupExe: "BizHub-Desktop-Setup-x64.exe",
+        setupIcon: "assets/icon.ico",
         noMsi: true,
         ...(windowsSigning ? { windowsSign: windowsSigning } : {}),
       },

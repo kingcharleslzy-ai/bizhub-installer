@@ -490,6 +490,9 @@ function showAttentionNotification(input) {
   return { status: "shown" };
 }
 
+// 应用图标：打进安装包里的名片标志（assets/icon.png），窗口和托盘都用它。
+const APP_ICON_PATH = path.join(__dirname, "..", "assets", "icon.png");
+
 function createAttentionBadgeIcon() {
   const size = 16;
   const pixels = Buffer.alloc(size * size * 4);
@@ -517,7 +520,7 @@ function applyAttentionBadge(count) {
         mainWindow.setOverlayIcon(null, "");
       }
     }
-    backgroundTray?.setToolTip(count > 0 ? `BizHub Desktop（${count} 件要你处理）` : "BizHub Desktop");
+    backgroundTray?.setToolTip(count > 0 ? `BizHub BOS（${count} 件要你处理）` : "BizHub BOS");
     return;
   }
   app.setBadgeCount(count);
@@ -943,7 +946,7 @@ async function promptToDownloadUpdate() {
   if (!availableUpdate) return;
   const result = await showDesktopMessage({
     type: "info",
-    title: "BizHub Desktop 更新",
+    title: "BizHub BOS 更新",
     message: `发现新版本 ${availableUpdate.manifest.version}`,
     detail: availableUpdate.manifest.releaseNotes || "可以在后台下载，现有云端和本地数据不会被覆盖。",
     buttons: ["后台下载", "稍后"],
@@ -991,7 +994,7 @@ async function checkDesktopUpdate({
         if (interactive) {
           await showDesktopMessage({
             type: "info",
-            title: "BizHub Desktop 更新",
+            title: "BizHub BOS 更新",
             message: result.status === "disabled" ? "当前更新通道未启用" : "当前已是最新版本",
             detail: `当前版本 ${app.getVersion()}`,
             buttons: ["好"],
@@ -1044,7 +1047,7 @@ async function promptToInstallUpdate() {
   const result = await showDesktopMessage({
     type: "info",
     title: "更新已下载",
-    message: `BizHub Desktop ${downloadedUpdate.version} 已准备好`,
+    message: `BizHub BOS ${downloadedUpdate.version} 已准备好`,
     detail: localDetail,
     buttons: ["重启并更新", "稍后"],
     defaultId: 0,
@@ -1163,7 +1166,7 @@ async function installDesktopUpdate({ confirmed = false } = {}) {
     await showDesktopMessage({
       type: "error",
       title: "更新未安装",
-      message: "BizHub Desktop 保持当前版本",
+      message: "BizHub BOS 保持当前版本",
       detail: "更新准备失败，没有修改现有客户端和本地数据。请稍后重试。",
       buttons: ["好"],
       noLink: true,
@@ -2414,25 +2417,14 @@ function showMainWindow() {
 }
 
 function createWindowsTrayIcon() {
-  const size = 16;
-  const pixels = Buffer.alloc(size * size * 4);
-  for (let y = 0; y < size; y += 1) {
-    for (let x = 0; x < size; x += 1) {
-      const offset = (y * size + x) * 4;
-      const border = x < 2 || x >= size - 2 || y < 2 || y >= size - 2;
-      pixels[offset] = border ? 38 : 82;
-      pixels[offset + 1] = border ? 48 : 129;
-      pixels[offset + 2] = border ? 37 : 41;
-      pixels[offset + 3] = 255;
-    }
-  }
-  return nativeImage.createFromBitmap(pixels, { width: size, height: size, scaleFactor: 1 });
+  // 托盘图标和应用图标同一个标志（名片那个），缩到托盘大小。
+  return nativeImage.createFromPath(APP_ICON_PATH).resize({ width: 16, height: 16, quality: "best" });
 }
 
 function installBackgroundTray() {
   if (process.platform !== "win32" || backgroundTray) return;
   backgroundTray = new Tray(createWindowsTrayIcon());
-  backgroundTray.setToolTip("BizHub Desktop");
+  backgroundTray.setToolTip("BizHub BOS");
   backgroundTray.setContextMenu(Menu.buildFromTemplate([
     { label: "打开 BizHub", click: showMainWindow },
     { label: "检查更新…", click: () => { void checkDesktopUpdate({ interactive: true }); } },
@@ -2456,7 +2448,8 @@ async function createMainWindow() {
     minHeight: 640,
     autoHideMenuBar: process.platform === "win32",
     backgroundColor: publicDesktopPreferences().effectiveTheme === "dark" ? "#15191d" : "#f4f6f8",
-    title: "BizHub Desktop",
+    title: "BizHub BOS",
+    icon: APP_ICON_PATH,
     ...(process.platform === "darwin" ? {
       titleBarStyle: "hiddenInset",
       trafficLightPosition: { x: 12, y: 13 },
