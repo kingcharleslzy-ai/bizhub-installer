@@ -67,10 +67,12 @@ test("remote content uses the hardened WebContentsView boundary", async () => {
     main,
     /function installApplicationMenu\(\) \{\s+if \(process\.platform === "win32"\) \{\s+Menu\.setApplicationMenu\(null\);/,
   );
+  // 交给系统浏览器只有一处，且只经“本工作区自己网站”那道判断（所有者 11-29 放开自己两个网站）。
+  assert.equal(main.split("shell.openExternal").length - 1, 1);
+  assert.match(main, /const target = ownSiteExternalUrl\(url, profile\.allowedOrigins\);\s+if \(target\) void shell\.openExternal\(target\)/);
   for (const prohibited of [
     "BrowserView",
     "<webview",
-    "shell.openExternal",
     "node:child_process",
     "better-sqlite3",
     "sqlite3",
