@@ -9,9 +9,8 @@ const require = createRequire(import.meta.url);
 const {
   cloudLoginError,
   cloudLoginScript,
-  cloudLogoutScript,
+  erpnextLogoutScript,
   isCloudLogoutRequest,
-  sessionStorageScript,
   validateCloudLoginInput,
 } = require("../electron/cloud-login.cjs");
 const {
@@ -24,7 +23,6 @@ const {
   saveAccount,
   savedAccountsFilePath,
   saveRememberedSession,
-  tokenExpiresAt,
   validateRememberedSession,
 } = require("../electron/credential-store.cjs");
 
@@ -57,7 +55,20 @@ function jwtWithExpiry(expiresAtSeconds) {
   ].join(".");
 }
 
+const SYNTHETIC_SID = "syntheticErpnextSid0123456789abcdef";
+
 function rememberedFixture(expiresAtSeconds) {
+  return {
+    accountId: "demo.user",
+    session: {
+      accountName: "Demo",
+      erpnext: { expiresAt: expiresAtSeconds * 1000, sid: SYNTHETIC_SID },
+    },
+  };
+}
+
+// 0.1.30 及以前记住的云端登录：带老后台令牌和权限，ERPNext 会话可有可无。
+function legacyRememberedFixture(expiresAtSeconds, { erpnext = true } = {}) {
   return {
     accountId: "demo.user",
     session: {
@@ -66,6 +77,7 @@ function rememberedFixture(expiresAtSeconds) {
       permissions: ["dashboard.read"],
       roles: ["admin"],
       token: jwtWithExpiry(expiresAtSeconds),
+      ...(erpnext ? { erpnext: { expiresAt: expiresAtSeconds * 1000, sid: SYNTHETIC_SID } } : {}),
     },
   };
 }
@@ -92,49 +104,47 @@ test("cloud login accepts one exact account-password form and rejects extra fiel
   }), /desktop_cloud_login_shape_invalid/);
 });
 
-test("cloud scripts route the password once and resume only from a token", () => {
-  const loginScript = cloudLoginScript("correct cloud password");
-  assert.ok(loginScript.includes("/api/auth/login"));
+test("cloud login goes only to ERPNext and never writes an old backend token", () => {
+  const loginScript = cloudLoginScript("demo.user", "correct cloud password");
+  assert.ok(loginScript.includes("/api/method/login"));
   assert.ok(loginScript.includes("window.location.origin"));
-  assert.ok(loginScript.includes("bizhub_access_profile"));
-  assert.ok(loginScript.includes("localStorage.setItem(\"token\""));
+  assert.equal(loginScript.includes("/api/auth/"), false);
+  assert.equal(loginScript.includes("localStorage.setItem"), false);
   assert.equal(loginScript.includes("correct cloud password"), false);
   assert.equal(loginScript.includes("account-directory"), false);
+  assert.throws(() => cloudLoginScript("", "correct cloud password"), /desktop_cloud_account_invalid/);
   assert.equal(cloudLoginError({ ok: true, status: 200 }), null);
   assert.equal(cloudLoginError({ ok: false, status: 401 }), "desktop_cloud_login_invalid");
   assert.equal(cloudLoginError({ ok: false, status: 429 }), "desktop_cloud_login_rate_limited");
+  assert.equal(cloudLoginError({ ok: false, status: 0 }), "desktop_cloud_login_failed");
 
-  const fixture = rememberedFixture(Math.floor(Date.now() / 1000) + 3600);
-  const resumeScript = sessionStorageScript(fixture.session);
-  assert.ok(resumeScript.includes("localStorage.setItem(\"token\""));
-  assert.equal(resumeScript.includes("password"), false);
-  const logoutScript = cloudLogoutScript();
-  assert.ok(logoutScript.includes("/api/auth/logout"));
-  assert.ok(logoutScript.includes("Authorization"));
-  assert.ok(logoutScript.includes("localStorage.removeItem(\"token\")"));
+  const logoutScript = erpnextLogoutScript();
+  assert.ok(logoutScript.includes("/api/method/logout"));
+  assert.equal(logoutScript.includes("/api/auth/"), false);
+  assert.ok(logoutScript.includes("localStorage.removeItem"));
 });
 
-test("only the formal POST logout endpoint in an allowed Workspace ends Desktop login", () => {
+test("only ERPNext's own logout in an allowed Workspace ends Desktop login", () => {
   const allowedOrigins = ["https://workspace.example.com"];
   assert.equal(isCloudLogoutRequest({
     method: "POST",
-    url: "https://workspace.example.com/api/auth/logout",
-  }, allowedOrigins), true);
-  assert.equal(isCloudLogoutRequest({
-    method: "POST",
-    url: "https://workspace.example.com/api/auth/logout?source=desktop",
+    url: "https://workspace.example.com/api/method/logout",
   }, allowedOrigins), true);
   assert.equal(isCloudLogoutRequest({
     method: "GET",
+    url: "https://workspace.example.com/api/method/logout?source=desktop",
+  }, allowedOrigins), true);
+  assert.equal(isCloudLogoutRequest({
+    method: "PUT",
+    url: "https://workspace.example.com/api/method/logout",
+  }, allowedOrigins), false);
+  assert.equal(isCloudLogoutRequest({
+    method: "POST",
     url: "https://workspace.example.com/api/auth/logout",
   }, allowedOrigins), false);
   assert.equal(isCloudLogoutRequest({
     method: "POST",
-    url: "https://workspace.example.com/api/auth/logout/other",
-  }, allowedOrigins), false);
-  assert.equal(isCloudLogoutRequest({
-    method: "POST",
-    url: "https://untrusted.example.com/api/auth/logout",
+    url: "https://untrusted.example.com/api/method/logout",
   }, allowedOrigins), false);
 });
 
@@ -148,7 +158,7 @@ test("remembered session stores no password and can be forgotten", async () => {
     await saveRememberedSession({ remembered, ...storeOptions(root) });
     const raw = await readFile(savedAccountsFilePath(root), "utf8");
     assert.ok(raw.includes("demo.user"));
-    assert.equal(raw.includes(remembered.session.token), false);
+    assert.equal(raw.includes(remembered.session.erpnext.sid), false);
     assert.ok(raw.includes("bizhub.desktop-encrypted-session.v1"));
     assert.equal(raw.includes("correct cloud password"), false);
     assert.deepEqual(await loadRememberedSession(storeOptions(root)), remembered);
@@ -232,7 +242,7 @@ test("saved-accounts.v2 plaintext sessions migrate once into encrypted v3 storag
     assert.deepEqual(migrated.accounts[0].session, remembered.session);
     const raw = await readFile(savedAccountsFilePath(root), "utf8");
     assert.ok(raw.includes("bizhub.desktop-saved-accounts.v3"));
-    assert.equal(raw.includes(remembered.session.token), false);
+    assert.equal(raw.includes(remembered.session.erpnext.sid), false);
     await assert.rejects(stat(legacySavedAccountsFilePath(root)), { code: "ENOENT" });
     assert.deepEqual(await readdir(root), [path.basename(savedAccountsFilePath(root))]);
   } finally {
@@ -259,7 +269,7 @@ test("unavailable safeStorage retains account metadata without persisting a sess
     assert.equal(saved.accounts[0].session, null);
     const raw = await readFile(savedAccountsFilePath(root), "utf8");
     assert.ok(raw.includes(remembered.accountId));
-    assert.equal(raw.includes(remembered.session.token), false);
+    assert.equal(raw.includes(remembered.session.erpnext.sid), false);
     assert.equal(JSON.parse(raw).accounts[0].session, null);
     assert.deepEqual(
       await loadSavedAccounts({ ...storeOptions(root, UNAVAILABLE_SAFE_STORAGE), now }),
@@ -270,23 +280,30 @@ test("unavailable safeStorage retains account metadata without persisting a sess
   }
 });
 
-test("expired or malformed remembered tokens fail closed", () => {
+test("expired or malformed remembered ERPNext sessions fail closed; old-client sessions keep only ERPNext", () => {
   const now = Date.now();
   const active = rememberedFixture(Math.floor(now / 1000) + 3600);
-  assert.equal(tokenExpiresAt(active.session.token), (Math.floor(now / 1000) + 3600) * 1000);
   assert.deepEqual(validateRememberedSession(active, { now }), active);
 
-  const expired = rememberedFixture(Math.floor(now / 1000) - 1);
   assert.throws(
-    () => validateRememberedSession(expired, { now }),
+    () => validateRememberedSession(rememberedFixture(Math.floor(now / 1000) - 1), { now }),
     /desktop_remembered_session_expired/,
   );
   assert.throws(
     () => validateRememberedSession({
       ...active,
-      session: { ...active.session, token: "not-a-jwt" },
+      session: { ...active.session, erpnext: { ...active.session.erpnext, sid: "bad sid!" } },
     }, { now }),
     /desktop_remembered_session_invalid/,
+  );
+
+  // 老客户端记住的：老令牌即使已过期，ERPNext 会话还在就接着用；没有 ERPNext 会话的要重输密码。
+  const legacy = legacyRememberedFixture(Math.floor(now / 1000) + 3600);
+  legacy.session.token = jwtWithExpiry(Math.floor(now / 1000) - 10);
+  assert.deepEqual(validateRememberedSession(legacy, { now }), active);
+  assert.throws(
+    () => validateRememberedSession(legacyRememberedFixture(Math.floor(now / 1000) + 3600, { erpnext: false }), { now }),
+    /desktop_remembered_session_expired/,
   );
 });
 

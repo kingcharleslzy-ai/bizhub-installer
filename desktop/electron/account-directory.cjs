@@ -122,11 +122,19 @@ function validateDirectoryResponse(
     now = new Date(),
   },
 ) {
+  // erpnext_user：这个账号登 ERPNext 用的账号名，只在请求里要了（include_erpnext_user）时才会带。
+  const hasErpnextUser = response && typeof response === "object" && Object.prototype.hasOwnProperty.call(response, "erpnext_user");
   exactKeys(
     response,
-    ["schema_version", "workspaces"],
+    ["schema_version", "workspaces", ...(hasErpnextUser ? ["erpnext_user"] : [])],
     "desktop_account_directory_response_shape_invalid",
   );
+  if (
+    hasErpnextUser
+    && (typeof response.erpnext_user !== "string" || !/^[^\s\u0000-\u001f]{1,256}$/.test(response.erpnext_user))
+  ) {
+    fail("desktop_account_directory_response_invalid");
+  }
   if (
     response.schema_version !== DIRECTORY_RESPONSE_SCHEMA
     || !Array.isArray(response.workspaces)
@@ -242,6 +250,7 @@ async function resolveAccountWorkspaces(
       body: JSON.stringify({
         schema_version: DIRECTORY_REQUEST_SCHEMA,
         account_id: account,
+        include_erpnext_user: true,
       }),
     });
     if (response.status === 404) {
@@ -259,7 +268,8 @@ async function resolveAccountWorkspaces(
       now,
     });
     if (Date.now() > deadline) fail("desktop_account_directory_timeout");
-    return { accountId: account, status: "resolved", workspaces };
+    const erpnextUser = typeof body.erpnext_user === "string" ? body.erpnext_user : null;
+    return { accountId: account, status: "resolved", workspaces, erpnextUser };
   } catch (error) {
     if (
       error instanceof Error

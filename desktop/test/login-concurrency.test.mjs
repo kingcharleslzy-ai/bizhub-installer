@@ -36,10 +36,11 @@ function harness({ delayLoad = false } = {}) {
     session: { fromPartition: () => ({}) }, configureRemoteSession: () => {},
     app: { isPackaged: true }, mainWindow: { contentView: { addChildView: () => {} } },
     setWorkspaceBounds: () => {}, sendDesktopPreferences: () => {},
-    cloudLoginScript: password => ({ password }), sessionStorageScript: remembered => ({ remembered }),
+    cloudLoginScript: (_accountId, password) => ({ password }), erpnextProbeScript: () => ({ probe: true }),
+    readErpnextSession: async (_session, url) => ({ sid: url, expiresAt: 1 }), restoreErpnextSession: async () => {},
     cloudLoginError: x => x.ok ? null : 'login-failed', process: { env: {} },
     credentialStoreOptions: () => ({}),
-    loadSavedAccounts: async () => ({ accounts: [{ accountId: 'A', mode: 'cloud', session: { token: 'A-token' } }] }),
+    loadSavedAccounts: async () => ({ accounts: [{ accountId: 'A', mode: 'cloud', session: { accountName: 'A', erpnext: { sid: 'A-sid', expiresAt: 1 } } }] }),
     setActiveAccount: async () => {},
   };
   context.publishState = x => Object.assign(context.workspaceState, x);
@@ -54,7 +55,7 @@ function harness({ delayLoad = false } = {}) {
         },
         executeJavaScript: async script => {
           injections.push({ url: this.url, ...script });
-          return script.remembered ? true : { ok: true, session: { accountName: 'synthetic', token: script.password } };
+          return script.probe ? 'connected' : { ok: true, accountName: 'synthetic' };
         },
       };
       views.push(this);
@@ -89,7 +90,7 @@ test('late account directory response cannot use another login profile or save i
   assert.deepEqual(h.injections, [{ url: 'https://B.example.invalid', password: 'B-password' }]);
   assert.equal(h.saved.length, 1);
   assert.equal(h.saved[0].accountId, 'B');
-  assert.equal(h.saved[0].session.token, 'B-password');
+  assert.equal(h.saved[0].session.erpnext.sid, 'https://B.example.invalid');
 });
 
 test('a superseded page load cannot inject credentials into the new WebContentsView', async () => {

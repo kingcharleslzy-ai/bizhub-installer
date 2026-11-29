@@ -29,11 +29,9 @@ const {
 const {
   cloudLoginError,
   cloudLoginScript,
-  cloudLogoutScript,
   erpnextLogoutScript,
   erpnextProbeScript,
   isCloudLogoutRequest,
-  sessionStorageScript,
   validateCloudLoginInput,
 } = require("./cloud-login.cjs");
 const {
@@ -1293,31 +1291,21 @@ async function openWorkspace(
   requireCurrent();
   if (typeof password === "string") {
     const result = await workspaceView.webContents.executeJavaScript(
-      cloudLoginScript(password, accountId),
+      cloudLoginScript(accountId, password),
       true,
     );
     requireCurrent();
     const error = cloudLoginError(result);
     if (error) throw new Error(error);
-    authenticatedSession = result.session;
-    // 同时登上了 ERPNext：把它给的会话凭证（会过期、可在服务器上撤销）和老令牌一起记下，下次打开放回去。
-    if (result.erpnext === true) {
-      const erpnext = await readErpnextSession(remoteSession, profile.applicationUrl);
-      if (erpnext) authenticatedSession = { ...authenticatedSession, erpnext };
-    }
+    // 登上以后 ERPNext 在工作区网址上设了会话凭证（会过期、可在 ERPNext 里撤销）：记下它，下次打开放回去。
+    const erpnext = await readErpnextSession(remoteSession, profile.applicationUrl);
+    if (!erpnext) throw new Error("desktop_cloud_login_failed");
+    authenticatedSession = { accountName: result.accountName, erpnext };
     authenticationPending = false;
     await workspaceView.webContents.loadURL(profile.applicationUrl);
   } else if (rememberedSession !== null) {
-    const { erpnext, ...oldSession } = rememberedSession;
-    if (erpnext) await restoreErpnextSession(remoteSession, profile.applicationUrl, erpnext);
-    const resumed = await workspaceView.webContents.executeJavaScript(
-      sessionStorageScript(oldSession),
-      true,
-    );
-    requireCurrent();
-    if (resumed !== true) throw new Error("desktop_remembered_session_invalid");
-    // 记住的登录只能接回老系统；ERPNext 没登上（升级前记住的登录、或 ERPNext 的会话过期）时要再输一次密码，
-    // 那一次会同时登上两边并一起记下，不然接了 ERPNext 的页面会一直“读不到”。
+    await restoreErpnextSession(remoteSession, profile.applicationUrl, rememberedSession.erpnext);
+    // 放回的会话在 ERPNext 那边已过期或被撤销时，要再输一次密码。
     const erpnextState = await workspaceView.webContents.executeJavaScript(erpnextProbeScript(), true);
     requireCurrent();
     if (erpnextState === "signed_out") throw new Error("desktop_remembered_erpnext_required");
@@ -1697,7 +1685,7 @@ async function lookupAccount(input, generation = accountLookupGeneration.begin()
       });
     });
     return accountLookupGeneration.isCurrent(generation)
-      ? { status: result.status, profiles: resolvedProfiles }
+      ? { status: result.status, profiles: resolvedProfiles, erpnextUser: result.erpnextUser || null }
       : null;
   } catch (error) {
     accountLookupGeneration.commit(generation, () => {
@@ -1756,7 +1744,8 @@ async function loginEnterprise(input, generation = accountLookupGeneration.begin
     const authenticatedSession = await openWorkspace(
       profile,
       workspace.partitionName,
-      { password: normalized.password, accountId: normalized.accountId, isCurrent },
+      // 登 ERPNext 用账号目录给的 ERPNext 账号名；目录没给时用登录框里的账号名。
+      { password: normalized.password, accountId: lookup.erpnextUser || normalized.accountId, isCurrent },
     );
     if (!isCurrent()) return workspaceState;
     let rememberError = "";
@@ -2037,9 +2026,6 @@ async function finalizeCloudLogout({ revokeServerSession = false } = {}) {
       && workspaceView
       && !workspaceView.webContents.isDestroyed()
     ) {
-      await workspaceView.webContents.executeJavaScript(cloudLogoutScript(), true).catch(() => false);
-    } else if (workspaceState.mode === "cloud" && workspaceView && !workspaceView.webContents.isDestroyed()) {
-      // 页面自己点了退出：老系统已退，再把 ERPNext 也退掉。
       await workspaceView.webContents.executeJavaScript(erpnextLogoutScript(), true).catch(() => false);
     }
     if (workspaceState.activeAccountId) {
