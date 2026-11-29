@@ -163,8 +163,8 @@ button { -webkit-app-region: no-drag; }
 .preview-brand { display: flex; align-items: center; gap: 11px; margin: 8px 6px 38px; }
 .preview-brand { color: var(--shell-text); }
 .preview-brand svg { width: 26px; height: 28px; }
-.preview-brand .mark { fill: currentColor; stroke: currentColor; }
-.preview-brand .beam { fill: var(--shell-beam); }
+.preview-brand .logo-ink { fill: currentColor; stroke: currentColor; }
+.preview-brand .logo-beam { fill: var(--shell-beam); }
 .preview-nav-label { margin: 0 12px 12px; color: var(--shell-weak); font-size: 10px; letter-spacing: .12em; }
 .preview-nav, .preview-sidebar-foot {
   display: flex;

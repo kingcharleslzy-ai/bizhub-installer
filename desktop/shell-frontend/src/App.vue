@@ -233,7 +233,7 @@ onBeforeUnmount(() => {
       <div class="workspace-backdrop" aria-hidden="true">
         <aside class="preview-sidebar">
           <div class="preview-brand">
-            <svg viewBox="10 6 84 90" aria-hidden="true"><path class="mark" d="M18 14H50a15 15 0 0 1 0 30H18Z" fill="none" style="fill:none" stroke-width="8"/><path class="mark" d="M14 54H66a19 19 0 0 1 0 38H14Z" stroke="none"/><rect class="beam" x="76" y="10" width="14" height="14"/></svg>
+            <svg viewBox="10 6 84 90" aria-hidden="true"><path class="logo-ink" d="M18 14H50a15 15 0 0 1 0 30H18Z" fill="none" style="fill:none" stroke-width="8"/><path class="logo-ink" d="M14 54H66a19 19 0 0 1 0 38H14Z" stroke="none"/><rect class="logo-beam" x="76" y="10" width="14" height="14"/></svg>
             <b>BizHub BOS</b>
           </div>
           <div class="preview-nav active"><i></i><span>工作台</span></div>

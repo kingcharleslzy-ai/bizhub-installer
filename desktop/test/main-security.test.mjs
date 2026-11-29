@@ -142,7 +142,7 @@ test("login uses an integrated title area and connected workspaces replace the s
   assert.ok(shell.includes('v-if="guestConnected" class="guest-banner"'));
   assert.ok(shell.includes("state.platform === 'darwin'"));
   assert.ok(!shell.includes("退出并清除保持登录"));
-  assert.ok(style.includes("--shell-action: #26221c"));
+  assert.ok(style.includes("--shell-action: oklch(0.2 0.012 255)"));
   assert.match(style, /html, body, #app \{[\s\S]*overflow: hidden;/);
   assert.match(style, /\.unified-start \{[\s\S]*height: 100%;[\s\S]*overflow: hidden;/);
   assert.match(style, /\.login-panel \{[\s\S]*max-height: 100%;[\s\S]*overflow-y: auto;/);
