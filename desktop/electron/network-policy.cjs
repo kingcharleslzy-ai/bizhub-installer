@@ -53,7 +53,7 @@ function localRequestAllowed(value, localOrigin) {
 
 // 工作区页面里点了要“新开窗口”的链接（比如“到后台办”“打开 ERPNext 后台”）：客户端自己不开新窗口，
 // 只把本工作区自己网站的 https 地址交给系统浏览器——工作区签名档案里的网址，以及它们的子域名
-// （比如工作区是 123crystal.com，就放行 123crystal.com 和 bos.123crystal.com）。别的网址、非 https、
+// （比如工作区是 tenant.example.com，就放行 tenant.example.com 和 erp.tenant.example.com）。别的网址、非 https、
 // 带账号密码的地址一律不开（所有者 11-29：“只放开咱们自己的两个网站”）。返回可以交给系统浏览器的地址，不行就回 null。
 function ownSiteExternalUrl(value, allowedOrigins) {
   if (typeof value !== "string" || !Array.isArray(allowedOrigins)) return null;

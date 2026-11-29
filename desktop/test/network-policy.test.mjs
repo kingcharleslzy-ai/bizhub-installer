@@ -11,18 +11,18 @@ const {
 } = require("../electron/network-policy.cjs");
 
 test("new-window links open in the system browser only for the workspace's own sites", () => {
-  const own = ["https://123crystal.example"];
-  assert.equal(ownSiteExternalUrl("https://123crystal.example/app/growth", own), "https://123crystal.example/app/growth");
-  assert.equal(ownSiteExternalUrl("https://bos.123crystal.example/app/sales-invoice/X", own), "https://bos.123crystal.example/app/sales-invoice/X");
+  const own = ["https://tenant.example.com"];
+  assert.equal(ownSiteExternalUrl("https://tenant.example.com/app/growth", own), "https://tenant.example.com/app/growth");
+  assert.equal(ownSiteExternalUrl("https://bos.tenant.example.com/app/sales-invoice/X", own), "https://bos.tenant.example.com/app/sales-invoice/X");
   assert.equal(ownSiteExternalUrl("https://evil.example/app", own), null);
-  assert.equal(ownSiteExternalUrl("https://123crystal.example.evil.example/", own), null);
-  assert.equal(ownSiteExternalUrl("https://not123crystal.example/", own), null);
-  assert.equal(ownSiteExternalUrl("http://bos.123crystal.example/app", own), null);
-  assert.equal(ownSiteExternalUrl("https://user:pass@bos.123crystal.example/app", own), null);
+  assert.equal(ownSiteExternalUrl("https://tenant.example.com.evil.example/", own), null);
+  assert.equal(ownSiteExternalUrl("https://nottenant.example.com/", own), null);
+  assert.equal(ownSiteExternalUrl("http://bos.tenant.example.com/app", own), null);
+  assert.equal(ownSiteExternalUrl("https://user:pass@bos.tenant.example.com/app", own), null);
   assert.equal(ownSiteExternalUrl("file:///etc/passwd", own), null);
   assert.equal(ownSiteExternalUrl("javascript:alert(1)", own), null);
   assert.equal(ownSiteExternalUrl("not a url", own), null);
-  assert.equal(ownSiteExternalUrl("https://bos.123crystal.example/", "not-a-list"), null);
+  assert.equal(ownSiteExternalUrl("https://bos.tenant.example.com/", "not-a-list"), null);
 });
 
 const allowed = ["https://workspace.example", "https://api.example"];
