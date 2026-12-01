@@ -8,9 +8,9 @@ import test from "node:test";
 const require = createRequire(import.meta.url);
 const {
   cloudLoginError,
-  cloudLoginScript,
   erpnextLogoutScript,
   isCloudLogoutRequest,
+  loginToErpnext,
   validateCloudLoginInput,
 } = require("../electron/cloud-login.cjs");
 const {
@@ -104,15 +104,25 @@ test("cloud login accepts one exact account-password form and rejects extra fiel
   }), /desktop_cloud_login_shape_invalid/);
 });
 
-test("cloud login goes only to ERPNext and never writes an old backend token", () => {
-  const loginScript = cloudLoginScript("demo.user", "correct cloud password");
-  assert.ok(loginScript.includes("/api/method/login"));
-  assert.ok(loginScript.includes("window.location.origin"));
-  assert.equal(loginScript.includes("/api/auth/"), false);
-  assert.equal(loginScript.includes("localStorage.setItem"), false);
-  assert.equal(loginScript.includes("correct cloud password"), false);
-  assert.equal(loginScript.includes("account-directory"), false);
-  assert.throws(() => cloudLoginScript("", "correct cloud password"), /desktop_cloud_account_invalid/);
+test("cloud login sends the password only to ERPNext in the workspace session", async () => {
+  const workspaceUrl = "https://workspace.example.com/app";
+  const requests = [];
+  const session = {
+    fetch: async (url, options) => {
+      requests.push({ url, method: options.method, body: JSON.parse(options.body), redirect: options.redirect });
+      return new Response(JSON.stringify({ full_name: "Operator" }));
+    },
+  };
+  assert.deepEqual(await loginToErpnext(session, workspaceUrl, "demo.user", "correct cloud password"), {
+    ok: true, status: 200, accountName: "Operator",
+  });
+  assert.deepEqual(requests, [{
+    url: "https://workspace.example.com/api/method/login",
+    method: "POST",
+    body: { usr: "demo.user", pwd: "correct cloud password" },
+    redirect: "error",
+  }]);
+  await assert.rejects(loginToErpnext(session, workspaceUrl, "", "correct cloud password"), /desktop_cloud_account_invalid/);
   assert.equal(cloudLoginError({ ok: true, status: 200 }), null);
   assert.equal(cloudLoginError({ ok: false, status: 401 }), "desktop_cloud_login_invalid");
   assert.equal(cloudLoginError({ ok: false, status: 429 }), "desktop_cloud_login_rate_limited");

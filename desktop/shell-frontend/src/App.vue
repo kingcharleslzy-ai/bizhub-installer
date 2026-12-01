@@ -13,7 +13,7 @@ const state = ref({
   localStatus: "stopped",
   localError: "",
   accountLookupStatus: "idle",
-  autoLoginStatus: "idle",
+  autoLoginStatus: "resolving",
   activeAccountId: "",
   savedAccounts: [],
   canCreateLocal: false,
@@ -43,13 +43,14 @@ function applyDesktopPreferences(next) {
 
 const connected = computed(() => state.value.status === "connected");
 const guestConnected = computed(() => connected.value && state.value.mode === "guest");
+const autoLoginPending = computed(() => ["resolving", "authenticating"].includes(state.value.autoLoginStatus));
 const selectedSavedAccount = computed(() => state.value.savedAccounts.find(
   (account) => account.accountId === form.accountId,
 ) || null);
 const working = computed(() => (
   state.value.status === "loading"
   || state.value.accountLookupStatus === "resolving"
-  || ["resolving", "authenticating"].includes(state.value.autoLoginStatus)
+  || autoLoginPending.value
   || ["starting", "initializing"].includes(state.value.localStatus)
   || state.value.guestDemoStatus === "initializing"
 ));
@@ -66,6 +67,7 @@ const errorLabel = computed(() => {
     desktop_cloud_login_invalid: "账号或密码不正确。",
     desktop_cloud_login_rate_limited: "登录尝试过多，请稍后再试。",
     desktop_cloud_login_unavailable: "云端登录暂时不可用。",
+    desktop_cloud_workspace_access_denied: "云端没有确认这个账号可以进入工作台，请核对账号或联系管理员。",
     desktop_local_instance_already_exists: "这台电脑已经有一个本地 BizHub BOS。",
     desktop_local_creation_cloud_account_exists: "这个账号已有企业云端工作区，不能创建同名本地账号。",
     desktop_local_creation_account_registered: "这个账号已在企业目录登记，不能创建同名本地账号。",
@@ -76,7 +78,7 @@ const errorLabel = computed(() => {
     desktop_admin_password_invalid: "本地密码至少需要 12 个字符。",
     desktop_remembered_session_expired: "保持登录已到期，请重新输入密码。",
     desktop_remembered_session_invalid: "保持登录已失效，请重新输入密码。",
-    desktop_remembered_erpnext_required: "登录已过期，请再输一次密码。",
+    desktop_remembered_erpnext_required: "云端未确认上次的登录，请在这里重新输入密码。",
   };
   if (known[errorCode.value]) return known[errorCode.value];
   if (errorCode.value.startsWith("desktop_local_login_failed:401")) return "本地账号或密码不正确。";
@@ -201,17 +203,19 @@ function cancelLocalCreation() {
 }
 
 onMounted(async () => {
+  let receivedState = false;
+  unsubscribe = window.bizhubDesktop.onStateChange((next) => {
+    receivedState = true;
+    state.value = next;
+    syncActiveAccount();
+  });
   const [nextState, preferences] = await Promise.all([
     window.bizhubDesktop.getState(),
     window.bizhubDesktop.getPreferences(),
   ]);
-  state.value = nextState;
+  if (!receivedState) state.value = nextState;
   applyDesktopPreferences(preferences || nextState.preferences);
   syncActiveAccount();
-  unsubscribe = window.bizhubDesktop.onStateChange((next) => {
-    state.value = next;
-    syncActiveAccount();
-  });
   unsubscribePreferences = window.bizhubDesktop.onPreferencesChange(applyDesktopPreferences);
 });
 
@@ -273,7 +277,8 @@ onBeforeUnmount(() => {
           <p>面向中小企业的数字化与 AI 平台。已有企业直接登录；第一次使用也可以在这台电脑上创建。</p>
         </div>
 
-        <form class="unified-form" @submit.prevent="login">
+        <p v-if="autoLoginPending" class="login-status" role="status">正在自动登录</p>
+        <form v-else class="unified-form" @submit.prevent="login">
           <div v-if="selectedSavedAccount && !accountEntryExpanded" class="selected-account">
             <div>
               <strong>{{ selectedSavedAccount.displayName }}</strong>

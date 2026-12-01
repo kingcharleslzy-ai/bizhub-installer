@@ -13,8 +13,8 @@ The Shell accepts exactly `accountId`, `password`, and `remember`.
    locally. It does not contact the account directory.
 2. Every other account is sent to the account-only HTTPS directory. The password
    is never included in that request.
-3. A signed cloud Workspace receives the password only through its same-origin
-   BizHub login API after Descriptor verification.
+3. After Descriptor verification, Desktop sends the password to the
+   Workspace's same-origin ERPNext login API before loading the first page.
 4. When no local instance exists, the same login surface always exposes an
    explicit `创建本地账号` action. It reveals the inline Generic Local form
    without querying the enterprise directory and creates nothing until the user

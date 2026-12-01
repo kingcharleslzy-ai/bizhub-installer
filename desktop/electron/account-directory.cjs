@@ -63,7 +63,7 @@ function workspaceSessionPartition(connectionId, accountId) {
     .update(`${connection}\0${account}`)
     .digest("hex")
     .slice(0, 24);
-  return `workspace-${digest}`;
+  return `persist:workspace-${digest}`;
 }
 
 function parseExactHttpsUrl(value, code) {
