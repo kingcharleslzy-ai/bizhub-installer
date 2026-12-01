@@ -1290,9 +1290,6 @@ async function openWorkspace(
     publishState({ status: "connected", error });
     setWorkspaceBounds();
     workspaceView.setVisible(true);
-    if (process.env.BIZHUB_DESKTOP_SMOKE_EXIT_ON_LOAD === "1") {
-      void finishSmoke({ status: "connected", origin: profile.allowedOrigins[0] }, 0);
-    }
   };
   workspaceView.webContents.on("did-finish-load", () => {
     if (!isActiveView()) return;
@@ -1385,6 +1382,9 @@ async function openWorkspace(
     };
     authenticationPending = false;
     showWorkspace(rememberError);
+  }
+  if (process.env.BIZHUB_DESKTOP_SMOKE_EXIT_ON_LOAD === "1") {
+    finishSmoke({ status: "connected", origin: profile.allowedOrigins[0] }, 0);
   }
 }
 
