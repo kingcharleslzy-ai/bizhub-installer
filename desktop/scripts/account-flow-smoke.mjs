@@ -1,5 +1,5 @@
 import { execFileSync, spawn } from "node:child_process";
-import { generateKeyPairSync, randomBytes, sign } from "node:crypto";
+import { createHash, generateKeyPairSync, randomBytes, sign, X509Certificate } from "node:crypto";
 import { createServer } from "node:https";
 import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -185,6 +185,7 @@ let child = null;
 let displayActivity = null;
 let cdp = null;
 let debugPort = null;
+let certificatePinArgument = null;
 const directoryRequests = [];
 const cloudLoginRequests = [];
 const nativeWindowRoundtrips = [];
@@ -285,9 +286,9 @@ async function launchDesktopProcess() {
   const electronUserDataArgument = `--user-data-dir=${path.join(userDataRoot, "electron-profile")}`;
   const keychainArguments = smokeKeychainArguments();
   const executableArguments = packagedExecutable
-    ? ["--ignore-certificate-errors", ...keychainArguments, electronUserDataArgument, `--remote-debugging-port=${debugPort}`]
+    ? [certificatePinArgument, ...keychainArguments, electronUserDataArgument, `--remote-debugging-port=${debugPort}`]
     : [
-      "--ignore-certificate-errors",
+      certificatePinArgument,
       ...keychainArguments,
       electronUserDataArgument,
       `--remote-debugging-port=${debugPort}`,
@@ -299,7 +300,7 @@ async function launchDesktopProcess() {
       ...process.env,
       BIZHUB_DESKTOP_ACCOUNT_FLOW_SMOKE: "1",
       BIZHUB_DESKTOP_USER_DATA_ROOT: userDataRoot,
-      NODE_TLS_REJECT_UNAUTHORIZED: "0",
+      NODE_EXTRA_CA_CERTS: certificatePath,
       ...(packagedExecutable ? {} : {
         BIZHUB_DESKTOP_ACCOUNT_DIRECTORY_CONFIG: directoryConfigPath,
         BIZHUB_DESKTOP_TRUSTED_KEYS: trustStorePath,
@@ -352,8 +353,14 @@ try {
     "-keyout", certificateKeyPath,
     "-out", certificatePath,
     "-subj", "/CN=localhost",
+    "-addext", "subjectAltName=IP:127.0.0.1",
     "-days", "1",
   ], { stdio: "ignore" });
+  // Chromium refuses to cache responses with certificate errors even when the
+  // generic ignore flag allows the test page to load.
+  const { publicKey: certificatePublicKey } = new X509Certificate(await readFile(certificatePath));
+  const pin = createHash("sha256").update(certificatePublicKey.export({ type: "spki", format: "der" })).digest("base64");
+  certificatePinArgument = `--ignore-certificate-errors-spki-list=${pin}`;
   const directoryPort = await unusedPort();
   const now = Date.now();
   const workspaceOrigin = `https://127.0.0.1:${directoryPort}`;
