@@ -28,10 +28,11 @@ const {
 } = require("./account-directory.cjs");
 const {
   cloudLoginError,
-  cloudLoginScript,
   erpnextLogoutScript,
-  erpnextProbeScript,
+  isCloudLoginResponse,
   isCloudLogoutRequest,
+  loginToErpnext,
+  probeErpnextSession,
   validateCloudLoginInput,
 } = require("./cloud-login.cjs");
 const {
@@ -639,26 +640,37 @@ function configureRemoteSession(remoteSession, allowedOrigins) {
   const existingPolicy = remoteSessionPolicies.get(remoteSession);
   if (existingPolicy) {
     existingPolicy.allowedOrigins = allowedOrigins;
-    existingPolicy.onCloudLogout = handleCloudLogoutRequest;
-    return;
+    existingPolicy.onWorkspaceLogin = null;
+    return existingPolicy;
   }
-  const policy = { allowedOrigins, onCloudLogout: handleCloudLogoutRequest };
+  const policy = { allowedOrigins, onWorkspaceLogin: null, loginSave: null };
+  const isWorkspaceRequest = (details) => (
+    workspaceView?.webContents.id === details.webContentsId
+    && workspaceView?.webContents.session === remoteSession
+  );
   installMediaPermissionHandlers(remoteSession, () => policy.allowedOrigins);
   remoteSession.webRequest.onBeforeRequest((details, callback) => {
     const requestAllowed = remoteRequestAllowed(details.url, policy.allowedOrigins);
-    if (requestAllowed && isCloudLogoutRequest(details, policy.allowedOrigins)) {
-      policy.onCloudLogout("started");
+    if (requestAllowed && isWorkspaceRequest(details) && isCloudLogoutRequest(details, policy.allowedOrigins)) {
+      handleCloudLogoutRequest("started");
     }
     callback({ cancel: !requestAllowed });
   });
   remoteSession.webRequest.onCompleted((details) => {
+    if (!isWorkspaceRequest(details)) return;
     if (isCloudLogoutRequest(details, policy.allowedOrigins)) {
-      policy.onCloudLogout("finished");
+      handleCloudLogoutRequest("finished");
+      return;
     }
+    const onWorkspaceLogin = policy.onWorkspaceLogin;
+    if (!onWorkspaceLogin || !isCloudLoginResponse(details, onWorkspaceLogin.applicationUrl)) return;
+    policy.loginSave = Promise.resolve(policy.loginSave)
+      .then(onWorkspaceLogin.save)
+      .catch(() => {});
   });
   remoteSession.webRequest.onErrorOccurred((details) => {
-    if (isCloudLogoutRequest(details, policy.allowedOrigins)) {
-      policy.onCloudLogout("finished");
+    if (isWorkspaceRequest(details) && isCloudLogoutRequest(details, policy.allowedOrigins)) {
+      handleCloudLogoutRequest("finished");
     }
   });
   remoteSession.on("will-download", (event) => {
@@ -666,6 +678,7 @@ function configureRemoteSession(remoteSession, allowedOrigins) {
     publishState({ error: "desktop_download_not_enabled" });
   });
   remoteSessionPolicies.set(remoteSession, policy);
+  return policy;
 }
 
 function configureLocalSession(runtimeSession, localOrigin) {
@@ -1209,20 +1222,21 @@ async function restoreErpnextSession(remoteSession, applicationUrl, erpnext) {
     path: "/",
     secure: new URL(applicationUrl).protocol === "https:",
     httpOnly: true,
-    expirationDate: Math.floor(erpnext.expiresAt / 1000),
-  }).catch(() => {});
+  });
 }
 
 async function openWorkspace(
   profile,
   partitionName = workspaceSessionPartition(profile.connectionId, "standalone.profile"),
-  { password = null, accountId = null, rememberedSession = null, isCurrent = () => true } = {},
+  { password = null, erpnextUser = null, savedAccount = null, rememberedSession = null, isCurrent = () => true } = {},
 ) {
   if (!isCurrent()) throw new Error("desktop_login_superseded");
   destroyWorkspaceView();
   const remoteSession = session.fromPartition(partitionName);
-  configureRemoteSession(remoteSession, profile.allowedOrigins);
-  let authenticationPending = typeof password === "string" || rememberedSession !== null;
+  const policy = configureRemoteSession(remoteSession, profile.allowedOrigins);
+  const withPassword = typeof password === "string";
+  const needsAuthentication = withPassword || rememberedSession !== null;
+  let authenticationPending = needsAuthentication;
   let authenticatedSession = null;
   workspaceView = new WebContentsView({
     webPreferences: {
@@ -1238,10 +1252,9 @@ async function openWorkspace(
     },
   });
   const openedView = workspaceView;
+  const isActiveView = () => isCurrent() && workspaceView === openedView && !cloudLogoutCleanupPromise;
   const requireCurrent = () => {
-    if (!isCurrent() || workspaceView !== openedView) {
-      throw new Error("desktop_login_superseded");
-    }
+    if (!isActiveView()) throw new Error("desktop_login_superseded");
   };
   workspaceView.setVisible(false);
   // 新开窗口的链接一律不在客户端里开；本工作区自己网站的 https 地址交给系统浏览器（见 ownSiteExternalUrl）。
@@ -1272,16 +1285,19 @@ async function openWorkspace(
       }
     },
   );
-  workspaceView.webContents.on("did-finish-load", () => {
+  const showWorkspace = (error = "") => {
     if (!isCurrent() || workspaceView !== openedView) return;
-    sendDesktopPreferences(workspaceView?.webContents);
-    if (authenticationPending) return;
-    publishState({ status: "connected", error: "" });
+    publishState({ status: "connected", error });
     setWorkspaceBounds();
     workspaceView.setVisible(true);
     if (process.env.BIZHUB_DESKTOP_SMOKE_EXIT_ON_LOAD === "1") {
       void finishSmoke({ status: "connected", origin: profile.allowedOrigins[0] }, 0);
     }
+  };
+  workspaceView.webContents.on("did-finish-load", () => {
+    if (!isActiveView()) return;
+    sendDesktopPreferences(openedView.webContents);
+    if (!authenticationPending) showWorkspace();
   });
   mainWindow.contentView.addChildView(workspaceView);
   setWorkspaceBounds();
@@ -1293,33 +1309,83 @@ async function openWorkspace(
     applicationOrigin: new URL(profile.applicationUrl).origin,
     error: "",
   });
-  await openedView.webContents.loadURL(profile.applicationUrl);
-  requireCurrent();
-  if (typeof password === "string") {
-    const result = await workspaceView.webContents.executeJavaScript(
-      cloudLoginScript(accountId, password),
-      true,
+  if (rememberedSession !== null) {
+    await restoreErpnextSession(remoteSession, profile.applicationUrl, rememberedSession.erpnext);
+    requireCurrent();
+  } else if (withPassword) {
+    const controller = new AbortController();
+    openedView.webContents.once("destroyed", () => controller.abort());
+    await remoteSession.cookies.remove(profile.applicationUrl, ERPNEXT_SESSION_COOKIE);
+    requireCurrent();
+    const result = await loginToErpnext(
+      remoteSession, profile.applicationUrl, erpnextUser || savedAccount.accountId, password, controller.signal,
     );
     requireCurrent();
     const error = cloudLoginError(result);
     if (error) throw new Error(error);
-    // 登上以后 ERPNext 在工作区网址上设了会话凭证（会过期、可在 ERPNext 里撤销）：记下它，下次打开放回去。
     const erpnext = await readErpnextSession(remoteSession, profile.applicationUrl);
     if (!erpnext) throw new Error("desktop_cloud_login_failed");
     authenticatedSession = { accountName: result.accountName, erpnext };
-    authenticationPending = false;
-    await workspaceView.webContents.loadURL(profile.applicationUrl);
-  } else if (rememberedSession !== null) {
-    await restoreErpnextSession(remoteSession, profile.applicationUrl, rememberedSession.erpnext);
-    // 放回的会话在 ERPNext 那边已过期或被撤销时，要再输一次密码。
-    const erpnextState = await workspaceView.webContents.executeJavaScript(erpnextProbeScript(), true);
-    requireCurrent();
-    if (erpnextState === "signed_out") throw new Error("desktop_remembered_erpnext_required");
-    authenticationPending = false;
-    await workspaceView.webContents.loadURL(profile.applicationUrl);
   }
   requireCurrent();
-  return authenticatedSession;
+  await openedView.webContents.loadURL(profile.applicationUrl);
+  requireCurrent();
+  if (needsAuthentication) {
+    const probe = await probeErpnextSession(remoteSession, profile.applicationUrl);
+    requireCurrent();
+    if (probe.status === "unavailable") throw new Error("desktop_cloud_login_unavailable");
+    if (
+      probe.status === "signed_out"
+      || (erpnextUser && probe.user.toLowerCase() !== erpnextUser.toLowerCase())
+      || new URL(openedView.webContents.getURL()).pathname.replace(/\/$/, "") === "/app/login"
+    ) {
+      throw new Error(withPassword ? "desktop_cloud_workspace_access_denied" : "desktop_remembered_erpnext_required");
+    }
+
+    const accountName = authenticatedSession?.accountName || rememberedSession.accountName;
+    let rememberError = "";
+    if (withPassword) {
+      try {
+        await saveDesktopAccount({
+          accountId: savedAccount.accountId,
+          displayName: accountName,
+          mode: "cloud",
+          session: savedAccount.remember ? authenticatedSession : null,
+          isCurrent: isActiveView,
+        });
+      } catch {
+        rememberError = "desktop_remembered_session_save_failed";
+      }
+      requireCurrent();
+    }
+    policy.onWorkspaceLogin = {
+      applicationUrl: profile.applicationUrl,
+      save: async () => {
+        if (!isActiveView()) return;
+        const erpnext = await readErpnextSession(remoteSession, profile.applicationUrl);
+        if (!erpnext || !isActiveView()) return;
+        // Bind re-login to the account previously confirmed by the workspace.
+        const current = await probeErpnextSession(remoteSession, profile.applicationUrl);
+        if (!isActiveView() || current.status !== "connected") return;
+        if (current.user !== probe.user) {
+          await resetAccountLookup();
+          return;
+        }
+        if (!savedAccount.remember) return;
+        const verifiedSession = await readErpnextSession(remoteSession, profile.applicationUrl);
+        if (!isActiveView() || verifiedSession?.sid !== erpnext.sid) return;
+        await saveDesktopAccount({
+          accountId: savedAccount.accountId,
+          displayName: accountName,
+          mode: "cloud",
+          session: { accountName, erpnext: verifiedSession },
+          isCurrent: isActiveView,
+        });
+      },
+    };
+    authenticationPending = false;
+    showWorkspace(rememberError);
+  }
 }
 
 async function launchLocalRuntime() {
@@ -1642,7 +1708,7 @@ async function stopLocalMode({ isCurrent = () => true } = {}) {
   return workspaceState;
 }
 
-async function lookupAccount(input, generation = accountLookupGeneration.begin()) {
+async function lookupAccount(input, generation = accountLookupGeneration.begin(), { matchSavedEmail = false } = {}) {
   if (
     !input
     || typeof input !== "object"
@@ -1666,10 +1732,18 @@ async function lookupAccount(input, generation = accountLookupGeneration.begin()
       readJsonFile(accountDirectoryConfigPath(), MAX_PROFILE_BYTES),
       connectionValidationOptions(),
     ]);
-    const result = await resolveAccountWorkspaces(input.accountId, {
-      config,
-      ...validationOptions,
-    });
+    const resolveAccount = (accountId) => resolveAccountWorkspaces(accountId, { config, ...validationOptions });
+    let result = await resolveAccount(input.accountId);
+    if (matchSavedEmail && result.status === "not_found" && result.accountId.includes("@")) {
+      const saved = await loadSavedAccounts(credentialStoreOptions());
+      if (!accountLookupGeneration.isCurrent(generation)) return null;
+      const cloudAccounts = saved.accounts.filter((account) => account.mode === "cloud" && account.accountId !== result.accountId);
+      const candidates = await Promise.all(cloudAccounts.map((account) => resolveAccount(account.accountId)));
+      const matches = candidates.filter((candidate) => (
+        candidate.workspaces.length > 0 && candidate.erpnextUser?.toLowerCase() === result.accountId
+      ));
+      if (matches.length === 1) result = matches[0];
+    }
     const resolvedProfiles = new Map();
     for (const workspace of result.workspaces) {
       resolvedProfiles.set(workspace.profile.connectionId, {
@@ -1691,7 +1765,7 @@ async function lookupAccount(input, generation = accountLookupGeneration.begin()
       });
     });
     return accountLookupGeneration.isCurrent(generation)
-      ? { status: result.status, profiles: resolvedProfiles, erpnextUser: result.erpnextUser || null }
+      ? { accountId: result.accountId, status: result.status, profiles: resolvedProfiles, erpnextUser: result.erpnextUser || null }
       : null;
   } catch (error) {
     accountLookupGeneration.commit(generation, () => {
@@ -1727,7 +1801,7 @@ async function loginEnterprise(input, generation = accountLookupGeneration.begin
     return workspaceState;
   }
 
-  const lookup = await lookupAccount({ accountId: normalized.accountId }, generation);
+  const lookup = await lookupAccount({ accountId: normalized.accountId }, generation, { matchSavedEmail: true });
   if (!isCurrent() || lookup?.status !== "resolved") return workspaceState;
   if (lookup.profiles.size === 0) return workspaceState;
   if (lookup.profiles.size !== 1) {
@@ -1747,31 +1821,16 @@ async function loginEnterprise(input, generation = accountLookupGeneration.begin
     await stopLocalMode({ isCurrent });
     if (!isCurrent()) return workspaceState;
     publishState({ autoLoginStatus: "idle" });
-    const authenticatedSession = await openWorkspace(
+    await openWorkspace(
       profile,
       workspace.partitionName,
-      // 登 ERPNext 用账号目录给的 ERPNext 账号名；目录没给时用登录框里的账号名。
-      { password: normalized.password, accountId: lookup.erpnextUser || normalized.accountId, isCurrent },
-    );
-    if (!isCurrent()) return workspaceState;
-    let rememberError = "";
-    try {
-      await saveDesktopAccount({
-        accountId: normalized.accountId,
-        displayName: authenticatedSession.accountName,
-        mode: "cloud",
-        session: normalized.remember ? authenticatedSession : null,
+      {
+        password: normalized.password,
+        erpnextUser: lookup.erpnextUser,
+        savedAccount: { accountId: lookup.accountId, remember: normalized.remember },
         isCurrent,
-      });
-    } catch {
-      rememberError = "desktop_remembered_session_save_failed";
-    }
-    if (!isCurrent()) return workspaceState;
-    publishState({
-      rememberedLoginAvailable: normalized.remember && !rememberError,
-      autoLoginStatus: "idle",
-      error: rememberError,
-    });
+      },
+    );
   } catch (error) {
     if (!isCurrent()) return workspaceState;
     destroyWorkspaceView();
@@ -1861,10 +1920,10 @@ async function resumeSavedAccount(accountId, generation = accountLookupGeneratio
   if (!isCurrent()) return workspaceState;
   const account = saved.accounts.find((item) => item.accountId === normalized);
   if (!account || !account.session) throw new Error("desktop_saved_account_session_missing");
-  await setActiveAccount({ accountId: normalized, ...credentialStoreOptions(), isCurrent });
-  if (!isCurrent()) return workspaceState;
   publishState({ activeAccountId: normalized, autoLoginStatus: "authenticating", error: "" });
   try {
+    await setActiveAccount({ accountId: normalized, ...credentialStoreOptions(), isCurrent });
+    if (!isCurrent()) return workspaceState;
     if (account.mode === "local") {
       const local = await refreshLocalState();
       if (!isCurrent()) return workspaceState;
@@ -1900,20 +1959,22 @@ async function resumeSavedAccount(accountId, generation = accountLookupGeneratio
       if (!isCurrent()) return workspaceState;
       await stopLocalMode({ isCurrent });
       if (!isCurrent()) return workspaceState;
-      await openWorkspace(profile, workspace.partitionName, { rememberedSession: account.session, isCurrent });
+      await openWorkspace(profile, workspace.partitionName, {
+        erpnextUser: lookup.erpnextUser,
+        savedAccount: { accountId: normalized, remember: true },
+        rememberedSession: account.session,
+        isCurrent,
+      });
     }
     if (!isCurrent()) return workspaceState;
     publishState({ autoLoginStatus: "connected", error: "" });
   } catch (error) {
     if (!isCurrent()) return workspaceState;
     const code = error instanceof Error ? error.message : "desktop_saved_account_login_failed";
-    const invalidSession = (
+    const invalidSession = account.mode === "local" && (
       code.startsWith("desktop_local_remembered_login_failed:401")
       || code === "desktop_local_account_mismatch"
       || code === "desktop_remembered_session_invalid"
-      || code === "desktop_remembered_erpnext_required"
-      || code === "desktop_saved_cloud_workspace_not_found"
-      || code === "desktop_saved_cloud_workspace_invalid"
     );
     if (invalidSession) {
       await clearAccountSession({
@@ -1956,7 +2017,10 @@ async function trySavedAccountLogin() {
   }
   if (!isCurrent()) return workspaceState;
   const active = saved.accounts.find((account) => account.accountId === saved.activeAccountId);
-  if (!active?.session) return workspaceState;
+  if (!active?.session) {
+    publishState({ autoLoginStatus: "idle" });
+    return workspaceState;
+  }
   return resumeSavedAccount(active.accountId, generation);
 }
 
@@ -2025,23 +2089,25 @@ async function forgetRememberedLogin() {
 
 async function finalizeCloudLogout({ revokeServerSession = false } = {}) {
   if (cloudLogoutCleanupPromise) return cloudLogoutCleanupPromise;
+  const accountId = workspaceState.activeAccountId;
+  const contents = workspaceState.mode === "cloud" ? workspaceView?.webContents : null;
+  const remoteSession = contents?.session;
+  const pendingLoginSave = remoteSession && remoteSessionPolicies.get(remoteSession)?.loginSave;
+  accountLookupGeneration.invalidate();
   cloudLogoutCleanupPromise = (async () => {
-    if (
-      revokeServerSession
-      && workspaceState.mode === "cloud"
-      && workspaceView
-      && !workspaceView.webContents.isDestroyed()
-    ) {
-      await workspaceView.webContents.executeJavaScript(erpnextLogoutScript(), true).catch(() => false);
+    if (revokeServerSession && contents && !contents.isDestroyed()) {
+      await contents.executeJavaScript(erpnextLogoutScript(), true).catch(() => false);
     }
-    if (workspaceState.activeAccountId) {
-      await clearAccountSession({
-        accountId: workspaceState.activeAccountId,
+    await pendingLoginSave;
+    try {
+      if (accountId) await clearAccountSession({
+        accountId,
         removeAccount: false,
         ...credentialStoreOptions(),
       });
+    } finally {
+      await resetAccountLookup();
     }
-    await resetAccountLookup();
     await refreshSavedAccountState();
     publishState({ autoLoginStatus: "idle" });
     return workspaceState;
@@ -2055,13 +2121,18 @@ async function finalizeCloudLogout({ revokeServerSession = false } = {}) {
 
 async function resetAccountLookup() {
   const generation = accountLookupGeneration.invalidate();
-  const profilesToClear = activeEnterpriseProfiles;
+  const sessionsToClear = new Set([...activeEnterpriseProfiles.values()]
+    .map((workspace) => session.fromPartition(workspace.partitionName)));
+  if (workspaceState.mode === "cloud" && workspaceView) {
+    sessionsToClear.add(workspaceView.webContents.session);
+  }
   activeEnterpriseProfiles = new Map();
   destroyWorkspaceView();
-  await Promise.all([...profilesToClear.values()].map(async (workspace) => {
-    const remoteSession = session.fromPartition(workspace.partitionName);
-    await remoteSession.clearStorageData();
+  await Promise.all([...sessionsToClear].map(async (remoteSession) => {
+    await remoteSession.closeAllConnections();
+    await remoteSession.clearData();
     await remoteSession.clearCache();
+    await remoteSession.cookies.flushStore();
   }));
   accountLookupGeneration.commit(generation, () => {
     publishState({
@@ -2434,6 +2505,9 @@ function installBackgroundTray() {
 }
 
 async function createMainWindow() {
+  const smokeLocal = process.env.BIZHUB_DESKTOP_SMOKE_LOCAL === "1";
+  const smokeProfile = process.env.BIZHUB_DESKTOP_SMOKE_PROFILE;
+  if (!smokeLocal && !smokeProfile) publishState({ autoLoginStatus: "resolving" });
   mainWindow = new BrowserWindow({
     width: 1280,
     height: 820,
@@ -2501,9 +2575,9 @@ async function createMainWindow() {
     }).catch(() => {});
   }
   await refreshLocalState();
-  await refreshSavedAccountState();
+  if (smokeLocal || smokeProfile) await refreshSavedAccountState();
 
-  if (process.env.BIZHUB_DESKTOP_SMOKE_LOCAL === "1") {
+  if (smokeLocal) {
     try {
       const runtime = await startLocalMode();
       await loginLocalRuntime(
@@ -2522,7 +2596,6 @@ async function createMainWindow() {
     return;
   }
 
-  const smokeProfile = process.env.BIZHUB_DESKTOP_SMOKE_PROFILE;
   if (smokeProfile) {
     try {
       await openWorkspace(await loadConnectionProfile(path.resolve(smokeProfile)));

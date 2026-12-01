@@ -28,38 +28,30 @@ function validateCloudLoginInput(input) {
   return input;
 }
 
-// 密码只在这段脚本里用一次，发完就清掉。回 ERPNext 给的显示名（full_name），没有就用账号名。
-function cloudLoginScript(accountId, password) {
+// Authenticate in the workspace's Chromium session before loading any workspace page.
+async function loginToErpnext(session, applicationUrl, accountId, password, signal) {
   if (typeof accountId !== "string" || !accountId || accountId.length > 256) {
     fail("desktop_cloud_account_invalid");
   }
   if (typeof password !== "string" || !password || password.length > 1024) {
     fail("desktop_cloud_password_invalid");
   }
-  const encodedUser = Buffer.from(accountId, "utf8").toString("base64");
-  const encodedPassword = Buffer.from(password, "utf8").toString("base64");
-  return `(() => {
-    const decode = (value) => new TextDecoder().decode(
-      Uint8Array.from(atob(value), (character) => character.charCodeAt(0)),
-    );
-    const usr = decode(${JSON.stringify(encodedUser)});
-    let pwd = decode(${JSON.stringify(encodedPassword)});
-    return fetch(new URL(${JSON.stringify(ERPNEXT_LOGIN_PATH)}, window.location.origin), {
+  try {
+    const response = await session.fetch(new URL(ERPNEXT_LOGIN_PATH, applicationUrl).href, {
       method: "POST",
       redirect: "error",
       credentials: "include",
+      signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(15_000)]) : AbortSignal.timeout(15_000),
       headers: { "Content-Type": "application/json", Accept: "application/json" },
-      body: JSON.stringify({ usr, pwd }),
-    }).then(async (response) => {
-      let payload = null;
-      try { payload = await response.json(); } catch { payload = null; }
-      if (!response.ok) return { ok: false, status: response.status };
-      const fullName = payload && typeof payload.full_name === "string" ? payload.full_name.trim() : "";
-      return { ok: true, status: response.status, accountName: (fullName || usr).slice(0, 128) };
-    }).catch(() => ({ ok: false, status: 0 })).finally(() => {
-      pwd = "";
+      body: JSON.stringify({ usr: accountId, pwd: password }),
     });
-  })()`;
+    if (!response.ok) return { ok: false, status: response.status };
+    const payload = await response.json();
+    const fullName = typeof payload?.full_name === "string" ? payload.full_name.trim() : "";
+    return { ok: true, status: response.status, accountName: (fullName || accountId).slice(0, 128) };
+  } catch {
+    return { ok: false, status: 0 };
+  }
 }
 
 // ERPNext 登录失败回 401（账号或密码不对）；连续输错它会回 429。
@@ -90,13 +82,28 @@ function isCloudLogoutRequest(details, allowedOrigins) {
   }
 }
 
-// 用记住的登录放回会话凭证以后问一下 ERPNext：connected＝还登着；signed_out＝会话已过期或被撤销，要再输一次密码；
-// none＝网络不通等，不拦。
-function erpnextProbeScript() {
-  return `fetch(new URL(${JSON.stringify(ERPNEXT_PROBE_PATH)}, window.location.origin), {
-    method: "GET", redirect: "error", credentials: "include", headers: { Accept: "application/json" },
-  }).then((response) => (response.ok ? "connected" : (response.status === 401 || response.status === 403) ? "signed_out" : "none"))
-    .catch(() => "none")`;
+function isCloudLoginResponse(details, applicationUrl) {
+  return details.method === "POST"
+    && details.statusCode >= 200 && details.statusCode < 300
+    && !details.fromCache
+    && new URL(details.url).href === new URL(ERPNEXT_LOGIN_PATH, applicationUrl).href;
+}
+
+async function probeErpnextSession(session, applicationUrl) {
+  try {
+    const response = await session.fetch(new URL(ERPNEXT_PROBE_PATH, applicationUrl).href, {
+      redirect: "error", credentials: "include", cache: "no-store",
+      signal: AbortSignal.timeout(15_000), headers: { Accept: "application/json" },
+    });
+    if (response.status === 401 || response.status === 403) return { status: "signed_out" };
+    if (response.ok) {
+      const user = (await response.json())?.message?.user;
+      if (typeof user === "string" && user && user !== "Guest") return { status: "connected", user };
+    }
+  } catch {
+    // A failed probe does not establish that the saved session expired.
+  }
+  return { status: "unavailable" };
 }
 
 // 外壳自己发起的退出（托盘、切换账号等）：调 ERPNext 自带的退出，并清掉老版本留在页面本机的老后台令牌。
@@ -112,9 +119,10 @@ module.exports = {
   ERPNEXT_LOGIN_PATH,
   ERPNEXT_LOGOUT_PATH,
   cloudLoginError,
-  cloudLoginScript,
   erpnextLogoutScript,
-  erpnextProbeScript,
+  isCloudLoginResponse,
   isCloudLogoutRequest,
+  loginToErpnext,
+  probeErpnextSession,
   validateCloudLoginInput,
 };

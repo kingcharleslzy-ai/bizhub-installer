@@ -71,13 +71,14 @@ test("normalizes a bounded account identifier and rejects ambiguous input", () =
   }
 });
 
-test("isolates non-persistent cloud sessions by account and Workspace without exposing either", () => {
+test("isolates persistent cloud sessions by account and Workspace without exposing either", () => {
   const first = workspaceSessionPartition("synthetic-cloud", "first.account");
   const repeated = workspaceSessionPartition("synthetic-cloud", "FIRST.ACCOUNT");
   const second = workspaceSessionPartition("synthetic-cloud", "second.account");
   assert.equal(first, repeated);
   assert.notEqual(first, second);
-  assert.match(first, /^workspace-[0-9a-f]{24}$/);
+  assert.notEqual(first, workspaceSessionPartition("other-cloud", "first.account"));
+  assert.match(first, /^persist:workspace-[0-9a-f]{24}$/);
   assert.equal(first.includes("synthetic"), false);
   assert.equal(first.includes("account"), false);
 });

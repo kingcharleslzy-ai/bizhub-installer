@@ -88,16 +88,12 @@ an owned customer-neutral BizHub domain on standard port 443 before public
 distribution; the packaged Ed25519 trust root remains the authority while that
 transport URL changes.
 
-Cloud cookies, browser storage, and cache use a non-persistent Session partition
-derived from the account identifier hash plus Workspace ID. The raw account
-identifier is not used in the partition name. Closing a Workspace in the same
-application process may keep that temporary login, while quitting Desktop
-destroys it. If a remembered session token exists, the next launch performs a
-fresh directory lookup and opens the cloud application without another password
-request; otherwise the user sees the combined login form. Choosing “换一个账号”
-closes the active view and uses the selected account's token when available.
-Explicit logout clears only the active token, not the account label or local
-business data.
+Cloud browser storage and cache use a persistent partition derived from the
+hash of the account identifier and Workspace ID. When a remembered session
+exists, the next launch resolves the directory and restores the session before
+opening the Workspace. Desktop keep-login also saves a successful same-account
+sign-in within that Workspace. Explicit logout clears the active session,
+browser storage and cache while retaining the account label.
 
 Closing the main window on macOS or Windows hides BizHub Desktop in the
 background without destroying the connected Workspace or stopping Generic
@@ -271,7 +267,7 @@ verified Workspace, direct authenticated launch, zero saved password bytes,
 token reuse without a second password request, automatic login after restart,
 the absence of duplicate Desktop chrome, Workspace-owned revoking logout, an
 explicit unknown-account state, zero fallback database
-creation, cross-restart removal of old cloud Cookie/localStorage/cache, and
+creation, cloud cache retention across restart, logout cleanup, and
 desktop layout at 1280x820 and the
 supported 960x720 minimum.
 

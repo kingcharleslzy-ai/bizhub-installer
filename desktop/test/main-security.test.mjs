@@ -28,16 +28,16 @@ test("remote content uses the hardened WebContentsView boundary", async () => {
     "senderUrl.protocol === \"bizhub-shell:\"",
     "will-navigate",
     "will-redirect",
-    "return `workspace-",
+    "return `persist:workspace-",
     "account-directory.json",
     "createAccountLookupGeneration",
     "resolveAccountWorkspaces",
     "workspaceSessionPartition",
     "activeEnterpriseProfiles = resolvedProfiles",
     "accountLookupGeneration.invalidate()",
-    "clearStorageData",
+    "clearData",
     "clearCache",
-    "cloudLoginScript",
+    "loginToErpnext",
     "saveDesktopAccount",
     "safeStorage",
     "clearAccountSession",
@@ -130,7 +130,8 @@ test("login uses an integrated title area and connected workspaces replace the s
   const style = await readFile(path.join(ROOT, "shell-frontend", "src", "style.css"), "utf8");
   assert.match(main, /workspaceState\.mode === "guest"\s+\? GUEST_BANNER_HEIGHT/);
   assert.match(main, /process\.platform === "darwin" && workspaceState\.mode === "local" \? 30 : 0/);
-  assert.match(main, /if \(authenticationPending\) return;[\s\S]*workspaceView\.setVisible\(true\)/);
+  assert.match(main, /if \(!authenticationPending\) showWorkspace\(\);/);
+  assert.match(main, /await restoreErpnextSession\([\s\S]*await openedView\.webContents\.loadURL\([\s\S]*await probeErpnextSession\(/);
   assert.ok(shell.includes('class="window-drag-region"'));
   assert.ok(shell.includes('class="workspace-backdrop"'));
   assert.ok(shell.includes('class="login-panel"'));

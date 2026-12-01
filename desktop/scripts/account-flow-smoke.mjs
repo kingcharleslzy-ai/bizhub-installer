@@ -190,9 +190,10 @@ const cloudLoginRequests = [];
 const nativeWindowRoundtrips = [];
 let cloudLogoutRequests = 0;
 // 假工作区的 ERPNext 会话凭证（sid）：只在这次冒烟里用。
-const syntheticSid = randomBytes(16).toString("hex");
+let syntheticSid = randomBytes(16).toString("hex");
 const issuedWorkspaceExpiries = [];
 let cacheMarkerRequests = 0;
+const workspaceFirstLoads = [];
 let macosFixture = null;
 let desktopStderr = "";
 
@@ -453,6 +454,7 @@ try {
   }, (request, response) => {
     const requestUrl = new URL(request.url, workspaceOrigin);
     if (request.method === "GET" && requestUrl.pathname === "/workspace") {
+      workspaceFirstLoads.push(String(request.headers.cookie || "").split(/;\s*/).includes(`sid=${syntheticSid}`));
       response.writeHead(200, {
         "Content-Type": "text/html; charset=utf-8",
         "Cache-Control": "no-store",
@@ -495,9 +497,10 @@ try {
           response.end(`${JSON.stringify({ message: "Invalid Login. Try again." })}\n`);
           return;
         }
+        syntheticSid = randomBytes(16).toString("hex");
         response.writeHead(200, {
           "Content-Type": "application/json",
-          "Set-Cookie": `sid=${syntheticSid}; Max-Age=3600; HttpOnly; Secure; SameSite=Lax; Path=/`,
+          "Set-Cookie": `sid=${syntheticSid}; HttpOnly; Secure; SameSite=Lax; Path=/`,
         });
         response.end(`${JSON.stringify({ message: "Logged In", full_name: "Synthetic Operator" })}\n`);
       });
@@ -506,7 +509,7 @@ try {
     if (request.method === "GET" && requestUrl.pathname === "/api/method/bizhub_erp.api.desktop_boot") {
       const signedIn = String(request.headers.cookie || "").split(/;\s*/).includes(`sid=${syntheticSid}`);
       response.writeHead(signedIn ? 200 : 403, { "Content-Type": "application/json" });
-      response.end(signedIn ? "{\"message\":{\"user\":\"synthetic@example.invalid\"}}\n" : "{}\n");
+      response.end(signedIn ? "{\"message\":{\"user\":\"synthetic.operator@example.invalid\"}}\n" : "{}\n");
       return;
     }
     if (request.method === "POST" && requestUrl.pathname === "/api/method/logout") {
@@ -537,7 +540,7 @@ try {
         })}\n`);
         return;
       }
-      if (parsed.account_id === "unknown.account") {
+      if (["unknown.account", "synthetic.operator@example.invalid"].includes(parsed.account_id)) {
         response.writeHead(404, { "Content-Type": "application/json" });
         response.end("{}\n");
         return;
@@ -578,7 +581,7 @@ try {
       updateRows: document.querySelectorAll('.update-row[role="status"]').length,
       overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth
     })`);
-    return value.text.includes("进入你的 BizHub") ? value : null;
+    return value.text.includes("进入你的 BizHub") && value.passwords ? value : null;
   }, "desktop_account_flow_initial_ui_missing");
   if (initial.passwords !== 1 || initial.remember !== 1 || initial.updateRows !== 1 || initial.overflow > 2) {
     fail("desktop_account_flow_initial_boundary_invalid");
@@ -791,6 +794,7 @@ try {
     directoryRequests.length !== 1
     || directoryRequests[0].includes("password")
     || cloudLoginRequests.length !== 1
+    || workspaceFirstLoads.length !== 1 || workspaceFirstLoads[0] !== true
     || JSON.parse(cloudLoginRequests[0]).pwd !== "correct-cloud-password"
     || JSON.parse(cloudLoginRequests[0]).usr !== "synthetic.operator@example.invalid"
   ) {
@@ -1045,9 +1049,9 @@ try {
   if (rememberedSessionSmokeSupported) {
     await stopDesktopProcess();
     await launchDesktopProcess();
-    await waitFor(async () => (await evaluate(cdp, "document.body.innerText")).includes("进入你的 BizHub"),
+    await waitFor(async () => await evaluate(cdp, 'Boolean(document.querySelector("input[type=password]"))'),
       "desktop_account_flow_restart_initial_ui_missing");
-    if (!await enterCredentials(cdp, "Charles.Example", "correct-cloud-password", true)) {
+    if (!await enterCredentials(cdp, "synthetic.operator@example.invalid", "correct-cloud-password", true)) {
       fail("desktop_account_flow_remembered_login_input_missing");
     }
     await waitFor(async () => {
@@ -1069,23 +1073,32 @@ try {
     {
       const workspaceCdp = await workspaceCdpClient();
       const beforeRestart = await evaluate(workspaceCdp, `(async () => {
-        document.cookie = "w1_session=remembered; Secure; SameSite=Lax";
+        const renewed = await fetch("/api/method/login", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ usr: "synthetic.operator@example.invalid", pwd: "correct-cloud-password" }),
+        });
+        document.cookie = "w1_session=remembered; Max-Age=3600; Secure; SameSite=Lax";
         localStorage.setItem("w1_session", "remembered");
         return {
           cookie: document.cookie,
           storage: localStorage.getItem("w1_session"),
           cache: await fetch("/cache-marker").then((response) => response.text()),
+          renewed: renewed.ok,
         };
       })()`);
       workspaceCdp.close();
-      if (!beforeRestart.cookie.includes("w1_session=remembered") || beforeRestart.storage !== "remembered") {
+      if (!beforeRestart.cookie.includes("w1_session=remembered") || beforeRestart.storage !== "remembered" || !beforeRestart.renewed) {
         fail("desktop_account_flow_restart_marker_missing");
       }
     }
+    await waitFor(async () => (await readFile(rememberedSessionPath, "utf8")) !== rememberedSessionBytes,
+      "desktop_account_flow_workspace_relogin_not_saved");
     const cacheRequestsBeforeRestart = cacheMarkerRequests;
     const directoryRequestsBeforeAutoLogin = directoryRequests.length;
     const cloudLoginRequestsBeforeAutoLogin = cloudLoginRequests.length;
-    await stopDesktopProcess();
+    const workspaceLoadsBeforeAutoLogin = workspaceFirstLoads.length;
+    await quitDesktopProcess();
     await launchDesktopProcess();
     await waitFor(async () => {
       const value = await evaluate(cdp, "window.bizhubDesktop.getState()");
@@ -1096,6 +1109,8 @@ try {
     if (
       directoryRequests.length !== directoryRequestsBeforeAutoLogin + 1
       || cloudLoginRequests.length !== cloudLoginRequestsBeforeAutoLogin
+      || workspaceFirstLoads.length !== workspaceLoadsBeforeAutoLogin + 1
+      || workspaceFirstLoads.at(-1) !== true
     ) {
       fail("desktop_account_flow_auto_login_did_not_reuse_token");
     }
@@ -1109,12 +1124,17 @@ try {
       }))()`);
       workspaceCdp.close();
       if (
-        restartedSession.cookie.includes("w1_session=remembered")
-        || restartedSession.storage !== null
+        !restartedSession.cookie.includes("w1_session=remembered")
+        || restartedSession.storage !== "remembered"
         || restartedSession.boot !== 200
-        || cacheMarkerRequests !== cacheRequestsBeforeRestart + 1
+        || cacheMarkerRequests !== cacheRequestsBeforeRestart
       ) {
-        fail("desktop_account_flow_cross_restart_auto_login_invalid");
+        fail("desktop_account_flow_cross_restart_auto_login_invalid", JSON.stringify({
+          cookieRetained: restartedSession.cookie.includes("w1_session=remembered"),
+          storageRetained: restartedSession.storage === "remembered",
+          bootStatus: restartedSession.boot,
+          cacheRequests: cacheMarkerRequests - cacheRequestsBeforeRestart,
+        }));
       }
     }
     if (directoryRequests.some((body) => body.includes("password"))) {
@@ -1131,7 +1151,7 @@ try {
       workspaceCdp.close();
       if (!clicked) fail("desktop_account_flow_workspace_logout_control_missing");
     }
-    await waitFor(async () => (await evaluate(cdp, "document.body.innerText")).includes("进入你的 BizHub"),
+    await waitFor(async () => (await evaluate(cdp, "window.bizhubDesktop.getState()")).mode === "none",
       "desktop_account_flow_workspace_logout_not_returned");
     const signedOutSavedAccounts = JSON.parse(await readFile(rememberedSessionPath, "utf8"));
     const signedOutAccount = signedOutSavedAccounts.accounts.find(
@@ -1143,6 +1163,23 @@ try {
     if (cloudLogoutRequests !== 1) {
       fail("desktop_account_flow_cloud_logout_missing");
     }
+    if (!await enterCredentials(cdp, "Charles.Example", "correct-cloud-password", false)) {
+      fail("desktop_account_flow_signed_out_login_input_missing");
+    }
+    await waitFor(async () => (await evaluate(cdp, "window.bizhubDesktop.getState()")).status === "connected",
+      "desktop_account_flow_signed_out_login_not_connected");
+    const workspaceCdp = await workspaceCdpClient();
+    const afterLogout = await evaluate(workspaceCdp, `(async () => ({
+      cookie: document.cookie,
+      storage: localStorage.getItem("w1_session"),
+      cache: await fetch("/cache-marker").then((response) => response.text()),
+    }))()`);
+    workspaceCdp.close();
+    if (afterLogout.cookie.includes("w1_session=") || afterLogout.storage !== null
+      || cacheMarkerRequests !== cacheRequestsBeforeRestart + 1) {
+      fail("desktop_account_flow_workspace_logout_did_not_clear_storage_and_cache");
+    }
+    await evaluate(cdp, "window.bizhubDesktop.switchAccount()");
   } else {
     await evaluate(cdp, "window.bizhubDesktop.switchAccount()");
     await waitFor(async () => (await evaluate(cdp, "document.body.innerText")).includes("进入你的 BizHub"),
@@ -1242,9 +1279,10 @@ try {
     same_process_restores_background_window: true,
     native_window_roundtrips: nativeWindowRoundtrips,
     windows_tray_background_supported: true,
-    cross_restart_cookie_storage_cache_cleared: rememberedSessionSmokeSupported,
+    cross_restart_cloud_cache_retained: rememberedSessionSmokeSupported,
+    cloud_logout_clears_cookie_storage_and_cache: rememberedSessionSmokeSupported,
     remembered_login_test_skipped: !rememberedSessionSmokeSupported,
-    cloud_session_persistent: false,
+    cloud_session_persistent: true,
     packaged: Boolean(packagedExecutable),
     viewports: ["1280x820", "960x720"],
   })}\n`);

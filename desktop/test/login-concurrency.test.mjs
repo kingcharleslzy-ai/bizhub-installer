@@ -19,9 +19,9 @@ function functionSource(name) {
   return source.slice(start, start + 1 + end);
 }
 function harness({ delayLoad = false } = {}) {
-  const lookups = new Map(), loads = [], injections = [], saved = [], views = [];
+  const lookups = new Map(), loads = [], injections = [], saved = [], views = [], restored = [];
   const context = {
-    Map, URL, Error, Object, String, Date, console, __dirname: '/synthetic',
+    Map, URL, Error, Object, String, Date, AbortController, console, __dirname: '/synthetic',
     accountLookupGeneration: createAccountLookupGeneration(),
     activeEnterpriseProfiles: new Map(), workspaceState: {}, workspaceView: null,
     MAX_PROFILE_BYTES: 1024, path: { join: (...x) => x.join('/') },
@@ -33,11 +33,17 @@ function harness({ delayLoad = false } = {}) {
     refreshLocalState: async () => null,
     validateConnectionEnvelope: x => x, stopLocalMode: async () => {},
     saveDesktopAccount: async x => saved.push(x),
-    session: { fromPartition: () => ({}) }, configureRemoteSession: () => {},
+    session: { fromPartition: () => ({ cookies: { remove: async () => {} } }) },
+    configureRemoteSession: () => ({}), cloudLogoutCleanupPromise: null, ERPNEXT_SESSION_COOKIE: 'sid',
     app: { isPackaged: true }, mainWindow: { contentView: { addChildView: () => {} } },
     setWorkspaceBounds: () => {}, sendDesktopPreferences: () => {},
-    cloudLoginScript: (_accountId, password) => ({ password }), erpnextProbeScript: () => ({ probe: true }),
-    readErpnextSession: async (_session, url) => ({ sid: url, expiresAt: 1 }), restoreErpnextSession: async () => {},
+    loginToErpnext: async (_session, url, _accountId, password) => {
+      injections.push({ url, password });
+      return { ok: true, accountName: 'synthetic' };
+    },
+    probeErpnextSession: async () => ({ status: 'connected', user: 'synthetic' }),
+    readErpnextSession: async (_session, url) => ({ sid: url, expiresAt: 1 }),
+    restoreErpnextSession: async (_session, url) => { restored.push(url); },
     cloudLoginError: x => x.ok ? null : 'login-failed', process: { env: {} },
     credentialStoreOptions: () => ({}),
     loadSavedAccounts: async () => ({ accounts: [{ accountId: 'A', mode: 'cloud', session: { accountName: 'A', erpnext: { sid: 'A-sid', expiresAt: 1 } } }] }),
@@ -48,14 +54,11 @@ function harness({ delayLoad = false } = {}) {
   context.WebContentsView = class {
     constructor() {
       this.webContents = {
-        setWindowOpenHandler() {}, on() {},
+        setWindowOpenHandler() {}, on() {}, once() {},
+        getURL: () => this.url,
         loadURL: async url => {
           this.url = url;
           if (delayLoad) { const d = deferred(); loads.push(d); await d.promise; }
-        },
-        executeJavaScript: async script => {
-          injections.push({ url: this.url, ...script });
-          return script.probe ? 'connected' : { ok: true, accountName: 'synthetic' };
         },
       };
       views.push(this);
@@ -72,7 +75,7 @@ function harness({ delayLoad = false } = {}) {
       envelope: { connectionId: id, profileId: id, allowedOrigins: [`https://${id}.example.invalid`], applicationUrl: `https://${id}.example.invalid` },
     }],
   });
-  return { context, lookups, loads, injections, saved, views, resolve };
+  return { context, lookups, loads, injections, saved, views, restored, resolve };
 }
 async function until(predicate) {
   for (let i = 0; i < 100 && !predicate(); i++) await Promise.resolve();
@@ -93,7 +96,7 @@ test('late account directory response cannot use another login profile or save i
   assert.equal(h.saved[0].session.erpnext.sid, 'https://B.example.invalid');
 });
 
-test('a superseded page load cannot inject credentials into the new WebContentsView', async () => {
+test('a superseded page load cannot save credentials over the new workspace', async () => {
   const h = harness({ delayLoad: true });
   const a = h.context.loginEnterprise(input('A'));
   await until(() => h.lookups.has('A')); h.resolve('A');
@@ -102,11 +105,14 @@ test('a superseded page load cannot inject credentials into the new WebContentsV
   await until(() => h.lookups.has('B')); h.resolve('B');
   await until(() => h.loads.length === 2);
   h.loads[0].resolve(); await a;
-  assert.equal(h.injections.length, 0);
-  h.loads[1].resolve(); await until(() => h.loads.length === 3);
-  h.loads[2].resolve(); await b;
-  assert.deepEqual(h.injections, [{ url: 'https://B.example.invalid', password: 'B-password' }]);
+  assert.equal(h.saved.length, 0);
+  h.loads[1].resolve(); await b;
+  assert.deepEqual(h.injections, [
+    { url: 'https://A.example.invalid', password: 'A-password' },
+    { url: 'https://B.example.invalid', password: 'B-password' },
+  ]);
   assert.equal(h.saved.length, 1);
+  assert.equal(h.saved[0].accountId, 'B');
   assert.equal(h.context.workspaceView, h.views[1]);
 });
 
@@ -117,6 +123,7 @@ test('remembered login finishing after manual login cannot inject its old token'
   const b = h.context.loginEnterprise(input('B'));
   await until(() => h.lookups.has('B')); h.resolve('B'); await b;
   h.resolve('A'); await resume;
+  assert.deepEqual(h.restored, []);
   assert.deepEqual(h.injections, [{ url: 'https://B.example.invalid', password: 'B-password' }]);
 });
 

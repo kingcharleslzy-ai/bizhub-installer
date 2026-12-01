@@ -94,12 +94,11 @@ identity: a separately owned, customer-neutral BizHub domain on standard port
 independent of that transport hostname, so changing the directory URL does not
 change customer Runtime authority.
 
-Cloud browser sessions are isolated in non-persistent partitions derived from
-the hash of account identifier plus Workspace ID. Changing the account clears
-the active temporary Workspace storage and cache. Closing a Workspace without
-changing account may preserve that session only inside the current Desktop
-process; quitting Desktop destroys it, so cloud login is required again after
-restart.
+Cloud Workspaces use persistent browser partitions derived from the hash of
+account identifier plus Workspace ID. Browser-cacheable resources survive a
+restart and explicit logout clears the account's Workspace storage and cache.
+Automatic login requires a remembered session in the encrypted account store.
+Guest Workspaces continue to use an in-memory browser partition.
 
 The 10-second directory deadline covers fetch, streamed body receipt, JSON
 parse, and Workspace validation. Receipt stops immediately above 64 KiB. Only
@@ -278,7 +277,7 @@ Each checkpoint requires separate authorization:
 5. **Desktop-W1:** current account-to-Workspace product-flow candidate. It
    proves account-only lookup, signed cloud authority, explicit cloud/local
    selection, cloud launch, bounded streaming directory receipt, last-lookup
-   state ownership, non-persistent cloud Sessions, unknown-account zero-write,
+   state ownership, isolated cloud Sessions, unknown-account zero-write,
    and entry to local setup with synthetic evidence. It does not provision a
    production directory URL, production trust key, or real account mapping and
    is not a release approval.

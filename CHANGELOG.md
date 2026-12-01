@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Desktop 0.1.33 authenticates the cloud Workspace before its first page
+  load, keeps remembered sessions on failed startup checks, and saves
+  same-account Workspace sign-ins when desktop keep-login is enabled.
+  The account's Workspace cache survives restarts and is cleared on logout.
 - Sign and notarize internal macOS updates with Developer ID (Apple ID
   notarization) and also publish a stapled DMG; the in-app update payload
   stays the ZIP, and Windows is unchanged.
