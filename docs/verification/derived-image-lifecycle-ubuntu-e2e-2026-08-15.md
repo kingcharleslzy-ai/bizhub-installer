@@ -25,7 +25,7 @@ zero containers, images and volumes, and systemd reported no failed unit.
 - host: Ubuntu 24.04.4 LTS, x86_64, Docker Engine 29.1.3.
 
 The private packager read exactly two committed regular files: the derived
-Dockerfile and `dazheng_reference` package. The target-side builder used only
+Dockerfile and the private reference package. The target-side builder used only
 that bundle plus a detached public GitHub checkout, called the public image
 validator, and emitted a `0600` receipt. The receipt status was
 `development_candidate` because the public commit has no matching stable tag.
@@ -37,7 +37,7 @@ validator, and emitted a `0600` receipt. The receipt status was
 2. Image validation matched the full public/private commits, proved that the
    private filesystem extended every public layer, preserved the core command,
    healthcheck, user and port metadata, and accepted only the fixed
-   `dazheng_reference` import name.
+   private reference import name.
 3. Install created a TTY-only synthetic administrator and healthy loopback
    container from the approved derived image id. Repeating the same approved
    install returned `no_op` without rebuilding.

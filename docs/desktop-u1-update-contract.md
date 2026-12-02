@@ -9,8 +9,8 @@ mapping, or cloud authentication rule.
 The packaged app checks the public repository's versioned `desktop-v*` GitHub
 Releases after startup. The `desktop-update.json` attached to that immutable
 Release is the only authority for version, artifact filename, byte count, and
-SHA-256. A byte-identical Aliyun copy is only a download fallback derived from
-the GitHub tag and filename; Desktop does not read Qilin `latest.json` as update
+SHA-256. The public default downloads directly from GitHub. An optional byte-identical mirror is only a download fallback derived from
+the GitHub tag and filename; Desktop does not read mirror `latest.json` as update
 metadata. Development and
 synthetic smoke processes never contact either update service. A user can also
 check from the native application menu or the combined login screen. That login
@@ -23,7 +23,7 @@ versioned GitHub Release + attached desktop-update.json
 -> validate the sole bounded manifest
 -> platform/architecture match
 -> GitHub artifact download; after a failure or 30 seconds without progress,
-   retry the identical Aliyun mirror
+   retry identical bytes if a fallback mirror is configured
 -> exact byte count + SHA-256
 -> user chooses restart
 -> Generic Local verified backup (when present)
@@ -34,8 +34,8 @@ versioned GitHub Release + attached desktop-update.json
 
 The GitHub release list is limited to non-draft tags beginning with `desktop-v`.
 The GitHub manifest and both download paths must use HTTPS and one of the public
-hosts in `desktop/config/update-channel.json`. Qilin metadata cannot select or
-override a version. The derived Aliyun fallback reuses the GitHub Manifest's
+hosts in `desktop/config/update-channel.json`. Mirror metadata cannot select or
+override a version. The optional mirror fallback reuses the GitHub Manifest's
 validated filename, kind, byte count, and SHA-256. The release list, manifest, artifact
 size, filename, version, bundle identity, byte count, and SHA-256 all fail
 closed. Each source retains the 30-minute total download limit; a separate
@@ -69,7 +69,7 @@ and Generic Local Runtime.
 it explicitly; it runs native tests, builds macOS arm64 and Windows x64, creates
 `desktop-update.json`, and publishes one prerelease whose immutable tag begins
 with `desktop-v`. A bounded mirror step copies those already-published bytes to
-Qilin hosting and verifies the declared size and SHA-256. A legacy
+the configured mirror and verifies the declared size and SHA-256. A legacy
 `latest.json` may still be published for older installed clients, but current
 Desktop versions never consult it or allow it to arbitrate versions. The
 immutable GitHub Release remains the sole metadata authority and primary

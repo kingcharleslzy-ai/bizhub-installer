@@ -23,11 +23,11 @@ const CONFIG = {
   auto_download: true,
   check_interval_hours: 24,
   include_prerelease: true,
-  artifact_fallback_base_url: "https://qilinshuzhi.com/bizhub-updates/releases/",
+  artifact_fallback_base_url: "https://updates.example.com/bizhub-updates/releases/",
   release_api_url: "https://api.github.com/repos/example/bizhub/releases?per_page=20",
   tag_prefix: "desktop-v",
   manifest_asset_name: "desktop-update.json",
-  allowed_hosts: ["qilinshuzhi.com", "api.github.com", "github.com", "release-assets.githubusercontent.com"],
+  allowed_hosts: ["updates.example.com", "api.github.com", "github.com", "release-assets.githubusercontent.com"],
 };
 
 function manifest(overrides = {}) {
@@ -93,7 +93,7 @@ test("selects only a non-draft Desktop release manifest and retains its tag iden
       tag_name: "desktop-v0.1.1",
       assets: [{
         name: "desktop-update.json",
-        browser_download_url: "https://qilinshuzhi.com/bizhub-updates/latest.json",
+        browser_download_url: "https://updates.example.com/bizhub-updates/latest.json",
       }],
     }], config),
     /desktop_update_host_rejected/,
@@ -123,7 +123,7 @@ test("uses only the GitHub Release manifest and derives an identical Aliyun fall
   const requests = [];
   const fetchImpl = async (url) => {
     requests.push(url);
-    if (url.includes("qilinshuzhi.com")) {
+    if (url.includes("updates.example.com")) {
       throw new Error("desktop_update_test_aliyun_metadata_must_not_be_requested");
     }
     const payload = url === CONFIG.release_api_url ? githubReleases() : manifest();
@@ -143,7 +143,7 @@ test("uses only the GitHub Release manifest and derives an identical Aliyun fall
   assert.equal(result.source, "github");
   assert.equal(result.manifest.version, "0.1.1");
   assert.equal(result.manifest.asset.url.startsWith("https://github.com/"), true);
-  assert.equal(result.fallbackManifest.asset.url.startsWith("https://qilinshuzhi.com/"), true);
+  assert.equal(result.fallbackManifest.asset.url.startsWith("https://updates.example.com/"), true);
   assert.equal(result.fallbackSource, "aliyun");
   assert.deepEqual(requests, [
     CONFIG.release_api_url,
@@ -184,7 +184,7 @@ test("rejects a GitHub manifest that points its primary artifact at the mirror",
   const fetchImpl = async (url) => {
     const value = manifest();
     value.platforms["darwin-arm64"].url =
-      "https://qilinshuzhi.com/bizhub-updates/releases/desktop-v0.1.1-internal.1/BizHub-Desktop-macOS-arm64-0.1.1.zip";
+      "https://updates.example.com/bizhub-updates/releases/desktop-v0.1.1-internal.1/BizHub-Desktop-macOS-arm64-0.1.1.zip";
     return new Response(JSON.stringify(url === CONFIG.release_api_url ? githubReleases() : value), {
       status: 200,
     });
@@ -252,7 +252,7 @@ test("retries the identical Aliyun mirror when the GitHub download fails", async
     };
     const fallbackAsset = {
       ...common,
-      url: "https://qilinshuzhi.com/bizhub-updates/releases/desktop-v0.1.8/BizHub-Desktop-macOS-arm64-0.1.8.zip",
+      url: "https://updates.example.com/bizhub-updates/releases/desktop-v0.1.8/BizHub-Desktop-macOS-arm64-0.1.8.zip",
     };
     const requested = [];
     const downloaded = await downloadUpdateArtifactWithFallback({
@@ -293,7 +293,7 @@ test("falls back to the identical Aliyun mirror when the GitHub download stalls"
     };
     const fallbackAsset = {
       ...common,
-      url: "https://qilinshuzhi.com/bizhub-updates/releases/desktop-v0.1.14/BizHub-Desktop-macOS-arm64-0.1.14.zip",
+      url: "https://updates.example.com/bizhub-updates/releases/desktop-v0.1.14/BizHub-Desktop-macOS-arm64-0.1.14.zip",
     };
     const requested = [];
     const downloaded = await downloadUpdateArtifactWithFallback({

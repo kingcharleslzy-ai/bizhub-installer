@@ -154,8 +154,7 @@ async function submitLocalCreation(cdp, accountId, password, companyName) {
   return evaluate(cdp, `(async () => {
     const account = document.querySelector('input[autocomplete="username"]');
     const password = document.querySelector('input[autocomplete="current-password"]');
-    const company = [...document.querySelectorAll("input")]
-      .find((item) => item.placeholder.includes("绿光"));
+    const company = document.querySelector('input[name="companyName"]');
     if (!account || !password || !company) return false;
     account.value = ${encodedAccount};
     account.dispatchEvent(new Event("input", { bubbles: true }));
@@ -653,7 +652,7 @@ try {
           .map((item) => item.textContent.trim())
       })`);
       lastGuestPage = { url: await evaluate(guestWorkspace, "location.href"), title: value.title, text: value.text.slice(0, 400) };
-      return value.title === "经营概览" && value.text.includes("星河新材料样板间") ? value : null;
+      return value.title === "经营概览" && value.text.includes("示例制造企业样板间") ? value : null;
     }, "desktop_account_flow_guest_product_missing").catch((error) => {
       fail(error instanceof Error ? error.message : String(error), JSON.stringify(lastGuestPage));
     });
@@ -766,8 +765,7 @@ try {
   await waitFor(async () => {
     const value = await evaluate(cdp, `({
       text: document.body.innerText,
-      companyFields: [...document.querySelectorAll("input")]
-        .filter((item) => item.placeholder.includes("绿光")).length
+      companyFields: document.querySelectorAll('input[name="companyName"]').length
     })`);
     return value.text.includes("创建我的本机企业") && value.companyFields === 1 ? value : null;
   }, "desktop_account_flow_direct_local_setup_missing");
@@ -778,8 +776,7 @@ try {
   if (!await clickButton(cdp, "取消")) fail("desktop_account_flow_direct_local_cancel_missing");
   await waitFor(async () => {
     const value = await evaluate(cdp, `({
-      companyFields: [...document.querySelectorAll("input")]
-        .filter((item) => item.placeholder.includes("绿光")).length
+      companyFields: document.querySelectorAll('input[name="companyName"]').length
     })`);
     return value.companyFields === 0 ? value : null;
   }, "desktop_account_flow_direct_local_cancel_failed");
@@ -1047,7 +1044,7 @@ try {
     const value = await evaluate(cdp, `({
       text: document.body.innerText,
       username: document.querySelector('input[autocomplete="username"]')?.value || "",
-      companyFields: [...document.querySelectorAll("input")].filter((item) => item.placeholder.includes("绿光")).length
+      companyFields: document.querySelectorAll('input[name="companyName"]').length
     })`);
     return value.text.includes("创建我的本机企业") && value.companyFields === 1 ? value : null;
   }, "desktop_account_flow_local_setup_missing");

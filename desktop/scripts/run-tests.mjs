@@ -1,6 +1,7 @@
 // Respect the host scheduler grant; other hosts retain Node's default concurrency.
 import { homedir } from "node:os";
-import { readdirSync } from "node:fs";
+import { existsSync, readdirSync } from "node:fs";
+import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 const inheritedStdio = ["inherit", "inherit", "inherit"];
 for (const value of (process.env.CI_SLOT_LEASE_FDS || "").split(",").filter(Boolean)) {
@@ -12,8 +13,9 @@ for (const value of (process.env.CI_SLOT_LEASE_FDS || "").split(",").filter(Bool
 
 const inside = process.argv[2] === "--ci-slot-child";
 const extraArgs = process.argv.slice(inside ? 3 : 2);
-if (process.platform === "darwin" && homedir() === "/Users/cc" && !inside) {
-  const result = spawnSync("/Users/cc/.local/bin/ci-slot", ["--test-workers", "4", "--test-min-workers", "1", "--", process.execPath, process.argv[1], "--ci-slot-child", ...extraArgs], { stdio: inheritedStdio });
+const scheduler = join(homedir(), ".local", "bin", "ci-slot");
+if (process.platform === "darwin" && existsSync(scheduler) && !inside) {
+  const result = spawnSync(scheduler, ["--test-workers", "4", "--test-min-workers", "1", "--", process.execPath, process.argv[1], "--ci-slot-child", ...extraArgs], { stdio: inheritedStdio });
   if (result.error) throw result.error;
   if (result.signal) process.kill(process.pid, result.signal);
   else process.exit(result.status ?? 1);

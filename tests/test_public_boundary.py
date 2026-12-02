@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import hashlib
+import json
 import re
 from pathlib import Path
 
@@ -19,6 +21,21 @@ SKIP_PARTS = {
 }
 
 
+MARKERS = json.loads((ROOT / "desktop/test/support/private-markers.json").read_text())
+
+
+def contains_private_marker(text: str, key: str) -> bool:
+    marker = MARKERS[key]
+    text = text.casefold()
+    offset = text.find(marker["prefix"])
+    while offset >= 0:
+        candidate = text[offset:offset + marker["length"]]
+        if hashlib.sha256(candidate.encode()).hexdigest() == marker["sha256"]:
+            return True
+        offset = text.find(marker["prefix"], offset + 1)
+    return False
+
+
 def public_files():
     for path in ROOT.rglob("*"):
         if path.is_file() and path.name != "package-lock.json" and not any(part in SKIP_PARTS for part in path.parts):
@@ -26,14 +43,7 @@ def public_files():
 
 
 def test_private_company_terms_are_absent():
-    forbidden = [
-        "biz" + "-data-hub",
-        "123" + "crystal.com",
-        "K" + "TP",
-        "L" + "BO",
-        "高" + "意",
-        "腾" + "讯云",
-    ]
+    forbidden = ["repository", "domain", "materialA", "materialB", "nameB", "provider"]
     findings = []
     for path in public_files():
         try:
@@ -41,7 +51,7 @@ def test_private_company_terms_are_absent():
         except UnicodeDecodeError:
             continue
         for value in forbidden:
-            if value.casefold() in text.casefold():
+            if contains_private_marker(text, value):
                 findings.append(f"{path.relative_to(ROOT)}:{value}")
     assert findings == []
 

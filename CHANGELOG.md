@@ -79,13 +79,13 @@
   or a module Builder.
 - Keep GitHub as the first artifact source, but treat 30 seconds without any
   response or download progress as a stalled transfer and retry the
-  byte-identical Qilin mirror immediately. The existing 30-minute total bound,
+  byte-identical artifact mirror immediately. The existing 30-minute total bound,
   GitHub-only Manifest authority, filename, byte-count, and SHA-256 checks stay
   unchanged. Desktop version advances to `0.1.14`; Runtime Pack, SQLite schema,
   migration, Profile, Owner, writer, account directory, private business rules,
   and formal data remain unchanged.
 - Make the GitHub Release `desktop-update.json` the sole update metadata
-  authority and retain Qilin only as a same-file fallback; encrypt remembered
+  authority and retain the mirror only as a same-file fallback; encrypt remembered
   cloud and local sessions with Electron `safeStorage`, migrate plaintext
   `saved-accounts.v2.json` once, replace the account file atomically, and reject
   guest writes to device preferences. Runtime Pack, SQLite schema, migration,
@@ -106,7 +106,7 @@
   version advances to `0.1.11`; Runtime Pack, SQLite schema, Profile, migration,
   Owner, writer, directory mapping, and production data remain unchanged.
 - Prefer immutable GitHub Release files for Desktop downloads while retaining
-  the byte-identical Qilin-hosted artifact as a validated `fallback_url`.
+  the byte-identical mirror-hosted artifact as a validated `fallback_url`.
   Existing clients ignore the optional field and use GitHub immediately; this
   release retries the Aliyun mirror only after the GitHub download fails, with
   the same filename, kind, byte count, and SHA-256 checks. Desktop version
@@ -121,8 +121,8 @@
   boundaries. Desktop version advances to `0.1.9`; Runtime Pack, SQLite schema,
   Profile, migration, Owner, writer, directory mapping, and production data
   remain unchanged.
-- Prefer the versioned BizHub Desktop manifest and artifact mirror at
-  `qilinshuzhi.com`, while retaining the immutable GitHub Release as a full
+- Prefer the versioned BizHub Desktop manifest and artifacts from
+  the configured mirror, while retaining the immutable GitHub Release as a full
   metadata and download fallback. A stale mirror cannot hide a newer GitHub
   release, and an artifact fallback is accepted only when filename, kind, byte
   count, and SHA-256 exactly match. Desktop version advances to `0.1.8`; Runtime

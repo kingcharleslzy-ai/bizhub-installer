@@ -1,3 +1,4 @@
+import { containsPrivateMarker } from "../test/support/private-markers.mjs";
 import assert from "node:assert/strict";
 import { readFile, readdir, stat } from "node:fs/promises";
 import { createHash } from "node:crypto";
@@ -109,22 +110,21 @@ const allowedAsarEntry = (value) => (
 for (const entry of asarEntries) assert.ok(allowedAsarEntry(entry), `unexpected_asar_entry:${entry}`);
 
 const strongPrivateTerms = [
-  "daz" + "heng",
-  "123" + "crystal.com",
-  "大" + "正",
-  "高" + "意",
-  "腾" + "讯云",
+  "profile",
+  "domain",
+  "nameA",
+  "nameB",
+  "provider",
 ];
-const asarPrivateTerms = [...strongPrivateTerms, "K" + "TP", "L" + "BO"];
+const asarPrivateTerms = [...strongPrivateTerms, "materialA", "materialB"];
 const textExtensions = new Set([
   ".cjs", ".css", ".html", ".js", ".json", ".mjs", ".py", ".txt", ".xml", ".yml", ".yaml",
 ]);
 const outerTextFiles = files.filter((value) => textExtensions.has(path.extname(value).toLowerCase()));
 for (const file of outerTextFiles) {
   const text = await readFile(file, "utf8");
-  const lowered = text.toLocaleLowerCase();
   for (const term of strongPrivateTerms) {
-    assert.ok(!lowered.includes(term.toLocaleLowerCase()), `private_marker:${term}:${file}`);
+    assert.ok(!containsPrivateMarker(text, term), `private_marker:${term}:${file}`);
   }
   assert.ok(!text.includes("-----BEGIN " + "PRIVATE KEY-----"), `private_key:${file}`);
 }
@@ -132,10 +132,9 @@ for (const entry of asarEntryRecords.filter(
   (value) => textExtensions.has(path.extname(value.normalizedPath).toLowerCase()),
 )) {
   const text = asar.extractFile(asarFiles[0], entry.extractPath).toString("utf8");
-  const lowered = text.toLocaleLowerCase();
   for (const term of asarPrivateTerms) {
     assert.ok(
-      !lowered.includes(term.toLocaleLowerCase()),
+      !containsPrivateMarker(text, term),
       `private_asar_marker:${term}:${entry.normalizedPath}`,
     );
   }

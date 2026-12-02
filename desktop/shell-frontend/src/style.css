@@ -1,4 +1,4 @@
-/* 颜色照新客户端的设计变量（biz-data-hub frontend/src/styles/tokens.css）：冷白／石墨灰底子，选中和主按钮只用黑白，点缀只有 532 绿。 */
+/* 颜色照新客户端的设计变量：冷白／石墨灰底子，选中和主按钮只用黑白，点缀只有 532 绿。 */
 :root {
   --shell-bg: oklch(0.976 0.003 255);
   --shell-panel: oklch(1 0 0);

@@ -1,3 +1,4 @@
+import { containsPrivateMarker } from "./support/private-markers.mjs";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import test from "node:test";
@@ -12,7 +13,7 @@ const {
 } = require("../electron/guest-demo.cjs");
 
 test("guest fixture is customer-neutral and exercises every Generic Owner", () => {
-  assert.equal(DEMO_COMPANY_NAME, "星河新材料样板间");
+  assert.equal(DEMO_COMPANY_NAME, "示例制造企业样板间");
   assert.equal(DEMO_USERNAME, "bizhub-guest");
   const catalog = demoCatalogDrafts();
   assert.deepEqual(
@@ -30,8 +31,8 @@ test("guest fixture is customer-neutral and exercises every Generic Owner", () =
   const keys = commands.map(([, command]) => command.idempotency_key);
   assert.equal(new Set(keys).size, keys.length);
   const text = JSON.stringify({ catalog, commands }).toLocaleLowerCase();
-  for (const marker of ["daz" + "heng", "123" + "crystal", "大" + "正", "高" + "意"]) {
-    assert.equal(text.includes(marker.toLocaleLowerCase()), false, marker);
+  for (const marker of ["profile", "site", "nameA", "nameB"]) {
+    assert.equal(containsPrivateMarker(text, marker), false, marker);
   }
 });
 

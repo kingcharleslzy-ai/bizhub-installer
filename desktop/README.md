@@ -243,12 +243,11 @@ default, and manual update checks remain available when automatic checks are off
 
 Current Desktop versions use the immutable GitHub Release
 `desktop-update.json` as the sole authority for version, filename, byte count,
-and SHA-256. The client derives a Qilin artifact URL only as a download fallback
-for those exact bytes and never reads Qilin `latest.json` to choose a version.
-GitHub remains first; 30 seconds without any response or byte progress is treated
-as a stalled transfer and switches to the identical Qilin file, while the
-30-minute total bound remains. No speed race, new permission system, or artifact
-trust source is introduced.
+and SHA-256. The public configuration downloads artifacts from GitHub.
+A deployment with an approved artifact mirror may configure its HTTPS base URL
+and allowed host. After a failed or stalled download (30 seconds without
+progress), the client can retry the same bytes there within the existing
+download bounds. Mirror metadata cannot select a version.
 
 The macOS release path first verifies the fixed unsigned Runtime Pack, signs
 every Runtime Mach-O object with the same Developer ID used for the Shell,

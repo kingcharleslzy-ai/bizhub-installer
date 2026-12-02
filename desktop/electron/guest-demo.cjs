@@ -1,4 +1,4 @@
-const DEMO_COMPANY_NAME = "星河新材料样板间";
+const DEMO_COMPANY_NAME = "示例制造企业样板间";
 const DEMO_USERNAME = "bizhub-guest";
 
 function isoAt(daysAgo, hour) {
@@ -10,13 +10,13 @@ function isoAt(daysAgo, hour) {
 
 // 演示资料的固定键：往来方、产品、单位的编号由库分配（数字），地点用这里的键做地点编号。
 const DEMO_CATALOG = [
-  ["party", "demo-supplier-a", "华北原料供应商（演示）", {}],
-  ["party", "demo-supplier-b", "海湾包装供应商（演示）", {}],
-  ["party", "demo-customer-a", "远航设备客户（演示）", {}],
-  ["party", "demo-customer-b", "新辰科技客户（演示）", {}],
-  ["product", "demo-product-crystal", "标准晶体组件（演示）", { product_family: "组件" }],
+  ["party", "demo-supplier-a", "原料供应商甲（演示）", {}],
+  ["party", "demo-supplier-b", "包装供应商乙（演示）", {}],
+  ["party", "demo-customer-a", "设备客户甲（演示）", {}],
+  ["party", "demo-customer-b", "设备客户乙（演示）", {}],
+  ["product", "demo-product-component", "标准装配组件（演示）", { product_family: "组件" }],
   ["product", "demo-product-holder", "精密安装座（演示）", { product_family: "组件" }],
-  ["product", "demo-product-powder", "光学原料粉（演示）", { product_family: "原料" }],
+  ["product", "demo-product-powder", "通用原料粉（演示）", { product_family: "原料" }],
   ["unit", "demo-unit-piece", "件", { code: "PCS", dimension: "count" }],
   ["unit", "demo-unit-kilogram", "千克", { code: "KG", dimension: "mass" }],
   ["location", "demo-location-main", "样板总仓", { kind: "warehouse" }],
@@ -60,7 +60,7 @@ function demoOwnerCommands(ref = (key) => key) {
       ordered_at: isoAt(4, 2),
       lines: [{
         line_id: "DEMO-PO-001-L1",
-        product_id: ref("demo-product-crystal"),
+        product_id: ref("demo-product-component"),
         unit_id: ref("demo-unit-piece"),
         quantity: "120",
         receive_location_id: "demo-location-main",
@@ -103,7 +103,7 @@ function demoOwnerCommands(ref = (key) => key) {
       ordered_at: isoAt(2, 5),
       lines: [{
         line_id: "DEMO-SO-001-L1",
-        product_id: ref("demo-product-crystal"),
+        product_id: ref("demo-product-component"),
         unit_id: ref("demo-unit-piece"),
         quantity: "50",
         ship_from_location_id: "demo-location-main",

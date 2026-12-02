@@ -1,3 +1,4 @@
+import { containsPrivateMarker } from "../test/support/private-markers.mjs";
 import assert from "node:assert/strict";
 import { readdir, readFile } from "node:fs/promises";
 import path from "node:path";
@@ -27,15 +28,15 @@ const inspected = files.filter((value) => !value.endsWith("package-lock.json"));
 const texts = await Promise.all(inspected.map((value) => readFile(value, "utf8")));
 const combined = texts.join("\n");
 const forbiddenCustomerTerms = [
-  "daz" + "heng",
-  "123" + "crystal.com",
-  "K" + "TP",
-  "L" + "BO",
-  "高" + "意",
-  "腾" + "讯云",
+  "profile",
+  "domain",
+  "materialA",
+  "materialB",
+  "nameB",
+  "provider",
 ];
 for (const term of forbiddenCustomerTerms) {
-  assert.ok(!combined.toLocaleLowerCase().includes(term.toLocaleLowerCase()), term);
+  assert.ok(!containsPrivateMarker(combined, term), term);
 }
 
 const runtimePaths = [

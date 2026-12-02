@@ -1,3 +1,4 @@
+import { containsPrivateMarker } from "../test/support/private-markers.mjs";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readdir, readFile } from "node:fs/promises";
@@ -44,14 +45,14 @@ const inspected = files.filter((value) => (
 ));
 const combined = (await Promise.all(inspected.map((value) => readFile(value, "utf8")))).join("\n");
 for (const term of [
-  "daz" + "heng",
-  "123" + "crystal.com",
-  "K" + "TP",
-  "L" + "BO",
-  "高" + "意",
-  "腾" + "讯云",
+  "profile",
+  "domain",
+  "materialA",
+  "materialB",
+  "nameB",
+  "provider",
 ]) {
-  assert.ok(!combined.toLocaleLowerCase().includes(term.toLocaleLowerCase()), term);
+  assert.ok(!containsPrivateMarker(combined, term), term);
 }
 
 const main = await readFile(path.join(ROOT, "electron", "main.cjs"), "utf8");

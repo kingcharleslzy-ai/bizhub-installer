@@ -33,7 +33,7 @@ Implemented boundary:
 - all formal-data write, Runtime self-modification, module installation,
   migration, Profile, Registry, and deployment authorities remain false;
 - the upstream `kernel.module_builder` is Catalog-only, has no Runtime surface,
-  and is absent from both Generic and Dazheng Runtime Profiles.
+  and is absent from both Generic and private enterprise Runtime Profiles.
 
 Current local evidence before the Windows capture:
 
