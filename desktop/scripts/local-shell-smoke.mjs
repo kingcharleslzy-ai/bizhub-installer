@@ -283,8 +283,15 @@ try {
     },
   });
   await launchDesktop();
-  await waitFor(async () => (await evaluate(shellCdp, "document.body.innerText")).includes("进入你的 BizHub"),
-    "desktop_local_unified_login_screen_missing");
+  await waitFor(
+    async () => evaluate(shellCdp, `Boolean(
+      document.body.innerText.includes("进入你的 BizHub")
+      && document.querySelector('input[autocomplete="username"]')
+      && document.querySelector('input[autocomplete="current-password"]')
+      && document.querySelector('input[type="checkbox"]')
+    )`),
+    "desktop_local_unified_login_screen_missing",
+  );
   await submitUnifiedLogin();
   // The packaged local backend starts cold after the first login; a fresh GitHub-hosted Windows VM
   // (on-access scanning of the just-installed runtime) needs longer than a warm self-hosted builder.
