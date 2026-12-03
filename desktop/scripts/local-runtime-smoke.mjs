@@ -1,3 +1,4 @@
+import { containsPrivateMarker } from "../test/support/private-markers.mjs";
 import assert from "node:assert/strict";
 import { access, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -156,7 +157,7 @@ try {
   const systemMap = await fetchRuntime(runtime, "/api/system-map");
   assert.equal(systemMap.response.status, 200);
   assert.equal(systemMap.body.profile_id, "generic-kernel-smoke");
-  assert.ok(!JSON.stringify(systemMap.body).toLocaleLowerCase().includes("daz" + "heng"));
+  assert.ok(!containsPrivateMarker(JSON.stringify(systemMap.body), "profile"));
   const onboarding = await fetchRuntime(runtime, "/api/workspace-onboarding/state");
   assert.equal(onboarding.response.status, 200);
   assert.equal(onboarding.body.workspace_id, created.instance.data_identity);

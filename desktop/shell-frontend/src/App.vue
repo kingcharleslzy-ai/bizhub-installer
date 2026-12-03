@@ -322,7 +322,7 @@ onBeforeUnmount(() => {
             <p v-else>资料只保存在这台电脑，不会自动同步到云端；确认前会先检查这个账号是否已有企业空间。</p>
           </div>
           <form @submit.prevent="createLocal">
-            <label>企业名称<input v-model="companyName" maxlength="80" placeholder="例如：绿光科技" required></label>
+            <label>企业名称<input v-model="companyName" name="companyName" maxlength="80" placeholder="例如：示例制造企业" required></label>
             <div class="form-actions"><button class="secondary-button" type="button" @click="cancelLocalCreation">取消</button><button class="primary-button" type="submit" :disabled="working || !form.accountId.trim() || !form.password">创建并进入</button></div>
           </form>
         </section>

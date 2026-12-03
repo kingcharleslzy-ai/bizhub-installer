@@ -55,7 +55,7 @@ or
 ```
 
 The client never infers customer identity from an email suffix, display name,
-hostname, or local database. It does not contain a Dazheng account list or
+hostname, or local database. It does not contain a private enterprise account list or
 customer endpoint. Account switching clears the selected account partition's
 remote cookies and cache. Cloud Workspace partitions are non-persistent:
 closing a Workspace may retain its temporary login only in the current Desktop
@@ -178,7 +178,7 @@ desktop/config/account-directory.json: resolve_url = null
 desktop/config/trusted-connection-keys.json: keys = []
 ```
 
-Therefore a real enterprise account, including a Dazheng account, cannot yet
+Therefore a real enterprise account cannot yet
 resolve from this branch. That is a deployment/configuration gate, not a reason
 to embed customer identity in the generic installer.
 
@@ -188,14 +188,14 @@ Before a formal Desktop release, the project Owner must separately approve:
 2. the production public signing key included in the installer, while the
    private signing key remains outside both repositories;
 3. the private account-to-Workspace mapping that returns a short-lived signed
-   descriptor for `profile_id=dazheng` and the existing official cloud URL;
-4. a bounded real-account login/read-only check proving that Dazheng reaches
-   cloud and an unrelated account can explicitly create Generic local;
+   descriptor for the private profile identifier and the existing official cloud URL;
+4. a bounded real-account login/read-only check proving that the intended account reaches
+   its cloud workspace and an unrelated account can explicitly create Generic local;
 5. the existing formal code-signing, notarization/Authenticode, dependency and
    release approvals.
 
 Those steps must not move, copy, synchronize, or create another writer for the
-Dazheng database. Desktop-W1 does not authorize them and does not authorize a
+private enterprise database. Desktop-W1 does not authorize them and does not authorize a
 release.
 
 The version contract permits independent Shell, Descriptor, cloud Runtime, and

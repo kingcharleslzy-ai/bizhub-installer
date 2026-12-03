@@ -1,3 +1,4 @@
+import { containsPrivateMarker } from "./support/private-markers.mjs";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
@@ -139,8 +140,8 @@ test("login uses an integrated title area and connected workspaces replace the s
   assert.ok(!shell.includes('class="mark"'));
   assert.ok(!shell.includes('class="shell-bar"'));
   assert.ok(!shell.includes("通用企业客户端"));
-  assert.ok(!shell.includes("123" + "crystal"));
-  assert.ok(!shell.includes("daz" + "heng"));
+  assert.ok(!containsPrivateMarker(shell, "site"));
+  assert.ok(!containsPrivateMarker(shell, "profile"));
   assert.ok(shell.includes('v-if="guestConnected" class="guest-banner"'));
   assert.ok(shell.includes("state.platform === 'darwin'"));
   assert.ok(!shell.includes("退出并清除保持登录"));
@@ -175,8 +176,8 @@ test("cloud workspace bridge is narrow, origin-bound, and customer-neutral", asy
   assert.match(main, /senderUrl\.origin === workspaceState\.applicationOrigin/);
   assert.match(main, /preload: path\.join\(__dirname, "cloud-preload\.cjs"\)/);
   assert.match(main, /schemaVersion: "bizhub\.desktop-cloud-info\.v1"/);
-  assert.ok(!cloudPreload.includes("daz" + "heng"));
-  assert.ok(!cloudPreload.includes("123" + "crystal"));
+  assert.ok(!containsPrivateMarker(cloudPreload, "profile"));
+  assert.ok(!containsPrivateMarker(cloudPreload, "site"));
 });
 
 test("desktop preferences remain bounded and gate only shell lifecycle behavior", async () => {
@@ -230,13 +231,10 @@ test("desktop package keeps Node runtime empty and cloud trust public-only", asy
     await readFile(path.join(ROOT, "config", "update-channel.json"), "utf8"),
   );
   assert.equal(updateChannel.schema_version, "bizhub.desktop-update-channel.v1");
-  assert.equal(
-    updateChannel.artifact_fallback_base_url,
-    "https://qilinshuzhi.com/bizhub-updates/releases/",
-  );
+  assert.equal(updateChannel.artifact_fallback_base_url, undefined);
   assert.equal("primary_manifest_url" in updateChannel, false);
   assert.equal(updateChannel.release_api_url.startsWith("https://api.github.com/"), true);
-  assert.ok(!JSON.stringify(updateChannel).includes("123" + "crystal"));
+  assert.ok(!containsPrivateMarker(JSON.stringify(updateChannel), "site"));
 });
 
 test("Descriptor expiry gates each cloud open without expiring the connected Session", async () => {

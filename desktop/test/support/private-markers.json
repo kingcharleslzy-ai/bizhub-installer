@@ -1,0 +1,47 @@
+{
+  "profile": {
+    "prefix": "da",
+    "length": 7,
+    "sha256": "ef9a7ace91acc0e66c02001f5054d4b2f0685e4c375a8db7279f58685983c662"
+  },
+  "site": {
+    "prefix": "12",
+    "length": 10,
+    "sha256": "dcba5647221910509ce0352a5071e56cfdcf988719d0a06079f320643c96545b"
+  },
+  "domain": {
+    "prefix": "12",
+    "length": 14,
+    "sha256": "1c34d1e0af05cf1420dccdadcccc3e1862e916d6cf3edd60804dcc015a465ac3"
+  },
+  "nameA": {
+    "prefix": "大",
+    "length": 2,
+    "sha256": "3390cacf25862f9b4fe17b4ddf4f07a4dd1aa0785b42946102930cc3011afcdd"
+  },
+  "nameB": {
+    "prefix": "高",
+    "length": 2,
+    "sha256": "e1feaeb566eb5f2b0d6277d77b17e03fe83395f42d498103a88ad62c07bc0da4"
+  },
+  "materialA": {
+    "prefix": "kt",
+    "length": 3,
+    "sha256": "b3888580238bd812c4cd184d5a139037fa3915f12f297534ac7190b271149b44"
+  },
+  "materialB": {
+    "prefix": "lb",
+    "length": 3,
+    "sha256": "24b7567372c0083bd286b9690e096782fa85aa33c6772af22baf30df3f1c0630"
+  },
+  "provider": {
+    "prefix": "腾",
+    "length": 3,
+    "sha256": "a7baed72c308ce887da95cc2fe570a0ece7f4e5dba09175374adfc250e913a7a"
+  },
+  "repository": {
+    "prefix": "bi",
+    "length": 12,
+    "sha256": "0125690a311726afc780ea161e6468ddcfec0aa205ef62f67d89ef4368f45206"
+  }
+}

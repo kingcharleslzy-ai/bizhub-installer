@@ -8,6 +8,8 @@ import sys
 import tarfile
 from pathlib import Path
 
+from test_public_boundary import contains_private_marker
+
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -35,10 +37,10 @@ def test_current_common_and_delivery_runtime_contain_no_private_profile_identity
             extracted = archive.extractfile(member)
             assert extracted is not None
             text = extracted.read().decode("utf-8")
-            if "daz" + "heng" in text.casefold():
+            if contains_private_marker(text, "profile"):
                 findings.append(member.name)
     for path in sorted((ROOT / "app/runtime").rglob("*.py")):
-        if "daz" + "heng" in path.read_text(encoding="utf-8").casefold():
+        if contains_private_marker(path.read_text(encoding="utf-8"), "profile"):
             findings.append(str(path.relative_to(ROOT)))
     assert findings == []
 

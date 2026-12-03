@@ -100,7 +100,7 @@ with zero containers, images and volumes; no production host or data was used.
 - This preview does not authorize production deployment or customer-data
   access. No Tencent Cloud service or production SQLite database was touched.
 - The disposable runner tested the public single-instance system. The private
-  `dazheng_reference` release-derived image passed separately on the existing
+  private reference release-derived image passed separately on the existing
   synthetic VPS; it was not imported into the public runner or repository.
 - No real customer domain, TLS reverse proxy, Cloudflare Tunnel, migration, or
   production dual-read was exercised.
