@@ -2,8 +2,6 @@ name: Desktop Windows Runtime Pack
 
 on:
   workflow_dispatch:
-  push:
-    branches: [chore/rebuild-clean-common-vendor-packs]
 
 permissions:
   contents: read
