@@ -7,11 +7,11 @@
   "platform": "darwin",
   "architecture": "arm64",
   "artifact_id": "bizhub-common",
-  "core_artifact_digest": "sha256:8e9fa6968a4ca64aded01552e6459034e6097dc879fd13b1e5dbedf59831e987",
-  "core_source_commit": "7f198b1dc8fd25b637eaf9b3a6ce1bd93ebc2818",
-  "allowlist_tree_digest": "713f31142e4daaea3b7b34e26eff772ae73e6c37eafe7e73e65244200ab6e589",
+  "core_artifact_digest": "sha256:09e2cc62fd0ea14905b72ac73f18e1a93dadf74551d10c921a547ce73f78d5e6",
+  "core_source_commit": "2ca5b8da83af5a435131b059acb58d8fcaa25fb6",
+  "allowlist_tree_digest": "2ab37414c5333ecd9a6c861af4c925f8798c4bea1b99b8d95ec7080fc3657405",
   "runtime_source_tree_digest": "a520e2e85574f9dac36c569b1567ac5e86544e821e5e477a748de9e45d0bc76a",
-  "runtime_manifest_sha256": "cd8bc4291314d2a475e9037792943d83c0d44aa33ce2f1187070e70ebf9d7e28",
-  "runtime_pack_tree_digest": "ba4ba13455eba30efa677e6546bbd697e6e247cf29954f429a959698f7510dca",
+  "runtime_manifest_sha256": "77b7122301cd1ec7c1ae62cf64fb8e116add051a2021b9e7441f83a401431130",
+  "runtime_pack_tree_digest": "a5767a51d5bbd5fcdf74898051acc0710b2af70450ca77ba3a19664a2758fcbf",
   "runtime_pack_file_count": 253
 }

@@ -1,9 +1,9 @@
 {
   "allowlist_contract_sha256": "29f03309f6da91de664d79992e02bdac8d216e4ad736611dee7ac52b1ea9a823",
-  "allowlist_tree_digest": "713f31142e4daaea3b7b34e26eff772ae73e6c37eafe7e73e65244200ab6e589",
+  "allowlist_tree_digest": "2ab37414c5333ecd9a6c861af4c925f8798c4bea1b99b8d95ec7080fc3657405",
   "artifact_id": "bizhub-common",
-  "artifact_sha256": "8e9fa6968a4ca64aded01552e6459034e6097dc879fd13b1e5dbedf59831e987",
-  "core_artifact_digest": "sha256:8e9fa6968a4ca64aded01552e6459034e6097dc879fd13b1e5dbedf59831e987",
+  "artifact_sha256": "09e2cc62fd0ea14905b72ac73f18e1a93dadf74551d10c921a547ce73f78d5e6",
+  "core_artifact_digest": "sha256:09e2cc62fd0ea14905b72ac73f18e1a93dadf74551d10c921a547ce73f78d5e6",
   "deterministic_rebuild_equal": true,
   "file_count": 77,
   "files": [
@@ -199,8 +199,8 @@
     },
     {
       "path": "backend/modules/master_data/matching.py",
-      "sha256": "c80cd67ac7548c2cfa2dcb5d4841afb8151b1e27977291d9cd785b4f383d476e",
-      "size": 7740
+      "sha256": "d8ec3655359feb45758ebaa1356d6bb74139806803be6870c29a691e2495dedb",
+      "size": 7731
     },
     {
       "path": "backend/modules/master_data/owner.py",
@@ -395,5 +395,5 @@
   ],
   "schema_version": "bizhub.common-artifact-manifest.v1",
   "source_authority": "private-canonical",
-  "source_commit": "7f198b1dc8fd25b637eaf9b3a6ce1bd93ebc2818"
+  "source_commit": "2ca5b8da83af5a435131b059acb58d8fcaa25fb6"
 }

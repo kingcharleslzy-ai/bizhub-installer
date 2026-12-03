@@ -7,11 +7,11 @@
   "platform": "win32",
   "architecture": "x64",
   "artifact_id": "bizhub-common",
-  "core_artifact_digest": "sha256:8e9fa6968a4ca64aded01552e6459034e6097dc879fd13b1e5dbedf59831e987",
-  "core_source_commit": "7f198b1dc8fd25b637eaf9b3a6ce1bd93ebc2818",
-  "allowlist_tree_digest": "713f31142e4daaea3b7b34e26eff772ae73e6c37eafe7e73e65244200ab6e589",
+  "core_artifact_digest": "sha256:09e2cc62fd0ea14905b72ac73f18e1a93dadf74551d10c921a547ce73f78d5e6",
+  "core_source_commit": "2ca5b8da83af5a435131b059acb58d8fcaa25fb6",
+  "allowlist_tree_digest": "2ab37414c5333ecd9a6c861af4c925f8798c4bea1b99b8d95ec7080fc3657405",
   "runtime_source_tree_digest": "4892ffdfe71cfa121f8b1236b94a2b83ae8cda54e42dd0db4b7bc354fff92bad",
-  "runtime_manifest_sha256": "ccb606190a082d75e86b57e0002f03bb4afc13dcbf9baab2ee4e9298a32739ed",
-  "runtime_pack_tree_digest": "ed5f8d3e49befc6a287cf27b93547af7a4a22d830d002b8ed44d701911ad3bec",
-  "runtime_pack_file_count": 825
+  "runtime_manifest_sha256": "e83bc3bf909f4795fb79612c6173b7c1c6651d3a3c721fc58e29b7ca9d87c237",
+  "runtime_pack_tree_digest": "791846bff1be7d3dcb2f8d637dc5491e2a27c75c07c7ed7747437d3f4464b577",
+  "runtime_pack_file_count": 868
 }
