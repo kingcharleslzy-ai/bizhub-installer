@@ -240,27 +240,47 @@ function encryptSavedSession(session, safeStorage) {
 }
 
 function decryptSavedSession(value, mode, safeStorage, now) {
-  if (value === null) return null;
+  if (value === null) return { session: null, preservedEncryptedSession: null };
   const ciphertext = validateEncryptedSession(value);
-  if (!safeStorageAvailable(safeStorage)) return null;
+  const encryptedEnvelope = {
+    schema_version: ENCRYPTED_SESSION_SCHEMA,
+    ciphertext,
+  };
+  if (!safeStorageAvailable(safeStorage)) {
+    return { session: null, preservedEncryptedSession: encryptedEnvelope };
+  }
+  let plaintext;
   try {
-    const plaintext = safeStorage.decryptString(Buffer.from(ciphertext, "base64"));
-    const session = JSON.parse(plaintext);
-    return mode === "cloud"
-      ? validateCloudSession(session, { now })
-      : validateLocalSession(session, { now });
+    plaintext = safeStorage.decryptString(Buffer.from(ciphertext, "base64"));
   } catch {
-    return null;
+    return { session: null, preservedEncryptedSession: encryptedEnvelope };
+  }
+  try {
+    const session = JSON.parse(plaintext);
+    return {
+      session: mode === "cloud"
+        ? validateCloudSession(session, { now })
+        : validateLocalSession(session, { now }),
+      preservedEncryptedSession: null,
+    };
+  } catch {
+    return { session: null, preservedEncryptedSession: null };
   }
 }
 
-function serializeSavedAccounts(saved, { safeStorage, now = Date.now() } = {}) {
+function serializeSavedAccounts(saved, { safeStorage, now = Date.now(), preservedEncryptedSessions = null } = {}) {
   const normalized = validateSavedAccounts(saved, { now });
   const accounts = normalized.accounts.map((account) => {
-    const encryptedSession = encryptSavedSession(account.session, safeStorage);
+    const preserved = account.session === null
+      ? (preservedEncryptedSessions?.get(account.accountId) || null)
+      : null;
+    const encryptedSession = preserved || encryptSavedSession(account.session, safeStorage);
     return {
       disk: { ...account, session: encryptedSession },
-      persisted: { ...account, session: encryptedSession === null ? null : account.session },
+      persisted: {
+        ...account,
+        session: account.session !== null && encryptedSession !== null ? account.session : null,
+      },
     };
   });
   return {
@@ -276,7 +296,7 @@ function serializeSavedAccounts(saved, { safeStorage, now = Date.now() } = {}) {
   };
 }
 
-function deserializeSavedAccounts(envelope, { safeStorage, now = Date.now() } = {}) {
+function deserializeSavedAccountsWithEncrypted(envelope, { safeStorage, now = Date.now() } = {}) {
   exactKeys(
     envelope,
     ["accounts", "activeAccountId", "schema_version"],
@@ -289,6 +309,7 @@ function deserializeSavedAccounts(envelope, { safeStorage, now = Date.now() } = 
   ) {
     fail("desktop_saved_accounts_file_invalid");
   }
+  const preservedByAccountId = new Map();
   const accounts = envelope.accounts.map((account) => {
     exactKeys(
       account,
@@ -296,9 +317,18 @@ function deserializeSavedAccounts(envelope, { safeStorage, now = Date.now() } = 
       "desktop_saved_account_invalid",
     );
     const metadata = validateSavedAccount({ ...account, session: null }, { now });
+    const { session, preservedEncryptedSession } = decryptSavedSession(
+      account.session,
+      metadata.mode,
+      safeStorage,
+      now,
+    );
+    if (preservedEncryptedSession) {
+      preservedByAccountId.set(metadata.accountId, preservedEncryptedSession);
+    }
     return {
       ...metadata,
-      session: decryptSavedSession(account.session, metadata.mode, safeStorage, now),
+      session,
     };
   });
   const ids = accounts.map((account) => account.accountId);
@@ -309,7 +339,7 @@ function deserializeSavedAccounts(envelope, { safeStorage, now = Date.now() } = 
   if (activeAccountId !== null && !ids.includes(activeAccountId)) {
     fail("desktop_saved_accounts_invalid");
   }
-  return { activeAccountId, accounts };
+  return { saved: { activeAccountId, accounts }, preservedByAccountId };
 }
 
 function rememberedSessionFilePath(userDataRoot) {
@@ -350,24 +380,33 @@ async function readJsonFile(filePath, missingValue) {
   }
 }
 
-// Serialize replacement of each credential file so an already-dispatched old
-// rename cannot complete after the newest account's save.
-const savedAccountWrites = new Map();
-async function writeSavedAccounts(options) {
-  const root = path.resolve(options.userDataRoot);
-  const previous = savedAccountWrites.get(root) || Promise.resolve();
-  const current = previous.catch(() => {}).then(() => persistSavedAccounts(options));
-  savedAccountWrites.set(root, current);
+// Serialize full read-modify-write operations per userDataRoot so concurrent
+// reads cannot base writes on a stale snapshot and overwrite each other.
+const savedAccountQueues = new Map();
+async function withSavedAccountsLock(userDataRoot, task) {
+  const root = path.resolve(userDataRoot);
+  const previous = savedAccountQueues.get(root) || Promise.resolve();
+  const current = previous.catch(() => {}).then(task);
+  savedAccountQueues.set(root, current);
   try {
     return await current;
   } finally {
-    if (savedAccountWrites.get(root) === current) savedAccountWrites.delete(root);
+    if (savedAccountQueues.get(root) === current) savedAccountQueues.delete(root);
   }
 }
 
-async function persistSavedAccounts({ saved, safeStorage, userDataRoot, isCurrent = () => true }) {
+async function persistSavedAccounts({
+  saved,
+  safeStorage,
+  userDataRoot,
+  isCurrent = () => true,
+  preservedEncryptedSessions = null,
+}) {
   if (!isCurrent()) fail("desktop_login_superseded");
-  const { envelope, persisted } = serializeSavedAccounts(saved, { safeStorage });
+  const { envelope, persisted } = serializeSavedAccounts(saved, {
+    safeStorage,
+    preservedEncryptedSessions,
+  });
   await mkdir(path.resolve(userDataRoot), { recursive: true, mode: 0o700 });
   const target = savedAccountsFilePath(userDataRoot);
   const temporary = path.join(
@@ -425,13 +464,13 @@ async function migrateRememberedSession(userDataRoot, now) {
   }
 }
 
-async function loadSavedAccounts({ safeStorage, userDataRoot, now = Date.now() }) {
+async function loadSavedAccountsUnlocked({ safeStorage, userDataRoot, now = Date.now() }) {
   await clearLegacyCredential(userDataRoot);
   const envelope = await readJsonFile(savedAccountsFilePath(userDataRoot), null);
   if (envelope) {
-    const saved = deserializeSavedAccounts(envelope, { safeStorage, now });
+    const loaded = deserializeSavedAccountsWithEncrypted(envelope, { safeStorage, now });
     await rm(legacySavedAccountsFilePath(userDataRoot), { force: true });
-    return saved;
+    return loaded;
   }
 
   const legacyEnvelope = await readJsonFile(legacySavedAccountsFilePath(userDataRoot), null);
@@ -448,59 +487,89 @@ async function loadSavedAccounts({ safeStorage, userDataRoot, now = Date.now() }
       activeAccountId: legacyEnvelope.activeAccountId,
       accounts: legacyEnvelope.accounts,
     }, { now });
-    const persisted = await writeSavedAccounts({
+    const persisted = await persistSavedAccounts({
       saved: migrated,
       safeStorage,
       userDataRoot,
     });
     await rm(legacySavedAccountsFilePath(userDataRoot), { force: true });
-    return persisted;
+    return { saved: persisted, preservedByAccountId: new Map() };
   }
 
   const migrated = await migrateRememberedSession(userDataRoot, now);
-  if (!migrated.accounts.length) return migrated;
-  return writeSavedAccounts({ saved: migrated, safeStorage, userDataRoot });
+  if (!migrated.accounts.length) return { saved: migrated, preservedByAccountId: new Map() };
+  const persisted = await persistSavedAccounts({ saved: migrated, safeStorage, userDataRoot });
+  return { saved: persisted, preservedByAccountId: new Map() };
+}
+
+async function loadSavedAccounts(options) {
+  return withSavedAccountsLock(options.userDataRoot, async () => {
+    const { saved } = await loadSavedAccountsUnlocked(options);
+    return saved;
+  });
 }
 
 async function saveAccount({ account, makeActive = true, safeStorage, userDataRoot, isCurrent }) {
   const normalized = validateSavedAccount(account);
-  const current = await loadSavedAccounts({ safeStorage, userDataRoot });
-  const accounts = current.accounts.filter((item) => item.accountId !== normalized.accountId);
-  accounts.unshift(normalized);
-  return writeSavedAccounts({
-    saved: {
-      activeAccountId: makeActive ? normalized.accountId : current.activeAccountId,
-      accounts: accounts.slice(0, MAX_SAVED_ACCOUNTS),
-    },
-    safeStorage,
-    userDataRoot,
-    isCurrent,
+  return withSavedAccountsLock(userDataRoot, async () => {
+    const { saved: current, preservedByAccountId } = await loadSavedAccountsUnlocked({
+      safeStorage,
+      userDataRoot,
+    });
+    preservedByAccountId.delete(normalized.accountId);
+    const accounts = current.accounts.filter((item) => item.accountId !== normalized.accountId);
+    accounts.unshift(normalized);
+    return persistSavedAccounts({
+      saved: {
+        activeAccountId: makeActive ? normalized.accountId : current.activeAccountId,
+        accounts: accounts.slice(0, MAX_SAVED_ACCOUNTS),
+      },
+      safeStorage,
+      userDataRoot,
+      isCurrent,
+      preservedEncryptedSessions: preservedByAccountId,
+    });
   });
 }
 
 async function setActiveAccount({ accountId, safeStorage, userDataRoot, isCurrent }) {
   const normalized = normalizeAccountId(accountId);
-  const current = await loadSavedAccounts({ safeStorage, userDataRoot });
-  if (!current.accounts.some((item) => item.accountId === normalized)) {
-    fail("desktop_saved_account_missing");
-  }
-  return writeSavedAccounts({
-    saved: { ...current, activeAccountId: normalized },
-    safeStorage,
-    userDataRoot,
-    isCurrent,
+  return withSavedAccountsLock(userDataRoot, async () => {
+    const { saved: current, preservedByAccountId } = await loadSavedAccountsUnlocked({
+      safeStorage,
+      userDataRoot,
+    });
+    if (!current.accounts.some((item) => item.accountId === normalized)) {
+      fail("desktop_saved_account_missing");
+    }
+    return persistSavedAccounts({
+      saved: { ...current, activeAccountId: normalized },
+      safeStorage,
+      userDataRoot,
+      isCurrent,
+      preservedEncryptedSessions: preservedByAccountId,
+    });
   });
 }
 
-async function clearAccountSession({ accountId, removeAccount = false, safeStorage, userDataRoot, isCurrent = () => true }) {
-  const normalized = normalizeAccountId(accountId);
-  const current = await loadSavedAccounts({ safeStorage, userDataRoot });
+async function clearAccountSessionUnlocked({
+  accountId,
+  removeAccount = false,
+  safeStorage,
+  userDataRoot,
+  isCurrent = () => true,
+}) {
+  const { saved: current, preservedByAccountId } = await loadSavedAccountsUnlocked({
+    safeStorage,
+    userDataRoot,
+  });
+  preservedByAccountId.delete(accountId);
   const accounts = removeAccount
-    ? current.accounts.filter((item) => item.accountId !== normalized)
+    ? current.accounts.filter((item) => item.accountId !== accountId)
     : current.accounts.map((item) => (
-      item.accountId === normalized ? { ...item, session: null } : item
+      item.accountId === accountId ? { ...item, session: null } : item
     ));
-  const activeAccountId = current.activeAccountId === normalized
+  const activeAccountId = current.activeAccountId === accountId
     ? (accounts[0]?.accountId || null)
     : current.activeAccountId;
   if (!accounts.length) {
@@ -508,12 +577,24 @@ async function clearAccountSession({ accountId, removeAccount = false, safeStora
     await rm(savedAccountsFilePath(userDataRoot), { force: true });
     return emptySavedAccounts();
   }
-  return writeSavedAccounts({
+  return persistSavedAccounts({
     saved: { activeAccountId, accounts },
     safeStorage,
     userDataRoot,
     isCurrent,
+    preservedEncryptedSessions: preservedByAccountId,
   });
+}
+
+async function clearAccountSession({ accountId, removeAccount = false, safeStorage, userDataRoot, isCurrent = () => true }) {
+  const normalized = normalizeAccountId(accountId);
+  return withSavedAccountsLock(userDataRoot, async () => clearAccountSessionUnlocked({
+    accountId: normalized,
+    removeAccount,
+    safeStorage,
+    userDataRoot,
+    isCurrent,
+  }));
 }
 
 async function saveRememberedSession({ remembered, safeStorage, userDataRoot }) {
@@ -539,19 +620,21 @@ async function loadRememberedSession({ safeStorage, userDataRoot, now = Date.now
 }
 
 async function clearRememberedSession({ safeStorage, userDataRoot }) {
-  const saved = await loadSavedAccounts({ safeStorage, userDataRoot });
-  if (saved.activeAccountId) {
-    await clearAccountSession({
-      accountId: saved.activeAccountId,
-      removeAccount: true,
-      safeStorage,
-      userDataRoot,
-    });
-  }
-  await Promise.all([
-    rm(rememberedSessionFilePath(userDataRoot), { force: true }),
-    clearLegacyCredential(userDataRoot),
-  ]);
+  return withSavedAccountsLock(userDataRoot, async () => {
+    const { saved } = await loadSavedAccountsUnlocked({ safeStorage, userDataRoot });
+    if (saved.activeAccountId) {
+      await clearAccountSessionUnlocked({
+        accountId: saved.activeAccountId,
+        removeAccount: true,
+        safeStorage,
+        userDataRoot,
+      });
+    }
+    await Promise.all([
+      rm(rememberedSessionFilePath(userDataRoot), { force: true }),
+      clearLegacyCredential(userDataRoot),
+    ]);
+  });
 }
 
 module.exports = {

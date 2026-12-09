@@ -14,6 +14,7 @@ const {
   validateCloudLoginInput,
 } = require("../electron/cloud-login.cjs");
 const {
+  clearAccountSession,
   clearRememberedSession,
   legacySavedAccountsFilePath,
   legacyCredentialFilePath,
@@ -23,6 +24,7 @@ const {
   saveAccount,
   savedAccountsFilePath,
   saveRememberedSession,
+  setActiveAccount,
   validateRememberedSession,
 } = require("../electron/credential-store.cjs");
 
@@ -331,6 +333,82 @@ test('superseded credential persistence leaves the previous account file intact'
     }), /desktop_login_superseded/);
     assert.deepEqual(await readFile(savedAccountsFilePath(root)), before);
     assert.deepEqual(await readdir(root), [path.basename(savedAccountsFilePath(root))]);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("decryption failure preserves other accounts' encrypted sessions across writes and serializes read-modify-write", async () => {
+  const root = await mkdtemp(path.join(tmpdir(), "bizhub-preserve-ciphertext-"));
+  const now = Date.now();
+  const expiresAt = (Math.floor(now / 1000) + 3600) * 1000;
+  try {
+    const accountA = {
+      accountId: "alice.example",
+      displayName: "Alice",
+      mode: "cloud",
+      savedAt: new Date(now).toISOString(),
+      session: { accountName: "Alice", erpnext: { expiresAt, sid: "aliceErpnextSid0123456789abcdef" } },
+    };
+    const accountB = {
+      accountId: "bob.example",
+      displayName: "Bob",
+      mode: "cloud",
+      savedAt: new Date(now + 1000).toISOString(),
+      session: { accountName: "Bob", erpnext: { expiresAt, sid: "bobErpnextSid0123456789abcdef01" } },
+    };
+    const accountC = {
+      accountId: "carol.example",
+      displayName: "Carol",
+      mode: "cloud",
+      savedAt: new Date(now + 2000).toISOString(),
+      session: { accountName: "Carol", erpnext: { expiresAt, sid: "carolErpnextSid0123456789abcdef" } },
+    };
+
+    await saveAccount({ account: accountA, ...storeOptions(root) });
+    const originalDiskA = JSON.parse(await readFile(savedAccountsFilePath(root), "utf8"))
+      .accounts.find((item) => item.accountId === "alice.example").session;
+    assert.ok(originalDiskA?.ciphertext);
+
+    const flakyStorage = {
+      isEncryptionAvailable: () => true,
+      encryptString: SAFE_STORAGE.encryptString,
+      decryptString: () => { throw new Error("keychain_prompt_denied"); },
+    };
+    const afterSaveB = await saveAccount({ account: accountB, ...storeOptions(root, flakyStorage) });
+    assert.equal(afterSaveB.accounts.find((item) => item.accountId === "alice.example").session, null);
+    assert.deepEqual(
+      JSON.parse(await readFile(savedAccountsFilePath(root), "utf8"))
+        .accounts.find((item) => item.accountId === "alice.example").session,
+      originalDiskA,
+    );
+
+    await setActiveAccount({ accountId: "alice.example", ...storeOptions(root, UNAVAILABLE_SAFE_STORAGE) });
+    assert.deepEqual(
+      JSON.parse(await readFile(savedAccountsFilePath(root), "utf8"))
+        .accounts.find((item) => item.accountId === "alice.example").session,
+      originalDiskA,
+    );
+
+    // Concurrent read-modify-write on the same userDataRoot must preserve both operations.
+    await Promise.all([
+      saveAccount({ account: accountC, makeActive: false, ...storeOptions(root, flakyStorage) }),
+      clearAccountSession({ accountId: "bob.example", ...storeOptions(root, flakyStorage) }),
+    ]);
+
+    const recovered = await loadSavedAccounts({ ...storeOptions(root, SAFE_STORAGE), now });
+    assert.deepEqual(
+      recovered.accounts.find((item) => item.accountId === "alice.example")?.session,
+      accountA.session,
+    );
+    assert.equal(
+      recovered.accounts.find((item) => item.accountId === "bob.example")?.session,
+      null,
+    );
+    assert.deepEqual(
+      recovered.accounts.find((item) => item.accountId === "carol.example")?.session,
+      accountC.session,
+    );
   } finally {
     await rm(root, { recursive: true, force: true });
   }

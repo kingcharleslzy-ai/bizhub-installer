@@ -80,11 +80,46 @@ test("rejects a profile modified after signing", () => {
   assert.throws(() => validate(envelope, trustStore), /profile_signature_mismatch/);
 });
 
-test("rejects an expired profile", () => {
+test("rejects an expired profile outside the ±120s clock skew tolerance", () => {
   const { envelope, privateKey, trustStore } = fixture();
-  envelope.payload.expires_at = "2026-08-25T07:59:59Z";
+  envelope.payload.expires_at = "2026-08-25T07:58:01Z";
+  envelope.signature = sign(null, signatureInput(envelope), privateKey).toString("base64url");
+  assert.equal(validate(envelope, trustStore).profileId, "synthetic-profile");
+
+  envelope.payload.expires_at = "2026-08-25T07:58:00Z";
   envelope.signature = sign(null, signatureInput(envelope), privateKey).toString("base64url");
   assert.throws(() => validate(envelope, trustStore), /profile_expired/);
+
+  const keyWindow = fixture();
+  keyWindow.trustStore.keys[0].valid_from = "2026-08-25T08:02:00Z";
+  assert.equal(validate(keyWindow.envelope, keyWindow.trustStore).profileId, "synthetic-profile");
+  keyWindow.trustStore.keys[0].valid_from = "2026-08-25T08:02:01Z";
+  assert.throws(
+    () => validate(keyWindow.envelope, keyWindow.trustStore),
+    /profile_signing_key_inactive/,
+  );
+
+  const keyExpired = fixture();
+  keyExpired.trustStore.keys[0].valid_until = "2026-08-25T07:58:01Z";
+  keyExpired.envelope.payload.expires_at = "2026-08-25T07:58:01Z";
+  keyExpired.envelope.signature = sign(null, signatureInput(keyExpired.envelope), keyExpired.privateKey)
+    .toString("base64url");
+  assert.equal(validate(keyExpired.envelope, keyExpired.trustStore).profileId, "synthetic-profile");
+  keyExpired.trustStore.keys[0].valid_until = "2026-08-25T07:58:00Z";
+  keyExpired.envelope.payload.expires_at = "2026-08-25T07:58:00Z";
+  keyExpired.envelope.signature = sign(null, signatureInput(keyExpired.envelope), keyExpired.privateKey)
+    .toString("base64url");
+  assert.throws(
+    () => validate(keyExpired.envelope, keyExpired.trustStore),
+    /profile_expired/,
+  );
+  keyExpired.envelope.payload.expires_at = "2026-08-25T07:59:00Z";
+  keyExpired.envelope.signature = sign(null, signatureInput(keyExpired.envelope), keyExpired.privateKey)
+    .toString("base64url");
+  assert.throws(
+    () => validate(keyExpired.envelope, keyExpired.trustStore),
+    /profile_signing_key_inactive/,
+  );
 });
 
 test("rejects non-HTTPS and credential-bearing application URLs", () => {

@@ -5,6 +5,7 @@ const {
 
 const ENVELOPE_SCHEMA = "bizhub.desktop-connection-envelope.v1";
 const TRUST_STORE_SCHEMA = "bizhub.desktop-trust-store.v1";
+const CLOCK_SKEW_TOLERANCE_MS = 120_000;
 const ID_PATTERN = /^[a-z0-9][a-z0-9._-]{2,63}$/;
 const VERSION_PATTERN = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
 
@@ -128,7 +129,7 @@ function validateTrustStore(trustStore, nowMs) {
     if (validFrom >= validUntil) fail("trust_key_window_invalid");
     keys.set(item.key_id, {
       ...item,
-      active: validFrom <= nowMs && nowMs < validUntil,
+      active: (validFrom - CLOCK_SKEW_TOLERANCE_MS) <= nowMs && nowMs < (validUntil + CLOCK_SKEW_TOLERANCE_MS),
       validUntilMs: validUntil,
     });
   }
@@ -200,7 +201,7 @@ function validateConnectionEnvelope(
   const nowMs = now.getTime();
   if (!Number.isFinite(nowMs)) fail("profile_now_invalid");
   const expiresAt = parseTimestamp(payload.expires_at, "profile_expiry_invalid");
-  if (expiresAt <= nowMs) fail("profile_expired");
+  if (expiresAt + CLOCK_SKEW_TOLERANCE_MS <= nowMs) fail("profile_expired");
 
   const keys = validateTrustStore(trustStore, nowMs);
   const trustedKey = keys.get(envelope.key_id);
@@ -244,6 +245,7 @@ function validateConnectionEnvelope(
 }
 
 module.exports = {
+  CLOCK_SKEW_TOLERANCE_MS,
   ENVELOPE_SCHEMA,
   TRUST_STORE_SCHEMA,
   canonicalJson,

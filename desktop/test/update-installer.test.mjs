@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { access, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { access, chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { createRequire } from "node:module";
@@ -12,6 +12,7 @@ const require = createRequire(import.meta.url);
 const {
   currentMacBundlePath,
   finalizePendingMacUpdate,
+  launchWindowsUpdate,
   pendingMacUpdatePath,
   prepareMacUpdate,
 } = require("../electron/update-installer.cjs");
@@ -26,9 +27,16 @@ test("derives only a real macOS application bundle path", { skip: process.platfo
   assert.throws(() => currentMacBundlePath("/tmp/BizHub Desktop"), /desktop_update_macos_bundle_path_invalid/);
 });
 
-test("validates the macOS ZIP bundle id and exact version before installation", { skip: process.platform !== "darwin" }, async () => {
+test("validates macOS preflight, bundle identity, and code signature before installation", { skip: process.platform !== "darwin" }, async () => {
   const root = await mkdtemp(path.join(tmpdir(), "bizhub-macos-update-"));
+  const readonlyParent = path.join(root, "readonly");
   try {
+    const installedDir = path.join(root, "installed");
+    const installedApp = path.join(installedDir, "BizHub Desktop.app");
+    const executablePath = path.join(installedApp, "Contents", "MacOS", "BizHub Desktop");
+    await mkdir(path.dirname(executablePath), { recursive: true });
+    await writeFile(executablePath, "synthetic-current");
+
     const source = path.join(root, "source");
     const bundle = path.join(source, "BizHub Desktop.app");
     const contents = path.join(bundle, "Contents");
@@ -42,19 +50,166 @@ test("validates the macOS ZIP bundle id and exact version before installation", 
 </dict></plist>\n`);
     const archive = path.join(root, "update.zip");
     await execFileAsync("/usr/bin/ditto", ["-c", "-k", "--keepParent", bundle, archive]);
+
+    const codesignCalls = [];
+    const matchingCodesign = async (command, args) => {
+      codesignCalls.push([command, ...args]);
+      if (args[0] === "--verify") return { stdout: "", stderr: "" };
+      return {
+        stdout: "",
+        stderr: "Identifier=com.bizhub.desktop\nTeamIdentifier=ABCDE12345\n",
+      };
+    };
+
     const staged = await prepareMacUpdate({
       artifactPath: archive,
+      executablePath,
       version: "0.1.1",
       updateRoot: path.join(root, "updates"),
+      codesignExecFile: matchingCodesign,
     });
     assert.ok(staged.endsWith("BizHub Desktop.app"));
+    assert.deepEqual(codesignCalls.map((call) => call.slice(0, 4)), [
+      ["/usr/bin/codesign", "--verify", "--deep", "--strict"],
+      ["/usr/bin/codesign", "-dvv", staged],
+      ["/usr/bin/codesign", "-dvv", installedApp],
+    ]);
+
     await assert.rejects(
-      prepareMacUpdate({ artifactPath: archive, version: "0.1.2", updateRoot: path.join(root, "wrong") }),
+      prepareMacUpdate({
+        artifactPath: archive,
+        executablePath,
+        version: "0.1.2",
+        updateRoot: path.join(root, "wrong"),
+        codesignExecFile: matchingCodesign,
+      }),
       /desktop_update_macos_bundle_identity_invalid/,
     );
+
+    // Unsigned candidate fails closed against the real /usr/bin/codesign binary.
+    await assert.rejects(
+      prepareMacUpdate({
+        artifactPath: archive,
+        executablePath,
+        version: "0.1.1",
+        updateRoot: path.join(root, "unsigned"),
+      }),
+      /desktop_update_macos_signature_invalid/,
+    );
+
+    // Mismatched TeamIdentifier fails closed.
+    await assert.rejects(
+      prepareMacUpdate({
+        artifactPath: archive,
+        executablePath,
+        version: "0.1.1",
+        updateRoot: path.join(root, "mismatch"),
+        codesignExecFile: async (_command, args) => {
+          if (args[0] === "--verify") return { stdout: "", stderr: "" };
+          const team = args[1] === installedApp ? "ABCDE12345" : "ZZZZZ99999";
+          return { stdout: "", stderr: `Identifier=com.bizhub.desktop\nTeamIdentifier=${team}\n` };
+        },
+      }),
+      /desktop_update_macos_team_id_mismatch/,
+    );
+
+    // Pre-existing rollback backup fails during prepareMacUpdate before workspace teardown.
+    const existingBackup = `${installedApp}.bizhub-backup-0.1.1`;
+    await mkdir(existingBackup, { recursive: true });
+    await assert.rejects(
+      prepareMacUpdate({
+        artifactPath: archive,
+        executablePath,
+        version: "0.1.1",
+        updateRoot: path.join(root, "backup-exists"),
+        codesignExecFile: matchingCodesign,
+      }),
+      /desktop_update_macos_backup_already_exists/,
+    );
+    await rm(existingBackup, { recursive: true, force: true });
+
+    // Unwritable destination directory fails during prepareMacUpdate before workspace teardown.
+    const readonlyApp = path.join(readonlyParent, "BizHub Desktop.app");
+    const readonlyExe = path.join(readonlyApp, "Contents", "MacOS", "BizHub Desktop");
+    await mkdir(path.dirname(readonlyExe), { recursive: true });
+    await writeFile(readonlyExe, "synthetic-readonly");
+    await chmod(readonlyParent, 0o555);
+    await assert.rejects(
+      prepareMacUpdate({
+        artifactPath: archive,
+        executablePath: readonlyExe,
+        version: "0.1.1",
+        updateRoot: path.join(root, "readonly-target"),
+        codesignExecFile: matchingCodesign,
+      }),
+      /desktop_update_macos_destination_not_writable/,
+    );
   } finally {
+    await chmod(readonlyParent, 0o755).catch(() => {});
     await rm(root, { recursive: true, force: true });
   }
+});
+
+test("verifies Windows Authenticode signature and signer thumbprint before launching setup", async () => {
+  const thumbprint = "A".repeat(40);
+  const spawned = [];
+  const spawnImpl = (command, args, options) => {
+    spawned.push({ command, args, options });
+    return { unref() {} };
+  };
+  const validExecFile = async (_command, args, options) => {
+    assert.ok(args.some((value) => String(value).includes("Get-AuthenticodeSignature")));
+    assert.ok(options.env.BIZHUB_UPDATE_CANDIDATE_PATH.endsWith("Setup.exe"));
+    assert.ok(options.env.BIZHUB_UPDATE_CURRENT_PATH.endsWith("BizHub Desktop.exe"));
+    return {
+      stdout: JSON.stringify({
+        candidate: { status: "Valid", thumbprint, subject: "CN=Example Publisher" },
+        current: { status: "Valid", thumbprint, subject: "CN=Example Publisher" },
+      }),
+      stderr: "",
+    };
+  };
+
+  await launchWindowsUpdate({
+    artifactPath: "/tmp/Setup.exe",
+    executablePath: "/tmp/BizHub Desktop.exe",
+    execFileImpl: validExecFile,
+    spawnImpl,
+  });
+  assert.equal(spawned.length, 1);
+
+  await assert.rejects(
+    launchWindowsUpdate({
+      artifactPath: "/tmp/Setup.exe",
+      executablePath: "/tmp/BizHub Desktop.exe",
+      execFileImpl: async () => ({
+        stdout: JSON.stringify({
+          candidate: { status: "NotSigned", thumbprint: "", subject: "" },
+          current: { status: "Valid", thumbprint, subject: "CN=Example Publisher" },
+        }),
+        stderr: "",
+      }),
+      spawnImpl,
+    }),
+    /desktop_update_windows_signature_invalid/,
+  );
+
+  await assert.rejects(
+    launchWindowsUpdate({
+      artifactPath: "/tmp/Setup.exe",
+      executablePath: "/tmp/BizHub Desktop.exe",
+      execFileImpl: async () => ({
+        stdout: JSON.stringify({
+          candidate: { status: "Valid", thumbprint: "B".repeat(40), subject: "CN=Other" },
+          current: { status: "Valid", thumbprint, subject: "CN=Example Publisher" },
+        }),
+        stderr: "",
+      }),
+      spawnImpl,
+    }),
+    /desktop_update_windows_signer_mismatch/,
+  );
+  assert.equal(spawned.length, 1);
 });
 
 test("removes the macOS rollback bundle only after exact-version startup", { skip: process.platform !== "darwin" }, async () => {

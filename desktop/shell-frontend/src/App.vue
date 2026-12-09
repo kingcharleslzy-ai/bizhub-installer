@@ -79,6 +79,8 @@ const errorLabel = computed(() => {
     desktop_remembered_session_expired: "保持登录已到期，请重新输入密码。",
     desktop_remembered_session_invalid: "保持登录已失效，请重新输入密码。",
     desktop_remembered_erpnext_required: "云端未确认上次的登录，请在这里重新输入密码。",
+    profile_expired: "电脑时间与标准时间相差过大，请开启系统自动同步时间后重试。",
+    profile_signing_key_inactive: "电脑时间与标准时间相差过大，请开启系统自动同步时间后重试。",
   };
   if (known[errorCode.value]) return known[errorCode.value];
   if (errorCode.value.startsWith("desktop_local_login_failed:401")) return "本地账号或密码不正确。";
