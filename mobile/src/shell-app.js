@@ -6,10 +6,11 @@ import {
   normalizeWorkspaceOrigin,
   parseWorkspaceQrPayload,
   resolveAccountWorkspaces,
-  signerFingerprint,
 } from "./workspace-discovery.js";
 import { buildWorkspaceMobileUrl, friendlyError } from "./workspace-session.js";
 import {
+  DEMO_ACTIVITY,
+  DEMO_ASK_SUGGESTIONS,
   DEMO_LEDGER_ITEMS,
   DEMO_METRICS,
   DEMO_STOCK_BARS,
@@ -18,6 +19,9 @@ import {
 } from "./demo-data.js";
 
 const APP_VERSION = "0.1.0";
+const DEMO_TABS = ["today", "todo", "ask", "business"];
+const VOICE_CANCEL_SLIDE_PX = 64;
+const VOICE_WAVE_BARS = 9;
 
 async function loadJsonConfig(url, fallback) {
   try {
@@ -50,6 +54,38 @@ function bosMarkSvg() {
   </svg>`;
 }
 
+const ICON_PATHS = {
+  today: '<path d="M3 10.5 12 4l9 6.5V20a1 1 0 0 1-1 1h-5v-6h-6v6H4a1 1 0 0 1-1-1z"/>',
+  todo: '<rect x="4" y="3.5" width="16" height="17" rx="2.5"/><path d="m8.5 12 2.5 2.5 4.5-5"/>',
+  ask: '<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21"/>',
+  business: '<path d="M4 20V10M10 20V4M16 20v-7M21 20H3"/>',
+  chevron: '<path d="m9 6 6 6-6 6"/>',
+  chevronDown: '<path d="m6 9 6 6 6-6"/>',
+  qr: '<path d="M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h2v2h-2zM18 18h2v2h-2zM14 18h2M18 14h2"/>',
+  check: '<path d="m5 12.5 4.5 4.5L19 7.5"/>',
+  cloudOff: '<path d="M3 3l18 18M8.5 6.4A6 6 0 0 1 17.7 10H18a4 4 0 0 1 2.4 7.2M16 18H7a5 5 0 0 1-1.7-9.7"/>',
+  mic: '<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21"/>',
+  arrowUp: '<path d="M12 19V5M6 11l6-6 6 6"/>',
+};
+
+function icon(name, className = "icon") {
+  return `<svg class="${className}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICON_PATHS[name] || ""}</svg>`;
+}
+
+function formatTodayLabel(date = new Date()) {
+  try {
+    return new Intl.DateTimeFormat("zh-CN", { month: "long", day: "numeric", weekday: "short" }).format(date);
+  } catch {
+    return "";
+  }
+}
+
+function demoTabFromHash(hash) {
+  const match = /^#\/demo\/([a-z]+)$/.exec(String(hash || ""));
+  if (!match) return null;
+  return DEMO_TABS.includes(match[1]) ? match[1] : "today";
+}
+
 export { friendlyError };
 
 async function main() {
@@ -67,19 +103,9 @@ async function main() {
     }),
   ]);
 
-  let keyShortFp = "";
-  try {
-    if (trustStore.keys?.[0]?.key_id) {
-      const fullFp = await signerFingerprint(trustStore, trustStore.keys[0].key_id);
-      keyShortFp = `${trustStore.keys[0].key_id} (${fullFp.slice(0, 12)}…)`;
-    }
-  } catch {
-    keyShortFp = "未加载";
-  }
-
   const state = {
     mode: "login", // 'login' | 'demo' | 'offline' | 'connected'
-    activeTab: "today", // 'today' | 'ledger' | 'metrics' | 'profile'
+    activeTab: "today", // 'today' | 'todo' | 'ask' | 'business'
     ledgerFilter: "all",
     accountInput: "",
     workspaceAccountInput: "",
@@ -90,21 +116,27 @@ async function main() {
     qrPayloadInput: "",
     manualExpanded: false,
     working: false,
+    reconnecting: false,
     errorText: "",
     resolvedWorkspaces: [],
     selectedWorkspace: null,
     erpnextUser: null,
     todoDoneIds: new Set(),
+    sheetTodoId: null,
+    askHistory: [],
     voiceWarmStandby: false,
     voiceRecording: false,
+    voiceCancelArmed: false,
+    voiceStartY: null,
     voiceRms: 0,
     voiceChunkCount: 0,
     voiceByteCount: 0,
-    voiceNotice: "按下才启动 16kHz 单声道硬件直采；松手后保留 15 秒 150ms 预录短热待命，离页或退后台立即关麦。",
+    voiceNotice: "",
   };
 
   let activeHoldController = null;
   let warmStandbyBadgeTimer = null;
+  let sheetKeyHandler = null;
 
   function clearWarmStandbyBadgeTimer() {
     if (warmStandbyBadgeTimer !== null) {
@@ -118,6 +150,17 @@ async function main() {
       activeHoldController.dispose();
       activeHoldController = null;
     }
+  }
+
+  function detachSheetKeyHandler() {
+    if (sheetKeyHandler) {
+      document.removeEventListener("keydown", sheetKeyHandler);
+      sheetKeyHandler = null;
+    }
+  }
+
+  function pendingTodoCount() {
+    return DEMO_TODOS.filter((todo) => !state.todoDoneIds.has(todo.id)).length;
   }
 
   const bridge = installBizHubNativeBridge(window, {
@@ -143,17 +186,20 @@ async function main() {
   }
 
   const existingOrigin = bridge.getWorkspaceOrigin?.() || "";
+  const hashTab = demoTabFromHash(window.location.hash);
   if (existingOrigin) {
     if (window.location.search.includes("offline=1")) {
-      state.mode = "offline";
+      state.mode = hashTab ? "demo" : "offline";
+      if (hashTab) state.activeTab = hashTab;
     } else if (!window.location.search.includes("stay_shell=1")) {
       window.location.replace(buildWorkspaceMobileUrl(existingOrigin));
       return;
     } else {
       state.mode = "connected";
     }
-  } else if (window.location.hash === "#/demo/today") {
+  } else if (hashTab) {
     state.mode = "demo";
+    state.activeTab = hashTab;
   }
 
   async function handleAccountLookup(event) {
@@ -182,7 +228,7 @@ async function main() {
           displayName: res.workspaces[0].summary.displayName,
           connectionId: res.workspaces[0].summary.connectionId,
           signerFingerprint: res.workspaces[0].summary.signerFingerprint,
-          badge: "Ed25519 已验签",
+          badge: "已核验",
         };
         bridge.haptic?.("light");
       }
@@ -192,6 +238,9 @@ async function main() {
     } finally {
       state.working = false;
       render();
+      if (state.selectedWorkspace) {
+        document.getElementById(state.erpnextUser ? "password-input" : "workspace-account-input")?.focus();
+      }
     }
   }
 
@@ -254,6 +303,17 @@ async function main() {
     }
   }
 
+  function resetWorkspaceChoice() {
+    state.resolvedWorkspaces = [];
+    state.selectedWorkspace = null;
+    state.erpnextUser = null;
+    state.workspaceAccountInput = "";
+    state.passwordInput = "";
+    state.errorText = "";
+    render();
+    document.getElementById("account-input")?.focus();
+  }
+
   function selectManualOrQrWorkspace(origin, displayName, badge) {
     state.selectedWorkspace = {
       origin,
@@ -267,6 +327,7 @@ async function main() {
     state.manualExpanded = false;
     bridge.haptic?.("light");
     render();
+    document.getElementById("workspace-account-input")?.focus();
   }
 
   function handleManualBind(event) {
@@ -274,7 +335,7 @@ async function main() {
     state.errorText = "";
     try {
       const origin = normalizeWorkspaceOrigin(state.manualUrlInput);
-      selectManualOrQrWorkspace(origin, new URL(origin).hostname, "HTTPS 直连待登录");
+      selectManualOrQrWorkspace(origin, new URL(origin).hostname, "手动填写");
     } catch (err) {
       state.errorText = friendlyError(err?.message);
       bridge.haptic?.("warning");
@@ -290,7 +351,7 @@ async function main() {
         shellVersion: APP_VERSION,
         fallbackVerify: nobleVerifyFallback,
       });
-      const badge = parsed.kind === "signed-envelope" ? "二维码已验签" : "二维码直连待登录";
+      const badge = parsed.kind === "signed-envelope" ? "已核验" : "扫码填写";
       selectManualOrQrWorkspace(parsed.origin, parsed.displayName, badge);
     } catch (err) {
       state.errorText = friendlyError(err?.message);
@@ -299,14 +360,19 @@ async function main() {
     }
   }
 
+  function setDemoHash(tab) {
+    window.history.replaceState(null, "", `${window.location.search}#/demo/${tab}`);
+  }
+
   function openDemoMode() {
     // Do NOT open microphone on page entry: mic only activates on actual press-and-hold!
     state.errorText = "";
     state.mode = "demo";
     state.activeTab = "today";
+    state.sheetTodoId = null;
     state.voiceWarmStandby = false;
     state.voiceRecording = false;
-    window.history.replaceState(null, "", "#/demo/today");
+    setDemoHash("today");
     window.scrollTo(0, 0);
     bridge.haptic?.("light");
     render();
@@ -317,12 +383,19 @@ async function main() {
     clearWarmStandbyBadgeTimer();
     state.voiceRecording = false;
     state.voiceWarmStandby = false;
+    state.voiceCancelArmed = false;
+    state.voiceStartY = null;
     state.voiceRms = 0;
     void bridge.voice?.release?.();
   }
 
   function exitDemoMode() {
     releaseDemoVoiceHardware();
+    detachSheetKeyHandler();
+    state.sheetTodoId = null;
+    state.todoDoneIds = new Set();
+    state.askHistory = [];
+    state.voiceNotice = "";
     state.mode = bridge.getWorkspaceOrigin?.() && window.location.search.includes("offline=1")
       ? "offline"
       : "login";
@@ -331,31 +404,58 @@ async function main() {
     render();
   }
 
+  function voiceWaveHeights() {
+    const level = state.voiceRecording ? Math.max(10, Math.min(100, state.voiceRms)) : 0;
+    const shape = [0.35, 0.55, 0.8, 0.95, 1, 0.95, 0.8, 0.55, 0.35];
+    return shape.slice(0, VOICE_WAVE_BARS).map((factor, index) => {
+      const jitter = state.voiceRecording ? ((state.voiceChunkCount + index * 3) % 5) * 0.06 : 0;
+      return Math.round(Math.max(12, Math.min(100, level * (factor + jitter))));
+    });
+  }
+
+  function voiceStatusText() {
+    if (state.voiceRecording) return "";
+    if (state.voiceWarmStandby) return "可以接着说";
+    return "";
+  }
+
   /**
-   * Updates the voice assistant card DOM in-place without re-creating `#voice-hold-btn`,
+   * Updates the voice dock and recording overlay in place without re-creating `#voice-hold-btn`,
    * preserving pointer capture and element identity throughout the hold gesture.
    */
-  function updateVoiceCardDom() {
+  function updateVoiceDom() {
     const holdBtn = document.getElementById("voice-hold-btn");
     if (holdBtn) {
       holdBtn.classList.toggle("recording", state.voiceRecording);
-      holdBtn.textContent = state.voiceRecording
-        ? "松开结束采集 · 正在聆听…"
-        : "按住说话 · 查经营数据或批复待办";
+      holdBtn.classList.toggle("cancel", state.voiceRecording && state.voiceCancelArmed);
+      const label = holdBtn.querySelector(".voice-hold-label");
+      if (label) {
+        label.textContent = state.voiceRecording
+          ? (state.voiceCancelArmed ? "松开 取消" : "松开 发送")
+          : "按住 说话";
+      }
     }
-    const fill = document.getElementById("voice-meter-fill");
-    if (fill) {
-      fill.style.width = `${state.voiceRecording ? Math.max(8, state.voiceRms) : 0}%`;
+    const overlay = document.getElementById("voice-overlay");
+    if (overlay) {
+      overlay.classList.toggle("show", state.voiceRecording);
+      overlay.classList.toggle("cancel", state.voiceRecording && state.voiceCancelArmed);
+      overlay.setAttribute("aria-hidden", state.voiceRecording ? "false" : "true");
+      const title = overlay.querySelector(".voice-overlay-title");
+      if (title) {
+        title.textContent = state.voiceCancelArmed ? "松开手指，取消发送" : "正在听…";
+      }
+      const hint = overlay.querySelector(".voice-overlay-hint");
+      if (hint) {
+        hint.textContent = state.voiceCancelArmed ? "下滑回来可继续说" : "松开发送 · 上滑取消";
+      }
+      const heights = voiceWaveHeights();
+      overlay.querySelectorAll(".voice-wave i").forEach((bar, index) => {
+        bar.style.height = `${heights[index] ?? 12}%`;
+      });
     }
     const stats = document.getElementById("voice-live-stats");
     if (stats) {
-      if (state.voiceRecording) {
-        stats.textContent = `${state.voiceChunkCount} 帧 · ${state.voiceByteCount} B`;
-      } else if (state.voiceWarmStandby) {
-        stats.textContent = "15s 连说短热待命（150ms 预录）";
-      } else {
-        stats.textContent = "麦克风已关闭 · 按下即开";
-      }
+      stats.textContent = voiceStatusText();
     }
     const notice = document.querySelector('[data-testid="voice-notice"]');
     if (notice) {
@@ -363,29 +463,40 @@ async function main() {
     }
   }
 
-  async function startVoiceHold(_event, isStillHolding) {
+  function handleVoiceMove(event) {
+    if (!state.voiceRecording || state.voiceStartY === null) return;
+    const clientY = typeof event?.clientY === "number" ? event.clientY : state.voiceStartY;
+    const armed = state.voiceStartY - clientY > VOICE_CANCEL_SLIDE_PX;
+    if (armed !== state.voiceCancelArmed) {
+      state.voiceCancelArmed = armed;
+      if (armed) bridge.haptic?.("warning");
+      updateVoiceDom();
+    }
+  }
+
+  async function startVoiceHold(event, isStillHolding) {
     if (state.voiceRecording) return;
     clearWarmStandbyBadgeTimer();
-    const hadWarmPreRoll = state.voiceWarmStandby;
     state.voiceChunkCount = 0;
     state.voiceByteCount = 0;
     state.voiceRms = 18;
+    state.voiceCancelArmed = false;
+    state.voiceStartY = typeof event?.clientY === "number" ? event.clientY : null;
     state.voiceRecording = true;
-    state.voiceNotice = hadWarmPreRoll
-      ? "正在以 16kHz S16LE 直采（15s 连说热通道瞬开，已带出 150ms 环形预录首帧）…"
-      : "正在以 16kHz S16LE 直采…";
-    updateVoiceCardDom();
+    state.voiceNotice = "";
+    bridge.haptic?.("light");
+    updateVoiceDom();
 
     try {
       await bridge.voice.start(
         (chunk) => {
           state.voiceChunkCount += 1;
           state.voiceByteCount += chunk.byteLength;
-          updateVoiceCardDom();
+          updateVoiceDom();
         },
         (rms) => {
           state.voiceRms = rms;
-          updateVoiceCardDom();
+          updateVoiceDom();
         },
       );
       // If user already released finger while async start() was resolving, immediately stop
@@ -395,15 +506,31 @@ async function main() {
     } catch (err) {
       state.voiceRecording = false;
       state.voiceWarmStandby = false;
+      state.voiceCancelArmed = false;
       state.voiceRms = 0;
       state.voiceNotice = friendlyError(err?.code || err?.message || "voice_permission_denied");
-      updateVoiceCardDom();
+      updateVoiceDom();
     }
+  }
+
+  function appendAskAnswer(question, answer) {
+    state.askHistory.push({ question, answer });
+    if (state.askHistory.length > 6) state.askHistory.shift();
+  }
+
+  function sampleTodoAnswer() {
+    const pending = pendingTodoCount();
+    return pending > 0
+      ? `还有 ${pending} 件等你处理，最早的是「${DEMO_TODOS.find((t) => !state.todoDoneIds.has(t.id))?.title ?? ""}」。本月销售 ¥186,400。`
+      : "待办都处理完了。本月销售 ¥186,400，待收货款 ¥38,000。";
   }
 
   async function stopVoiceHold() {
     if (!state.voiceRecording) return;
+    const cancelled = state.voiceCancelArmed;
     state.voiceRecording = false;
+    state.voiceCancelArmed = false;
+    state.voiceStartY = null;
     try {
       await bridge.voice.stop();
       state.voiceWarmStandby = true;
@@ -412,186 +539,206 @@ async function main() {
         warmStandbyBadgeTimer = null;
         if (!state.voiceRecording) {
           state.voiceWarmStandby = false;
-          updateVoiceCardDom();
+          updateVoiceDom();
         }
       }, 15_000);
     } catch {
       state.voiceWarmStandby = false;
     }
     state.voiceRms = 0;
-    state.voiceNotice = `已完成采集（共 ${state.voiceChunkCount} 帧 / ${state.voiceByteCount} 字节 16kHz PCM）：样板查询「本月销售签约 ¥186,400，待确认待办 ${DEMO_TODOS.length - state.todoDoneIds.size} 项」。`;
-    updateVoiceCardDom();
+    if (cancelled) {
+      state.voiceNotice = "已取消，这句没有发出";
+      updateVoiceDom();
+      return;
+    }
+    const seconds = Math.max(1, Math.round(state.voiceChunkCount / 10));
+    appendAskAnswer(`语音 ${seconds} 秒`, sampleTodoAnswer());
+    state.voiceNotice = "";
+    renderAskConversationOnly();
+    updateVoiceDom();
+  }
+
+  /* ---------- Start (login) screen ---------- */
+
+  function renderManualSection() {
+    return `
+      <details class="alt-panel" data-testid="manual-url-details" ${state.manualExpanded ? "open" : ""}>
+        <summary class="alt-summary" id="manual-summary" aria-expanded="${state.manualExpanded ? "true" : "false"}">
+          ${icon("qr")}
+          <span>扫码或填写企业网址</span>
+          ${icon("chevronDown", "icon chevron")}
+        </summary>
+        <div class="alt-body">
+          <button type="button" id="toggle-qr-btn" data-testid="scan-qr-btn" class="btn btn-outline btn-compact">
+            ${state.qrInputVisible ? "收起二维码" : "扫描企业二维码"}
+          </button>
+          ${state.qrInputVisible ? `
+            <div class="form-stack">
+              <label class="field">
+                <span class="field-label">二维码内容</span>
+                <input
+                  id="qr-payload-input"
+                  data-testid="qr-payload-input"
+                  class="field-input"
+                  type="text"
+                  autocomplete="off"
+                  placeholder="粘贴扫码结果"
+                  value="${escapeHtml(state.qrPayloadInput)}"
+                >
+              </label>
+              <button type="button" id="confirm-qr-btn" class="btn btn-outline">使用这个二维码</button>
+            </div>
+          ` : ""}
+          <form id="manual-url-form" class="form-stack">
+            <label class="field">
+              <span class="field-label">企业网址</span>
+              <input
+                id="manual-url-input"
+                data-testid="manual-url-input"
+                class="field-input"
+                type="url"
+                inputmode="url"
+                autocomplete="url"
+                autocapitalize="off"
+                spellcheck="false"
+                placeholder="https://bos.example.com"
+                value="${escapeHtml(state.manualUrlInput)}"
+                required
+              >
+            </label>
+            <button type="submit" data-testid="bind-manual-url-btn" class="btn btn-outline">
+              连接这个网址
+            </button>
+          </form>
+        </div>
+      </details>
+    `;
   }
 
   function renderLoginScreen() {
     disposeHoldController();
+    detachSheetKeyHandler();
     const ws = state.selectedWorkspace;
-    const needsAccountFieldInBox = Boolean(ws && !state.erpnextUser);
+    const needsAccountField = Boolean(ws && !state.erpnextUser);
+    const wsInitial = escapeHtml(String(ws?.displayName || "企").trim().slice(0, 1));
+    let wsHost = "";
+    try {
+      wsHost = ws ? new URL(ws.origin).hostname : "";
+    } catch {
+      wsHost = ws?.origin || "";
+    }
+
     root.innerHTML = `
       <main class="start-screen" data-testid="neutral-login-screen">
         <header class="brand-bar">
-          <div class="brand-identity">
-            <div class="bos-mark">${bosMarkSvg()}</div>
-            <div class="brand-titles">
-              <strong>BizHub BOS</strong>
-              <span>通用企业手机工作台</span>
-            </div>
-          </div>
-          <span class="neutral-pill">通用内测版 v${escapeHtml(bridge.appVersion || APP_VERSION)}</span>
+          <div class="bos-mark">${bosMarkSvg()}</div>
+          <strong class="brand-name">BizHub BOS</strong>
         </header>
 
-        <section class="shell-card" aria-labelledby="login-heading">
-          <div class="card-header">
-            <h1 id="login-heading">连接你的企业工作区</h1>
-            <p>输入企业账号、邮箱或手机号，经中立目录与 Ed25519 数字签名自动识别所属服务器。</p>
-          </div>
+        <section class="hero">
+          <h1 id="login-heading">${ws ? "输入密码登录" : "登录企业工作台"}</h1>
+          <p>${ws ? "已找到你所在的企业" : "输入企业账号自动连接所属工作台"}</p>
+        </section>
 
-          <form class="field-group" id="lookup-form">
-            <label class="field-label">
-              <span>企业账号 / 邮箱 / 手机号</span>
+        ${ws ? `
+          <section class="ws-confirm" data-testid="verified-workspace-box" aria-label="已找到的企业">
+            <span class="ws-avatar" aria-hidden="true">${wsInitial}</span>
+            <span class="ws-confirm-text">
+              <strong>${escapeHtml(ws.displayName)}</strong>
+              <span>${escapeHtml(wsHost)}</span>
+            </span>
+            <span class="ws-badge">${icon("check", "icon icon-xs")}${escapeHtml(ws.badge || "已核验")}</span>
+          </section>
+
+          <form class="form-stack" id="workspace-login-form" novalidate>
+            ${needsAccountField ? `
+              <label class="field">
+                <span class="field-label">企业账号</span>
+                <input
+                  id="workspace-account-input"
+                  data-testid="workspace-account-input"
+                  class="field-input"
+                  type="text"
+                  autocomplete="username"
+                  autocapitalize="off"
+                  spellcheck="false"
+                  maxlength="128"
+                  placeholder="这家企业给你的登录账号"
+                  value="${escapeHtml(state.workspaceAccountInput || state.accountInput)}"
+                  required
+                >
+              </label>
+            ` : `
+              <div class="field-readonly">
+                <span class="field-label">企业账号</span>
+                <strong>${escapeHtml(state.workspaceAccountInput || state.erpnextUser)}</strong>
+              </div>
+            `}
+            <label class="field">
+              <span class="field-label">密码</span>
+              <input
+                id="password-input"
+                data-testid="password-input"
+                class="field-input"
+                type="password"
+                autocomplete="current-password"
+                placeholder="输入登录密码"
+                required
+              >
+            </label>
+            ${state.errorText ? `<p class="form-error" role="alert" data-testid="error-banner">${escapeHtml(state.errorText)}</p>` : ""}
+            <button type="submit" data-testid="workspace-login-btn" class="btn btn-primary" ${state.working ? "disabled" : ""}>
+              ${state.working ? "正在登录…" : "登录"}
+            </button>
+          </form>
+          <button type="button" id="change-account-btn" class="btn btn-ghost">换个账号或企业</button>
+        ` : `
+          <form class="form-stack" id="lookup-form" novalidate>
+            <label class="field">
+              <span class="field-label">企业账号</span>
               <input
                 id="account-input"
                 data-testid="account-input"
                 class="field-input"
                 type="text"
                 autocomplete="username"
+                autocapitalize="off"
+                spellcheck="false"
+                enterkeyhint="next"
                 maxlength="128"
-                placeholder="例如：account@company.example"
+                placeholder="邮箱、手机号或工号"
                 value="${escapeHtml(state.accountInput)}"
                 required
               >
             </label>
+            ${state.errorText ? `<p class="form-error" role="alert" data-testid="error-banner">${escapeHtml(state.errorText)}</p>` : ""}
             <button
               type="submit"
               data-testid="resolve-workspace-btn"
               class="btn btn-primary"
               ${state.working ? "disabled" : ""}
             >
-              ${state.working ? "正在验签识别…" : "识别企业工作区"}
+              ${state.working ? "正在查找企业…" : "下一步"}
             </button>
           </form>
+        `}
 
-          ${ws ? `
-            <div class="verified-box" data-testid="verified-workspace-box">
-              <div class="verified-box-head">
-                <strong>${escapeHtml(ws.displayName)}</strong>
-                <span class="neutral-pill">${escapeHtml(ws.badge || "Ed25519 已验签")}</span>
-              </div>
-              <p class="verified-origin">${escapeHtml(ws.origin)}</p>
-              <form class="field-group" id="workspace-login-form" style="margin-top:8px;">
-                ${needsAccountFieldInBox ? `
-                  <label class="field-label">
-                    <span>企业登录账号</span>
-                    <input
-                      id="workspace-account-input"
-                      data-testid="workspace-account-input"
-                      class="field-input"
-                      type="text"
-                      autocomplete="username"
-                      maxlength="128"
-                      placeholder="输入该企业服务器登录账号"
-                      value="${escapeHtml(state.workspaceAccountInput || state.accountInput)}"
-                      required
-                    >
-                  </label>
-                ` : ""}
-                <label class="field-label">
-                  <span>登录密码</span>
-                  <input
-                    id="password-input"
-                    data-testid="password-input"
-                    class="field-input"
-                    type="password"
-                    autocomplete="current-password"
-                    placeholder="输入该企业工作台密码"
-                    required
-                  >
-                </label>
-                <button type="submit" data-testid="workspace-login-btn" class="btn btn-primary" ${state.working ? "disabled" : ""}>
-                  ${state.working ? "正在校验登录…" : "登录并进入工作台"}
-                </button>
-              </form>
-            </div>
-          ` : ""}
+        <div class="divider" role="separator"><span>或</span></div>
 
-          <p class="security-hint">
-            <i class="dot-green" aria-hidden="true"></i>
-            <span>公钥锚点：${escapeHtml(keyShortFp)}</span>
-          </p>
-        </section>
-
-        <details class="fallback-details" data-testid="manual-url-details" ${state.manualExpanded ? "open" : ""}>
-          <summary class="fallback-summary" id="manual-summary">
-            <div class="fallback-summary-left">
-              <strong>扫码或手填企业服务器网址</strong>
-              <span>私有部署直连 · 支持签名二维码与 HTTPS 域名</span>
-            </div>
-            <span class="fallback-chevron">${state.manualExpanded ? "收起" : "展开"}</span>
-          </summary>
-          <div class="fallback-body">
-            <div class="qr-row">
-              <button type="button" id="toggle-qr-btn" data-testid="scan-qr-btn" class="btn btn-soft">
-                扫码识别企业工作区
-              </button>
-            </div>
-            ${state.qrInputVisible ? `
-              <div class="field-group" style="margin-top:2px;">
-                <label class="field-label">
-                  <span>工作区二维码内容（HTTPS 网址或签名信封）</span>
-                  <input
-                    id="qr-payload-input"
-                    data-testid="qr-payload-input"
-                    class="field-input"
-                    type="text"
-                    placeholder="粘贴二维码扫描结果或 https://..."
-                    value="${escapeHtml(state.qrPayloadInput)}"
-                  >
-                </label>
-                <button type="button" id="confirm-qr-btn" class="btn btn-secondary">验证二维码并选定工作区</button>
-              </div>
-            ` : ""}
-            <form id="manual-url-form" class="field-group" style="margin-top:4px;">
-              <label class="field-label">
-                <span>企业服务器网址</span>
-                <input
-                  id="manual-url-input"
-                  data-testid="manual-url-input"
-                  class="field-input"
-                  type="url"
-                  inputmode="url"
-                  placeholder="https://bos.example.com"
-                  value="${escapeHtml(state.manualUrlInput)}"
-                  required
-                >
-              </label>
-              <button type="submit" data-testid="bind-manual-url-btn" class="btn btn-secondary">
-                选定企业服务器并登录
-              </button>
-            </form>
-          </div>
-        </details>
-
-        <section class="demo-entry-card" aria-label="免登录样板演示">
-          <div class="demo-entry-head">
-            <strong>还没有企业账号？</strong>
-            <span class="tag info">离线瞬开</span>
-          </div>
-          <p>免登录直接体验通用商贸 4 页签工作台（今日待办、业务台账、经营看板、原生语音直采）。</p>
+        <div class="alt-entries">
+          ${renderManualSection()}
           <button
             type="button"
             id="enter-demo-btn"
             data-testid="enter-demo-btn"
-            class="btn btn-secondary"
+            class="btn btn-outline"
           >
             先看看样板
           </button>
-        </section>
+          <p class="alt-note">没有账号也能看：用示例商贸公司的数据体验今天、待办、问、经营。</p>
+        </div>
 
-        ${state.errorText ? `<div class="alert-banner" role="alert" data-testid="error-banner">${escapeHtml(state.errorText)}</div>` : ""}
-
-        <footer class="start-footer">
-          BizHub BOS · 本地静态安全引导壳 · 验证登录后同源打开你授权的企业工作台
-        </footer>
+        <footer class="start-footer">账号和密码只用于登录你所在企业的工作台</footer>
       </main>
     `;
 
@@ -606,14 +753,17 @@ async function main() {
       state.passwordInput = e.target.value;
     });
     document.getElementById("workspace-login-form")?.addEventListener("submit", handleWorkspaceLogin);
+    document.getElementById("change-account-btn")?.addEventListener("click", resetWorkspaceChoice);
     document.getElementById("manual-summary")?.addEventListener("click", (e) => {
       e.preventDefault();
       state.manualExpanded = !state.manualExpanded;
       render();
+      if (state.manualExpanded) document.getElementById("manual-url-input")?.focus();
     });
     document.getElementById("toggle-qr-btn")?.addEventListener("click", () => {
       state.qrInputVisible = !state.qrInputVisible;
       render();
+      if (state.qrInputVisible) document.getElementById("qr-payload-input")?.focus();
     });
     document.getElementById("qr-payload-input")?.addEventListener("input", (e) => {
       state.qrPayloadInput = e.target.value;
@@ -626,197 +776,362 @@ async function main() {
     document.getElementById("enter-demo-btn")?.addEventListener("click", openDemoMode);
   }
 
-  function renderDemoTabContent() {
-    if (state.activeTab === "today") {
-      const pendingCount = DEMO_TODOS.length - state.todoDoneIds.size;
-      const statsLabel = state.voiceRecording
-        ? `${state.voiceChunkCount} 帧 · ${state.voiceByteCount} B`
-        : state.voiceWarmStandby
-          ? "15s 连说短热待命（150ms 预录）"
-          : "麦克风已关闭 · 按下即开";
+  /* ---------- Demo workspace (4 tabs) ---------- */
+
+  function renderPageHead(title, meta) {
+    return `
+      <div class="page-head">
+        <h1>${escapeHtml(title)}</h1>
+        ${meta ? `<span>${escapeHtml(meta)}</span>` : ""}
+      </div>
+    `;
+  }
+
+  function renderTodoRow(todo) {
+    const isDone = state.todoDoneIds.has(todo.id);
+    return `
+      <li>
+        <button type="button" class="list-row todo-row ${isDone ? "is-done" : ""}" data-open-todo="${escapeHtml(todo.id)}" data-testid="todo-card-${escapeHtml(todo.id)}">
+          <span class="row-main">
+            <span class="row-kicker tone-${isDone ? "done" : escapeHtml(todo.tagTone)}">${escapeHtml(isDone ? todo.doneLabel : todo.tag)}</span>
+            <strong class="row-title">${escapeHtml(todo.title)}</strong>
+            <span class="row-sub">${escapeHtml(todo.party)} · ${escapeHtml(todo.when)}</span>
+          </span>
+          ${icon("chevron", "icon row-chevron")}
+        </button>
+      </li>
+    `;
+  }
+
+  function renderTodayTab() {
+    const pending = pendingTodoCount();
+    const pendingTodos = DEMO_TODOS.filter((todo) => !state.todoDoneIds.has(todo.id));
+    const sales = DEMO_METRICS[0];
+    const receivable = DEMO_METRICS[3];
+    return `
+      ${renderPageHead("今天", formatTodayLabel())}
+      <section class="summary-strip" aria-label="今日概况">
+        <button type="button" class="summary-cell" data-goto-tab="todo">
+          <span>要你处理</span>
+          <strong class="num">${pending}<small>项</small></strong>
+        </button>
+        <button type="button" class="summary-cell" data-goto-tab="business">
+          <span>${escapeHtml(sales.label)}</span>
+          <strong class="num">${escapeHtml(sales.value)}</strong>
+        </button>
+        <button type="button" class="summary-cell" data-goto-tab="business">
+          <span>${escapeHtml(receivable.label)}</span>
+          <strong class="num">${escapeHtml(receivable.value)}</strong>
+        </button>
+      </section>
+
+      <section class="list-section" aria-labelledby="today-todo-heading">
+        <div class="section-head">
+          <h2 id="today-todo-heading">要你处理</h2>
+          ${pending > 0 ? `<button type="button" class="link-btn" data-goto-tab="todo">全部 ${pending} 项</button>` : ""}
+        </div>
+        ${pendingTodos.length > 0 ? `
+          <ul class="list">${pendingTodos.slice(0, 2).map(renderTodoRow).join("")}</ul>
+        ` : `<p class="empty-note">都处理完了</p>`}
+      </section>
+
+      <section class="list-section" aria-labelledby="today-activity-heading">
+        <div class="section-head">
+          <h2 id="today-activity-heading">今日动态</h2>
+        </div>
+        <ul class="list">
+          ${DEMO_ACTIVITY.map((entry) => `
+            <li class="list-row static-row">
+              <span class="activity-time num">${escapeHtml(entry.time)}</span>
+              <span class="activity-text">${escapeHtml(entry.text)}</span>
+            </li>
+          `).join("")}
+        </ul>
+      </section>
+    `;
+  }
+
+  function renderTodoTab() {
+    const pending = pendingTodoCount();
+    const pendingTodos = DEMO_TODOS.filter((todo) => !state.todoDoneIds.has(todo.id));
+    const doneTodos = DEMO_TODOS.filter((todo) => state.todoDoneIds.has(todo.id));
+    return `
+      ${renderPageHead("待办", pending > 0 ? `还有 ${pending} 项` : "都处理完了")}
+      <section class="list-section">
+        ${pendingTodos.length > 0 ? `<ul class="list">${pendingTodos.map(renderTodoRow).join("")}</ul>` : `<p class="empty-note">没有要你处理的事</p>`}
+      </section>
+      ${doneTodos.length > 0 ? `
+        <section class="list-section" aria-labelledby="todo-done-heading">
+          <div class="section-head"><h2 id="todo-done-heading">今天已处理</h2></div>
+          <ul class="list">${doneTodos.map(renderTodoRow).join("")}</ul>
+        </section>
+      ` : ""}
+    `;
+  }
+
+  function renderAskConversation() {
+    if (state.askHistory.length === 0) {
       return `
-        <section class="voice-card" data-testid="voice-assistant-card">
-          <div class="voice-head">
-            <strong>实时语音助手（16kHz 原生直采）</strong>
-            <span id="voice-live-stats">${escapeHtml(statsLabel)}</span>
+        <section class="list-section ask-suggest" aria-labelledby="ask-suggest-heading">
+          <div class="section-head"><h2 id="ask-suggest-heading">可以这样问</h2></div>
+          <ul class="list">
+            ${DEMO_ASK_SUGGESTIONS.map((item) => `
+              <li>
+                <button type="button" class="list-row suggest-row" data-ask-id="${escapeHtml(item.id)}">
+                  <span class="row-title">${escapeHtml(item.question)}</span>
+                  ${icon("chevron", "icon row-chevron")}
+                </button>
+              </li>
+            `).join("")}
+          </ul>
+        </section>
+      `;
+    }
+    return `
+      <section class="chat" aria-live="polite">
+        ${state.askHistory.map((entry) => `
+          <div class="chat-q"><span>${escapeHtml(entry.question)}</span></div>
+          <div class="chat-a"><p>${escapeHtml(entry.answer)}</p></div>
+        `).join("")}
+      </section>
+      <div class="chip-row" aria-label="接着问">
+        ${DEMO_ASK_SUGGESTIONS.map((item) => `
+          <button type="button" class="chip" data-ask-id="${escapeHtml(item.id)}">${escapeHtml(item.question)}</button>
+        `).join("")}
+      </div>
+    `;
+  }
+
+  function renderAskTab() {
+    return `
+      ${renderPageHead("问", "按住说话，查经营数据或批复待办")}
+      <div id="ask-conversation">${renderAskConversation()}</div>
+    `;
+  }
+
+  function renderVoiceDock() {
+    const heights = voiceWaveHeights();
+    return `
+      <div class="voice-overlay ${state.voiceRecording ? "show" : ""}" id="voice-overlay" aria-hidden="${state.voiceRecording ? "false" : "true"}" role="status">
+        <div class="voice-overlay-card">
+          <div class="voice-wave" aria-hidden="true">
+            ${heights.map((h) => `<i style="height:${h}%"></i>`).join("")}
           </div>
+          <strong class="voice-overlay-title">正在听…</strong>
+          <span class="voice-overlay-hint">松开发送 · 上滑取消</span>
+          <span class="voice-cancel-cue" aria-hidden="true">${icon("arrowUp", "icon icon-xs")}</span>
+        </div>
+      </div>
+      <section class="voice-dock" data-testid="voice-assistant-card" aria-label="按住说话">
+        <p class="voice-notice" data-testid="voice-notice">${escapeHtml(state.voiceNotice)}</p>
+        <span class="voice-status" id="voice-live-stats">${escapeHtml(voiceStatusText())}</span>
+        <button
+          type="button"
+          id="voice-hold-btn"
+          data-testid="voice-hold-btn"
+          class="voice-hold-btn ${state.voiceRecording ? "recording" : ""}"
+          aria-label="按住说话，查经营数据或批复待办"
+        >
+          ${icon("mic", "icon")}
+          <span class="voice-hold-label">${state.voiceRecording ? "松开 发送" : "按住 说话"}</span>
+        </button>
+      </section>
+    `;
+  }
+
+  function renderBusinessTab() {
+    const items = DEMO_LEDGER_ITEMS.filter(
+      (item) => state.ledgerFilter === "all" || item.kind === state.ledgerFilter,
+    );
+    const filters = [
+      ["all", "全部"],
+      ["sales", "销售"],
+      ["procurement", "采购"],
+    ];
+    return `
+      ${renderPageHead("经营", "本月")}
+      <section class="metric-grid" aria-label="本月经营">
+        ${DEMO_METRICS.map((m) => `
+          <div class="metric-cell">
+            <span>${escapeHtml(m.label)}</span>
+            <strong class="num">${escapeHtml(m.value)}</strong>
+            <small>${escapeHtml(m.trend)}</small>
+          </div>
+        `).join("")}
+      </section>
+
+      <section class="list-section" aria-labelledby="ledger-heading">
+        <div class="section-head">
+          <h2 id="ledger-heading">最近单据</h2>
+          <div class="segmented" role="group" aria-label="单据类型">
+            ${filters.map(([key, label]) => `
+              <button type="button" class="seg-btn ${state.ledgerFilter === key ? "active" : ""}" data-filter="${key}" aria-pressed="${state.ledgerFilter === key ? "true" : "false"}">${label}</button>
+            `).join("")}
+          </div>
+        </div>
+        <ul class="list">
+          ${items.map((item) => `
+            <li class="list-row ledger-row">
+              <span class="row-main">
+                <strong class="row-title">${escapeHtml(item.party)}</strong>
+                <span class="row-sub">${escapeHtml(item.itemSummary)}</span>
+                <span class="row-meta">${escapeHtml(item.kindLabel)} · ${escapeHtml(item.date)} · ${escapeHtml(item.id)}</span>
+              </span>
+              <span class="row-side">
+                <strong class="num">${escapeHtml(item.amount)}</strong>
+                <span>${escapeHtml(item.status)}</span>
+              </span>
+            </li>
+          `).join("")}
+        </ul>
+      </section>
+
+      <section class="list-section" aria-labelledby="stock-heading">
+        <div class="section-head"><h2 id="stock-heading">重点库存</h2></div>
+        <ul class="list">
+          ${DEMO_STOCK_BARS.map((bar) => `
+            <li class="list-row stock-row">
+              <span class="stock-line">
+                <span class="row-title">${escapeHtml(bar.name)}<small> · ${escapeHtml(bar.location)}</small></span>
+                <strong class="num">${escapeHtml(bar.qty)}</strong>
+              </span>
+              <span class="stock-track" aria-hidden="true"><i style="width:${Number(bar.percent)}%"></i></span>
+            </li>
+          `).join("")}
+        </ul>
+      </section>
+    `;
+  }
+
+  function renderTodoSheet() {
+    const todo = DEMO_TODOS.find((t) => t.id === state.sheetTodoId);
+    if (!todo) return "";
+    const isDone = state.todoDoneIds.has(todo.id);
+    return `
+      <div class="sheet-scrim" id="sheet-scrim" data-testid="todo-sheet-scrim"></div>
+      <section class="sheet" role="dialog" aria-modal="true" aria-labelledby="sheet-title" data-testid="todo-sheet">
+        <span class="sheet-grabber" aria-hidden="true"></span>
+        <span class="row-kicker tone-${isDone ? "done" : escapeHtml(todo.tagTone)}">${escapeHtml(isDone ? todo.doneLabel : todo.tag)}</span>
+        <h2 id="sheet-title">${escapeHtml(todo.title)}</h2>
+        <p class="sheet-party">${escapeHtml(todo.party)} · ${escapeHtml(todo.when)}</p>
+        <p class="sheet-detail">${escapeHtml(todo.detail)}</p>
+        <dl class="fact-list">
+          ${todo.facts.map((fact) => `
+            <div class="fact-row"><dt>${escapeHtml(fact.label)}</dt><dd class="num">${escapeHtml(fact.value)}</dd></div>
+          `).join("")}
+        </dl>
+        <p class="sheet-doc">${escapeHtml(todo.docLabel)}</p>
+        <div class="sheet-actions">
           <button
             type="button"
-            id="voice-hold-btn"
-            data-testid="voice-hold-btn"
-            class="voice-hold-btn ${state.voiceRecording ? "recording" : ""}"
+            class="btn ${isDone ? "btn-outline" : "btn-primary"} todo-action-btn"
+            data-todo-id="${escapeHtml(todo.id)}"
+            id="sheet-primary-btn"
           >
-            ${state.voiceRecording ? "松开结束采集 · 正在聆听…" : "按住说话 · 查经营数据或批复待办"}
+            ${escapeHtml(isDone ? "撤销处理" : todo.actionLabel)}
           </button>
-          <div class="voice-meter" aria-hidden="true">
-            <div id="voice-meter-fill" class="voice-meter-fill" style="width:${state.voiceRecording ? Math.max(8, state.voiceRms) : 0}%"></div>
-          </div>
-          <p class="voice-transcript" data-testid="voice-notice">${escapeHtml(state.voiceNotice)}</p>
-        </section>
-
-        <div class="section-heading">
-          <strong>要你处理</strong>
-          <span>待处理 ${pendingCount} 项</span>
-        </div>
-
-        ${DEMO_TODOS.map((todo) => {
-          const isDone = state.todoDoneIds.has(todo.id);
-          return `
-            <article class="item-card" data-testid="todo-card-${escapeHtml(todo.id)}">
-              <div class="item-top">
-                <span class="tag ${isDone ? "done" : escapeHtml(todo.tagTone)}">${escapeHtml(isDone ? todo.doneLabel : todo.tag)}</span>
-                <span class="ref-code">${escapeHtml(todo.refCode)}</span>
-              </div>
-              <h3>${escapeHtml(todo.title)}</h3>
-              <p class="item-party">${escapeHtml(todo.party)}</p>
-              <p class="item-detail">${escapeHtml(todo.detail)}</p>
-              <div class="item-foot">
-                <span class="ref-code">模拟单据核验无误</span>
-                <button
-                  type="button"
-                  class="mini-btn ${isDone ? "" : "primary"} todo-action-btn"
-                  data-todo-id="${escapeHtml(todo.id)}"
-                >
-                  ${escapeHtml(isDone ? "撤销处理" : todo.actionLabel)}
-                </button>
-              </div>
-            </article>
-          `;
-        }).join("")}
-      `;
-    }
-
-    if (state.activeTab === "ledger") {
-      const items = DEMO_LEDGER_ITEMS.filter(
-        (item) => state.ledgerFilter === "all" || item.kind === state.ledgerFilter,
-      );
-      return `
-        <div class="filter-row" role="tablist" aria-label="单据类型筛选">
-          <button type="button" class="chip ${state.ledgerFilter === "all" ? "active" : ""}" data-filter="all">全部单据</button>
-          <button type="button" class="chip ${state.ledgerFilter === "sales" ? "active" : ""}" data-filter="sales">销售出库</button>
-          <button type="button" class="chip ${state.ledgerFilter === "procurement" ? "active" : ""}" data-filter="procurement">采购收货</button>
-        </div>
-        ${items.map((item) => `
-          <article class="item-card">
-            <div class="item-top">
-              <span class="tag info">${escapeHtml(item.kindLabel)}</span>
-              <span class="ref-code">${escapeHtml(item.id)} · ${escapeHtml(item.date)}</span>
-            </div>
-            <h3>${escapeHtml(item.party)}</h3>
-            <p class="item-detail">${escapeHtml(item.itemSummary)}</p>
-            <div class="item-foot">
-              <strong>${escapeHtml(item.amount)}</strong>
-              <span class="tag done">${escapeHtml(item.status)}</span>
-            </div>
-          </article>
-        `).join("")}
-      `;
-    }
-
-    if (state.activeTab === "metrics") {
-      return `
-        <div class="section-heading">
-          <strong>经营概览</strong>
-          <span>本月实时汇总</span>
-        </div>
-        <section class="metrics-grid">
-          ${DEMO_METRICS.map((m) => `
-            <div class="metric-card">
-              <span>${escapeHtml(m.label)}</span>
-              <strong>${escapeHtml(m.value)}</strong>
-              <small>${escapeHtml(m.trend)}</small>
-            </div>
-          `).join("")}
-        </section>
-        <section class="shell-card" style="padding:14px;">
-          <div class="section-heading" style="margin-bottom:8px;">
-            <strong>重点货品在库分布</strong>
-            <span>2 个仓位</span>
-          </div>
-          ${DEMO_STOCK_BARS.map((bar) => `
-            <div class="stock-bar-row">
-              <div class="stock-bar-label">
-                <span><b>${escapeHtml(bar.name)}</b> · ${escapeHtml(bar.location)}</span>
-                <span>${escapeHtml(bar.qty)}</span>
-              </div>
-              <div class="stock-track">
-                <div class="stock-fill" style="width:${Number(bar.percent)}%"></div>
-              </div>
-            </div>
-          `).join("")}
-        </section>
-      `;
-    }
-
-    return `
-      <section class="shell-card">
-        <div class="section-heading" style="margin-bottom:12px;">
-          <strong>客户端与原生桥状态</strong>
-          <span class="neutral-pill">运行正常</span>
-        </div>
-        <div class="kv-list">
-          <div class="kv-row"><span>当前模式</span><strong>通用商贸离线样板间</strong></div>
-          <div class="kv-row"><span>原生运行平台</span><strong>${escapeHtml(bridge.platform)}</strong></div>
-          <div class="kv-row"><span>客户端版本</span><strong>v${escapeHtml(bridge.appVersion || APP_VERSION)}</strong></div>
-          <div class="kv-row"><span>语音直采策略</span><strong>首按开麦 · 15s 连说热持 · 150ms 预录</strong></div>
-          <div class="kv-row"><span>信任公钥锚点</span><strong>${escapeHtml(keyShortFp)}</strong></div>
-        </div>
-        <div style="margin-top:14px;">
-          <button type="button" id="profile-exit-demo-btn" class="btn btn-primary">
-            退出样板并连接企业服务器
-          </button>
+          <button type="button" class="btn btn-ghost" id="sheet-close-btn">稍后再说</button>
         </div>
       </section>
     `;
   }
 
+  function renderDemoTabContent() {
+    if (state.activeTab === "todo") return renderTodoTab();
+    if (state.activeTab === "ask") return renderAskTab();
+    if (state.activeTab === "business") return renderBusinessTab();
+    return renderTodayTab();
+  }
+
+  function renderTabBar() {
+    const tabs = [
+      ["today", "今天"],
+      ["todo", "待办"],
+      ["ask", "问"],
+      ["business", "经营"],
+    ];
+    const pending = pendingTodoCount();
+    return `
+      <nav class="tab-bar" data-testid="demo-tab-bar" aria-label="主导航">
+        ${tabs.map(([key, label]) => `
+          <button
+            type="button"
+            class="tab-btn ${state.activeTab === key ? "active" : ""}"
+            data-tab="${key}"
+            ${state.activeTab === key ? 'aria-current="page"' : ""}
+          >
+            <span class="tab-pill">
+              ${icon(key, "icon tab-icon")}
+              ${key === "todo" && pending > 0 ? `<i class="tab-badge num" aria-label="${pending} 项待办">${pending}</i>` : ""}
+            </span>
+            <span class="tab-label">${label}</span>
+          </button>
+        `).join("")}
+      </nav>
+    `;
+  }
+
+  function bindAskSuggestionButtons() {
+    for (const btn of root.querySelectorAll("[data-ask-id]")) {
+      btn.addEventListener("click", () => {
+        const item = DEMO_ASK_SUGGESTIONS.find((s) => s.id === btn.getAttribute("data-ask-id"));
+        if (!item) return;
+        const answer = item.id === "todo" ? sampleTodoAnswer() : item.answer;
+        appendAskAnswer(item.question, answer);
+        bridge.haptic?.("light");
+        renderAskConversationOnly();
+      });
+    }
+  }
+
+  function renderAskConversationOnly() {
+    const holder = document.getElementById("ask-conversation");
+    if (!holder) return;
+    holder.innerHTML = renderAskConversation();
+    bindAskSuggestionButtons();
+    const last = holder.querySelector(".chat-a:last-of-type");
+    last?.scrollIntoView?.({ block: "nearest" });
+  }
+
+  function openTodoSheet(id) {
+    state.sheetTodoId = id;
+    bridge.haptic?.("light");
+    render();
+    document.getElementById("sheet-primary-btn")?.focus();
+  }
+
+  function closeTodoSheet() {
+    const lastId = state.sheetTodoId;
+    state.sheetTodoId = null;
+    render();
+    if (lastId) root.querySelector(`[data-open-todo="${CSS.escape(lastId)}"]`)?.focus();
+  }
+
   function renderDemoScreen() {
     disposeHoldController();
+    detachSheetKeyHandler();
+    const sheetOpen = Boolean(state.sheetTodoId);
     root.innerHTML = `
-      <div class="workspace-screen" data-testid="demo-workspace-screen">
-        <div class="demo-top-banner">
-          <span><b>样板演示</b> · 通用商贸模拟数据，退出后自动重置</span>
-          <button type="button" id="banner-exit-demo" data-testid="exit-demo-btn" class="banner-exit-btn">退出样板</button>
-        </div>
+      <div class="workspace-screen tab-${state.activeTab}" data-testid="demo-workspace-screen" data-active-tab="${state.activeTab}">
         <header class="ws-header">
           <div class="ws-header-left">
             <strong>${escapeHtml(DEMO_WORKSPACE_META.companyName)}</strong>
-            <span>${escapeHtml(DEMO_WORKSPACE_META.subtitle)}</span>
+            <span><i class="sample-dot" aria-hidden="true"></i>${escapeHtml(DEMO_WORKSPACE_META.subtitle)}</span>
           </div>
-          <span class="neutral-pill">4 栏标准版</span>
+          <button type="button" id="banner-exit-demo" data-testid="exit-demo-btn" class="btn-ghost-sm">退出样板</button>
         </header>
 
-        <main class="ws-main">
+        <main class="ws-main" ${sheetOpen ? 'aria-hidden="true"' : ""}>
           ${renderDemoTabContent()}
         </main>
 
-        <nav class="tab-bar" data-testid="demo-tab-bar" aria-label="手机工作台主导航">
-          <button type="button" class="tab-btn ${state.activeTab === "today" ? "active" : ""}" data-tab="today">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="17" rx="2"/><path d="M8 2v4M16 2v4M3 10h18"/></svg>
-            <span>今日</span>
-            <i class="tab-dot"></i>
-          </button>
-          <button type="button" class="tab-btn ${state.activeTab === "ledger" ? "active" : ""}" data-tab="ledger">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M8 13h8M8 17h5"/></svg>
-            <span>台账</span>
-            <i class="tab-dot"></i>
-          </button>
-          <button type="button" class="tab-btn ${state.activeTab === "metrics" ? "active" : ""}" data-tab="metrics">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 20V10M12 20V4M6 20v-6"/></svg>
-            <span>看板</span>
-            <i class="tab-dot"></i>
-          </button>
-          <button type="button" class="tab-btn ${state.activeTab === "profile" ? "active" : ""}" data-tab="profile">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="8" r="4"/><path d="M4 20c1.5-3.5 4.5-5 8-5s6.5 1.5 8 5"/></svg>
-            <span>我的</span>
-            <i class="tab-dot"></i>
-          </button>
-        </nav>
+        ${state.activeTab === "ask" ? renderVoiceDock() : ""}
+        ${renderTabBar()}
+        ${renderTodoSheet()}
       </div>
     `;
 
     document.getElementById("banner-exit-demo")?.addEventListener("click", exitDemoMode);
-    document.getElementById("profile-exit-demo-btn")?.addEventListener("click", exitDemoMode);
 
     const holdBtn = document.getElementById("voice-hold-btn");
     if (holdBtn) {
@@ -826,9 +1141,20 @@ async function main() {
         onPressStart: (event, isHolding) => {
           void startVoiceHold(event, isHolding);
         },
+        onPressMove: handleVoiceMove,
         onPressEnd: () => {
           void stopVoiceHold();
         },
+      });
+      holdBtn.addEventListener("contextmenu", (e) => e.preventDefault());
+    }
+
+    bindAskSuggestionButtons();
+
+    for (const row of root.querySelectorAll("[data-open-todo]")) {
+      row.addEventListener("click", () => {
+        const id = row.getAttribute("data-open-todo");
+        if (id) openTodoSheet(id);
       });
     }
 
@@ -839,8 +1165,17 @@ async function main() {
         if (state.todoDoneIds.has(id)) state.todoDoneIds.delete(id);
         else state.todoDoneIds.add(id);
         bridge.haptic?.("light");
-        render();
+        closeTodoSheet();
       });
+    }
+
+    document.getElementById("sheet-close-btn")?.addEventListener("click", closeTodoSheet);
+    document.getElementById("sheet-scrim")?.addEventListener("click", closeTodoSheet);
+    if (sheetOpen) {
+      sheetKeyHandler = (event) => {
+        if (event.key === "Escape") closeTodoSheet();
+      };
+      document.addEventListener("keydown", sheetKeyHandler);
     }
 
     for (const chip of root.querySelectorAll("[data-filter]")) {
@@ -851,66 +1186,82 @@ async function main() {
       });
     }
 
+    const switchTab = (nextTab) => {
+      if (!nextTab || nextTab === state.activeTab || !DEMO_TABS.includes(nextTab)) return;
+      if (state.activeTab === "ask") {
+        releaseDemoVoiceHardware();
+      }
+      state.activeTab = nextTab;
+      state.sheetTodoId = null;
+      setDemoHash(nextTab);
+      window.scrollTo(0, 0);
+      bridge.haptic?.("light");
+      render();
+    };
+
     for (const tabBtn of root.querySelectorAll("[data-tab]")) {
-      tabBtn.addEventListener("click", () => {
-        const nextTab = tabBtn.getAttribute("data-tab");
-        if (nextTab && nextTab !== state.activeTab) {
-          if (state.activeTab === "today") {
-            releaseDemoVoiceHardware();
-          }
-          state.activeTab = nextTab;
-          window.scrollTo(0, 0);
-          bridge.haptic?.("light");
-          render();
-        }
-      });
+      tabBtn.addEventListener("click", () => switchTab(tabBtn.getAttribute("data-tab")));
+    }
+    for (const gotoBtn of root.querySelectorAll("[data-goto-tab]")) {
+      gotoBtn.addEventListener("click", () => switchTab(gotoBtn.getAttribute("data-goto-tab")));
+    }
+  }
+
+  /* ---------- Offline / connected status screens ---------- */
+
+  function workspaceHostLabel(origin) {
+    try {
+      return origin ? new URL(origin).hostname : "";
+    } catch {
+      return "";
     }
   }
 
   function renderOfflineFallbackScreen() {
     disposeHoldController();
+    detachSheetKeyHandler();
     const origin = bridge.getWorkspaceOrigin?.() || state.selectedWorkspace?.origin || "";
-    const hostLabel = origin ? new URL(origin).hostname : "已绑定企业工作区";
+    const hostLabel = workspaceHostLabel(origin);
     root.innerHTML = `
-      <main class="start-screen" data-testid="offline-fallback-screen">
+      <main class="start-screen status-screen" data-testid="offline-fallback-screen">
         <header class="brand-bar">
-          <div class="brand-identity">
-            <div class="bos-mark">${bosMarkSvg()}</div>
-            <div class="brand-titles">
-              <strong>BizHub BOS</strong>
-              <span>网络连接暂不可用</span>
-            </div>
-          </div>
-          <span class="neutral-pill">离线保护</span>
+          <div class="bos-mark">${bosMarkSvg()}</div>
+          <strong class="brand-name">BizHub BOS</strong>
         </header>
 
-        <section class="shell-card">
-          <div class="card-header">
-            <h1>暂时无法连接 ${escapeHtml(hostLabel)}</h1>
-            <p>无法连接该企业服务器，请检查手机网络或服务器状态。你的安全会话仍保存在设备钥匙串中，网络恢复后可直接重连。</p>
-          </div>
-          <div class="kv-list" style="margin-top:12px;">
-            <div class="kv-row"><span>绑定地址</span><strong>${escapeHtml(origin)}</strong></div>
-            <div class="kv-row"><span>同源入口</span><strong>/app/mobile/today</strong></div>
-          </div>
-          <div class="field-group" style="margin-top:14px;">
-            <button type="button" id="retry-workspace-btn" data-testid="retry-workspace-btn" class="btn btn-primary">
-              重试连接企业工作台
-            </button>
-            <button type="button" id="offline-demo-btn" class="btn btn-secondary">
-              先看看离线样板
-            </button>
-            <button type="button" id="offline-switch-btn" data-testid="switch-workspace-btn" class="btn btn-soft">
-              切换企业工作区
-            </button>
-          </div>
+        <section class="status-hero">
+          <span class="status-icon">${icon("cloudOff", "icon")}</span>
+          <h1>暂时连不上企业服务器</h1>
+          <p>请检查手机网络后重新连接。登录状态还保存在本机，连上后直接进入工作台。</p>
+          ${hostLabel ? `<p class="status-host">${escapeHtml(hostLabel)}</p>` : ""}
         </section>
+
+        <div class="status-actions">
+          <button type="button" id="retry-workspace-btn" data-testid="retry-workspace-btn" class="btn btn-primary" ${state.reconnecting ? "disabled" : ""}>
+            ${state.reconnecting ? "正在连接…" : "重新连接"}
+          </button>
+          <div class="ghost-pair">
+            <button type="button" id="offline-demo-btn" class="btn btn-ghost">先看样板</button>
+            <span class="ghost-sep" aria-hidden="true"></span>
+            <button type="button" id="offline-switch-btn" data-testid="switch-workspace-btn" class="btn btn-ghost">切换其他企业</button>
+          </div>
+        </div>
       </main>
     `;
 
-    document.getElementById("retry-workspace-btn")?.addEventListener("click", () => {
+    document.getElementById("retry-workspace-btn")?.addEventListener("click", async () => {
+      if (state.reconnecting) return;
       bridge.haptic?.("light");
-      void bridge.reconnectWorkspace?.();
+      state.reconnecting = true;
+      render();
+      try {
+        await bridge.reconnectWorkspace?.();
+      } finally {
+        setTimeout(() => {
+          state.reconnecting = false;
+          if (state.mode === "offline") render();
+        }, 1500);
+      }
     });
     document.getElementById("offline-demo-btn")?.addEventListener("click", openDemoMode);
     document.getElementById("offline-switch-btn")?.addEventListener("click", () => {
@@ -920,40 +1271,27 @@ async function main() {
 
   function renderConnectedScreen() {
     disposeHoldController();
+    detachSheetKeyHandler();
     const origin = bridge.getWorkspaceOrigin?.() || state.selectedWorkspace?.origin || "";
-    const title = state.selectedWorkspace?.displayName || (origin ? new URL(origin).hostname : "已连接工作区");
+    const title = state.selectedWorkspace?.displayName || workspaceHostLabel(origin) || "企业工作台";
     root.innerHTML = `
-      <main class="start-screen" data-testid="connected-workspace-screen">
+      <main class="start-screen status-screen" data-testid="connected-workspace-screen">
         <header class="brand-bar">
-          <div class="brand-identity">
-            <div class="bos-mark">${bosMarkSvg()}</div>
-            <div class="brand-titles">
-              <strong>BizHub BOS</strong>
-              <span>企业工作区已安全绑定</span>
-            </div>
-          </div>
-          <span class="neutral-pill">已绑定</span>
+          <div class="bos-mark">${bosMarkSvg()}</div>
+          <strong class="brand-name">BizHub BOS</strong>
         </header>
 
-        <section class="shell-card">
-          <div class="card-header">
-            <h1>${escapeHtml(title)}</h1>
-            <p>已通过硬件钥匙串绑定企业同源会话，原生语音桥（16kHz S16LE · 15s 短热保持）已就绪。</p>
-          </div>
-          <div class="kv-list" style="margin-top:14px;">
-            <div class="kv-row"><span>企业服务器</span><strong>${escapeHtml(origin)}</strong></div>
-            <div class="kv-row"><span>同源手机端入口</span><strong>/app/mobile/today</strong></div>
-            <div class="kv-row"><span>运行平台</span><strong>${escapeHtml(bridge.platform)}</strong></div>
-          </div>
-          <div class="field-group" style="margin-top:14px;">
-            <button type="button" id="open-workspace-now-btn" class="btn btn-primary">
-              进入企业手机工作台
-            </button>
-            <button type="button" id="switch-workspace-btn" data-testid="switch-workspace-btn" class="btn btn-secondary">
-              切换企业工作区
-            </button>
-          </div>
+        <section class="status-hero">
+          <span class="status-icon is-ok">${icon("check", "icon")}</span>
+          <h1>${escapeHtml(title)}</h1>
+          <p>已登录，可以进入工作台。</p>
+          ${origin ? `<p class="status-host">${escapeHtml(workspaceHostLabel(origin))}</p>` : ""}
         </section>
+
+        <div class="status-actions">
+          <button type="button" id="open-workspace-now-btn" class="btn btn-primary">进入工作台</button>
+          <button type="button" id="switch-workspace-btn" data-testid="switch-workspace-btn" class="btn btn-ghost">切换其他企业</button>
+        </div>
       </main>
     `;
 

@@ -130,7 +130,7 @@ internal object BizHubAndroidOriginPolicy {
     const val LOCAL_SHELL_ORIGIN = "https://localhost"
     const val LOCAL_SHELL_URL = "https://localhost/index.html"
     const val LOCAL_OFFLINE_URL = "https://localhost/index.html?offline=1"
-    const val MOBILE_ENTRY_PATH = "/app/mobile/today"
+    const val MOBILE_ENTRY_PATH = "/app/mobile"
     const val LOGIN_PATH = "/api/method/login"
     const val PROBE_PATH = "/api/method/bizhub_erp.api.desktop_boot"
     const val LOGOUT_PATH = "/api/method/logout"

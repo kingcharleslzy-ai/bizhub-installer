@@ -10,6 +10,7 @@ export function bindHoldToTalkButton(
     win = globalThis.window,
     doc = win?.document ?? globalThis.document,
     onPressStart,
+    onPressMove,
     onPressEnd,
   } = {},
 ) {
@@ -22,6 +23,7 @@ export function bindHoldToTalkButton(
 
   function removeGlobalReleaseListeners() {
     if (win && typeof win.removeEventListener === "function") {
+      win.removeEventListener("pointermove", handlePointerMove, true);
       win.removeEventListener("pointerup", handlePointerRelease, true);
       win.removeEventListener("pointercancel", handlePointerRelease, true);
       win.removeEventListener("blur", handleWindowBlur);
@@ -60,6 +62,18 @@ export function bindHoldToTalkButton(
     finishHold(event);
   }
 
+  function handlePointerMove(event) {
+    if (!holding) return;
+    if (
+      activePointerId !== null
+      && event?.pointerId !== undefined
+      && event.pointerId !== activePointerId
+    ) {
+      return;
+    }
+    onPressMove?.(event);
+  }
+
   function handleWindowBlur(event) {
     finishHold(event);
   }
@@ -89,6 +103,7 @@ export function bindHoldToTalkButton(
     }
 
     if (win && typeof win.addEventListener === "function") {
+      win.addEventListener("pointermove", handlePointerMove, true);
       win.addEventListener("pointerup", handlePointerRelease, true);
       win.addEventListener("pointercancel", handlePointerRelease, true);
       win.addEventListener("blur", handleWindowBlur);

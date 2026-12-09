@@ -167,7 +167,9 @@ struct Index {
       })
         .width('100%')
         .height('100%')
-        .backgroundColor('#F6F7F9')
+        .backgroundColor('#FFFFFF')
+        .darkMode(WebDarkMode.Auto)
+        .forceDarkAccess(false)
         .javaScriptAccess(true)
         .domStorageAccess(true)
         .fileAccess(false)
@@ -236,6 +238,6 @@ struct Index {
     }
     .width('100%')
     .height('100%')
-    .backgroundColor('#F6F7F9')
+    .backgroundColor('#FFFFFF')
   }
 }

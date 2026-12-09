@@ -127,7 +127,7 @@ test("wires HarmonyOS NEXT ArkWeb proxy contract identically without voiceWarmup
           ok: true,
           status: 200,
           origin,
-          targetUrl: `${origin}/app/mobile/today`,
+          targetUrl: `${origin}/app/mobile`,
           user: usr,
           navigated: true,
         });
@@ -266,7 +266,7 @@ test("login strictly rejects 500, network disconnect, 401/403, 429, Guest sessio
     assert.equal(persistedOrigin, "", `Must NEVER persist workspace origin on ${scenario.name}`);
   }
 
-  // Positive control: 200 login + sid cookie + 200 desktop_boot non-Guest user binds workspace and points to /app/mobile/today
+  // Positive control: 200 login + sid cookie + 200 desktop_boot non-Guest user binds workspace and points to /app/mobile
   let savedOrigin = "";
   let probeSawSidHeader = false;
   const okBridge = createBizHubNativeBridge({
@@ -305,7 +305,7 @@ test("login strictly rejects 500, network disconnect, 401/403, 429, Guest sessio
   assert.equal(okRes.user, "manager@enterprise.example");
   assert.equal(okRes.accountName, "张经理");
   assert.equal(okRes.sid, "erp_live_sid_9988");
-  assert.equal(okRes.targetUrl, "https://bos.enterprise.example/app/mobile/today");
+  assert.equal(okRes.targetUrl, "https://bos.enterprise.example/app/mobile");
   assert.equal(probeSawSidHeader, true);
   assert.equal(okBridge.getWorkspaceOrigin(), "https://bos.enterprise.example");
   assert.equal(savedOrigin, "https://bos.enterprise.example");
@@ -357,7 +357,7 @@ test("enforces strict single-origin allowlist for BizHubNativeBridge and routes 
   );
 
   // 2. Exact bound enterprise HTTPS origin is trusted for in-app same-origin pages
-  const boundDecision = evaluateNavigationAndBridgePolicy("https://bos.enterprise.example/app/mobile/today", {
+  const boundDecision = evaluateNavigationAndBridgePolicy("https://bos.enterprise.example/app/mobile", {
     localShellOrigin: "capacitor://localhost",
     boundWorkspaceOrigin: bound,
   });
@@ -368,10 +368,10 @@ test("enforces strict single-origin allowlist for BizHubNativeBridge and routes 
   // 3. Third-party domains, subdomains, suffix spoofing, HTTP downgrades, and script URLs are strictly blocked from bridge
   for (const untrustedUrl of [
     "https://evil.example.com/phish",
-    "https://other.enterprise.example/app/mobile/today",
-    "https://bos.enterprise.example.attacker.com/app/mobile/today",
-    "https://bos.enterprise.example:8443/app/mobile/today",
-    "http://bos.enterprise.example/app/mobile/today",
+    "https://other.enterprise.example/app/mobile",
+    "https://bos.enterprise.example.attacker.com/app/mobile",
+    "https://bos.enterprise.example:8443/app/mobile",
+    "http://bos.enterprise.example/app/mobile",
   ]) {
     const decision = evaluateNavigationAndBridgePolicy(untrustedUrl, {
       localShellOrigin: "capacitor://localhost",
@@ -398,7 +398,7 @@ test("enforces strict single-origin allowlist for BizHubNativeBridge and routes 
   for (const dangerousSchemeUrl of [
     "javascript:alert(1)",
     "data:text/html,<script>alert(1)</script>",
-    "https://user:pass@bos.enterprise.example/app/mobile/today",
+    "https://user:pass@bos.enterprise.example/app/mobile",
   ]) {
     const decision = evaluateNavigationAndBridgePolicy(dangerousSchemeUrl, {
       localShellOrigin: "capacitor://localhost",

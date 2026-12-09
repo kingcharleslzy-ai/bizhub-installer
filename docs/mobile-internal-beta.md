@@ -16,7 +16,7 @@
   - `mobile/capacitor.config.json` 不写死任何远程 `server.url`，未绑定企业工作区时冷启动离线瞬开本地 `www/index.html` 中立引导壳；
   - 引导壳提供三路入口：① 输入企业账号经 SHA-256 摘要与内置 Ed25519 公钥（`bizhub-workspace-2026-08`）自动验签寻址；② 扫码或手填企业 HTTPS 地址；③ 免登录离线瞬开的 4 栏「先看看样板」通用商贸演示（满足 Apple App Review Guideline 2.1 & 2.5.2）；
   - 用户提交账号与密码后，原生层直连该企业服务器执行 `POST https://<企业域名>/api/method/login` 并紧接调用 `GET https://<企业域名>/api/method/bizhub_erp.api.desktop_boot` 校验返回 `200` 且 `message.user` 非空、不为 `'Guest'`（严格区分 `401/403` 账号密码错误、`429` 限流、`5xx`/断网不可达，失败时绝不绑定工作区）；
-  - 登录核验通过后，将企业 HTTPS `origin` 与 ERPNext `sid` 加密存入系统硬件安全存储（iOS Keychain / Android Keystore AES-256-GCM / 纯血鸿蒙 `@kit.AssetStoreKit`），向原生 WebView Cookie 存储（`WKHTTPCookieStore` / `CookieManager` / `WebCookieManager`）种入 `HttpOnly; Secure; Path=/` 的 `sid` Cookie，随后直接导航至同源地址 `https://<企业域名>/app/mobile/today`，使 `frappe-ui` `/api/v2/...` 与同源 `wss://` 语音长连接天然携带认证会话；
+  - 登录核验通过后，将企业 HTTPS `origin` 与 ERPNext `sid` 加密存入系统硬件安全存储（iOS Keychain / Android Keystore AES-256-GCM / 纯血鸿蒙 `@kit.AssetStoreKit`），向原生 WebView Cookie 存储（`WKHTTPCookieStore` / `CookieManager` / `WebCookieManager`）种入 `HttpOnly; Secure; Path=/` 的 `sid` Cookie，随后直接导航至同源地址 `https://<企业域名>/app/mobile`，使 `frappe-ui` `/api/v2/...` 与同源 `wss://` 语音长连接天然携带认证会话；
   - 下次冷启动自动恢复 `sid` Cookie 并直达企业同源手机页；无网离线时自动回退至本地离线保护页（支持一键重试重连、切回离线样板或切换企业工作区，不裸露系统报错白屏）。
 - **严格单源白名单注入 `window.BizHubNativeBridge` 与第三方外链拦截**：
   - 三端原生控制器在 WebView 导航拦截、DocumentStart 脚本注入、原生消息通道三道边界严格核验当前页面 `origin`：**仅当页面处于本地内置引导壳源，或精确等于硬件钥匙串当前唯一绑定的企业 HTTPS `origin` 时**，才注入并响应 `window.BizHubNativeBridge`；
@@ -37,8 +37,8 @@
 | `platform` | `'ios' \| 'android' \| 'harmonyos'` |
 | `appVersion` | 客户端版本号（如 `'0.1.0'`） |
 | `getWorkspaceOrigin()` | 同步返回当前已绑定的企业服务器 HTTPS `origin`（未绑定时返回 `""`） |
-| `loginWorkspace({ origin, accountId, password })` | 仅本地引导壳源可调用：原生执行 `/api/method/login` ＋ `/api/method/bizhub_erp.api.desktop_boot` 校验、写入硬件安全存储、种入 WebView `sid` Cookie 并加载 `https://<企业域名>/app/mobile/today` |
-| `reconnectWorkspace()` | 恢复已保存的同源 `sid` Cookie 并重连 `https://<企业域名>/app/mobile/today` |
+| `loginWorkspace({ origin, accountId, password })` | 仅本地引导壳源可调用：原生执行 `/api/method/login` ＋ `/api/method/bizhub_erp.api.desktop_boot` 校验、写入硬件安全存储、种入 WebView `sid` Cookie 并加载 `https://<企业域名>/app/mobile` |
+| `reconnectWorkspace()` | 恢复已保存的同源 `sid` Cookie 并重连 `https://<企业域名>/app/mobile` |
 | `haptic(style)` | 触发 `'light' \| 'medium' \| 'warning'` 原生触感反馈 |
 | `switchWorkspace()` | 立即释放麦克风，向企业发送退出请求，清空硬件钥匙串 `sid`、工作区绑定与 WebView Cookie，返回本地中立引导壳 |
 | `voice.start(onPcmChunk, onLevel)` | **首按才激活麦克风**（打开页面不自动开麦、不亮录音灯、不打断后台音乐）：按下 `< 20ms` 触发轻触震动；若处于松手后 15 秒连说热窗口内，零冷启动瞬时带出按下前 `150ms`（4,800 字节）内存环形预录帧防吞首字；随后在单一串行队列/单线程执行器上按严格先后顺序每 `100ms`（3,200 字节，`16000Hz / 单声道 / 16-bit S16LE`）推送二进制 `ArrayBuffer` 与 `0..100` 音量值 |

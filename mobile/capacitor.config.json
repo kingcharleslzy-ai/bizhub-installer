@@ -2,7 +2,7 @@
   "appId": "com.bizhub.bos.mobile",
   "appName": "BizHub BOS",
   "webDir": "www",
-  "backgroundColor": "#F6F7F9",
+  "backgroundColor": "#FFFFFF",
   "server": {
     "androidScheme": "https",
     "iosScheme": "capacitor",
@@ -18,13 +18,13 @@
     "SplashScreen": {
       "launchShowDuration": 120,
       "launchAutoHide": true,
-      "backgroundColor": "#F6F7F9",
+      "backgroundColor": "#FFFFFF",
       "showSpinner": false
     },
     "StatusBar": {
       "overlaysWebView": false,
       "style": "LIGHT",
-      "backgroundColor": "#F6F7F9"
+      "backgroundColor": "#FFFFFF"
     }
   }
 }

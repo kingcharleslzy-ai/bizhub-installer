@@ -18,7 +18,7 @@ const LEGACY_ASSET_ALIAS_TOKEN: string = 'bizhub_auth_token';
 const LOCAL_SHELL_PREFIX: string = 'resource://rawfile/';
 const LOCAL_SHELL_URL: string = 'resource://rawfile/www/index.html';
 const LOCAL_OFFLINE_URL: string = 'resource://rawfile/www/index.html?offline=1';
-const MOBILE_ENTRY_PATH: string = '/app/mobile/today';
+const MOBILE_ENTRY_PATH: string = '/app/mobile';
 const LOGIN_PATH: string = '/api/method/login';
 const PROBE_PATH: string = '/api/method/bizhub_erp.api.desktop_boot';
 const LOGOUT_PATH: string = '/api/method/logout';

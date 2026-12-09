@@ -64,7 +64,7 @@ enum BizHubOriginPolicy {
     static let localShellOrigin = "capacitor://localhost"
     static let localShellUrl = "capacitor://localhost/index.html"
     static let localOfflineUrl = "capacitor://localhost/index.html?offline=1"
-    static let mobileEntryPath = "/app/mobile/today"
+    static let mobileEntryPath = "/app/mobile"
     static let loginPath = "/api/method/login"
     static let probePath = "/api/method/bizhub_erp.api.desktop_boot"
     static let logoutPath = "/api/method/logout"
