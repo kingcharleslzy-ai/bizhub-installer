@@ -41,7 +41,10 @@ async function syncNativeBrandIcons() {
 
   const hasSips = process.platform === "darwin" && existsSync("/usr/bin/sips");
 
-  // iOS 1024x1024 AppIcon (flattened opaque BMP -> PNG via sips so TestFlight never rejects alpha channel)
+  // iOS 1024x1024 AppIcon：上传 TestFlight 时苹果拒收带透明通道的大图标。
+  // 桌面图标四周留了 20px 透明边和一圈灰色描边，先裁掉（512 → 中间 452），
+  // 再经 JPEG 去掉透明通道（sips 把透明处铺成白色），最后转回 PNG。
+  // 原先“转 BMP 再转 PNG”的做法 BMP 仍带透明通道，12-09 上传被拒。
   const iosIconDest = path.join(
     MOBILE_ROOT,
     "ios",
@@ -55,13 +58,15 @@ async function syncNativeBrandIcons() {
     if (hasSips) {
       const tmpDir = await mkdtemp(path.join(os.tmpdir(), "bizhub-icon-"));
       try {
-        const bmpPath = path.join(tmpDir, "flat.bmp");
-        execFileSync("/usr/bin/sips", ["-s", "format", "bmp", "-z", "1024", "1024", DESKTOP_ICON, "--out", bmpPath], {
-          stdio: "ignore",
-        });
-        execFileSync("/usr/bin/sips", ["-s", "format", "png", bmpPath, "--out", iosIconDest], {
-          stdio: "ignore",
-        });
+        const cropPath = path.join(tmpDir, "crop.png");
+        const jpegPath = path.join(tmpDir, "flat.jpg");
+        execFileSync("/usr/bin/sips", ["-c", "452", "452", DESKTOP_ICON, "--out", cropPath], { stdio: "ignore" });
+        execFileSync(
+          "/usr/bin/sips",
+          ["-s", "format", "jpeg", "-s", "formatOptions", "100", "-z", "1024", "1024", cropPath, "--out", jpegPath],
+          { stdio: "ignore" },
+        );
+        execFileSync("/usr/bin/sips", ["-s", "format", "png", jpegPath, "--out", iosIconDest], { stdio: "ignore" });
       } finally {
         await rm(tmpDir, { recursive: true, force: true });
       }
