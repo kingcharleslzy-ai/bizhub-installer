@@ -135,6 +135,9 @@ class BizHubBridgeViewController: CAPBridgeViewController, WKScriptMessageHandle
     private var capacitorCoreUserScripts: [WKUserScript] = []
     private var navigationProxy: BizHubNavigationDelegateProxy?
     private var capacitorBridgeMessageProxy: BizHubLocalOnlyScriptMessageProxy?
+    private var themeColorObservation: NSKeyValueObservation?
+    private var pendingAppLink: URL?
+    private var appLinkTookOver = false
 
     override open func capacitorDidLoad() {
         super.capacitorDidLoad()
@@ -172,14 +175,67 @@ class BizHubBridgeViewController: CAPBridgeViewController, WKScriptMessageHandle
         }
 
         refreshNativeBridgeUserScripts()
+
+        // 状态条字色跟着页面走：网页通过 <meta name="theme-color"> 报自己的底色（WebKit 自带，iOS 15 起可监听），
+        // 深底配白字、浅底配黑字。页面自己切了深浅色也跟着变，不只跟系统。
+        themeColorObservation = webView?.observe(\.themeColor, options: [.initial, .new]) { [weak self] webView, _ in
+            self?.applyStatusBarStyle(for: webView.themeColor)
+        }
     }
 
     override open func viewDidLoad() {
         super.viewDidLoad()
-        restoreSavedWorkspaceSessionIfPresent()
+        if let link = pendingAppLink {
+            pendingAppLink = nil
+            openAppLink(link)
+        } else {
+            restoreSavedWorkspaceSessionIfPresent()
+        }
+    }
+
+    override open func viewDidAppear(_ animated: Bool) {
+        // 状态条插件在这一刻按配置把字色设回“跟随系统”，这里再按页面底色设一次。
+        super.viewDidAppear(animated)
+        applyStatusBarStyle(for: webView?.themeColor)
+    }
+
+    private func applyStatusBarStyle(for color: UIColor?) {
+        var red: CGFloat = 0, green: CGFloat = 0, blue: CGFloat = 0, alpha: CGFloat = 0
+        guard let color, color.getRed(&red, green: &green, blue: &blue, alpha: &alpha) else {
+            bridge?.statusBarStyle = .default
+            return
+        }
+        let luminance = 0.2126 * red + 0.7152 * green + 0.0722 * blue
+        bridge?.statusBarStyle = luminance < 0.5 ? .lightContent : .darkContent
+    }
+
+    /// 同一部手机登录：手机网页“在本机 App 中登录”打开 bizhubbos://login?link=<登录确认页网址>。
+    /// 这里不认码，只把网址原样交给本地引导页，由引导页按扫码同一条路核验（只认 https、固定路径、只带一次性登录码）再打开确认页。
+    func openAppLink(_ url: URL) {
+        guard url.scheme?.lowercased() == "bizhubbos", url.host?.lowercased() == "login",
+              let link = URLComponents(url: url, resolvingAgainstBaseURL: false)?
+                .queryItems?.first(where: { $0.name == "link" })?.value,
+              !link.isEmpty, link.count <= 600 else {
+            return
+        }
+        guard isViewLoaded, webView != nil else {
+            pendingAppLink = url
+            return
+        }
+        var target = URLComponents(string: BizHubOriginPolicy.localShellUrl)
+        target?.queryItems = [
+            URLQueryItem(name: "stay_shell", value: "1"),
+            URLQueryItem(name: "device_login", value: link),
+        ]
+        guard let targetUrl = target?.url else { return }
+        appLinkTookOver = true
+        DispatchQueue.main.async { [weak self] in
+            _ = self?.webView?.load(URLRequest(url: targetUrl))
+        }
     }
 
     deinit {
+        themeColorObservation?.invalidate()
         let userContentController = webView?.configuration.userContentController
         userContentController?.removeScriptMessageHandler(forName: Self.messageHandlerName)
         userContentController?.removeScriptMessageHandler(forName: Self.capacitorBridgeHandlerName)
@@ -212,6 +268,8 @@ class BizHubBridgeViewController: CAPBridgeViewController, WKScriptMessageHandle
             webView: webView
         ) { [weak self] in
             self?.refreshNativeBridgeUserScripts()
+            // 冷启动时若是被“在本机 App 中登录”拉起的，那边已经打开了登录确认页，这里不再盖回旧工作台。
+            guard self?.appLinkTookOver != true else { return }
             _ = self?.webView?.load(URLRequest(url: targetUrl))
         }
     }
