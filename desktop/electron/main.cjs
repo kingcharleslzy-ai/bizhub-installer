@@ -74,6 +74,7 @@ const {
   launchMacUpdate,
   launchWindowsUpdate,
   prepareMacUpdate,
+  prepareWindowsUpdate,
 } = require("./update-installer.cjs");
 const {
   checkForUpdate,
@@ -1125,11 +1126,33 @@ async function downloadDesktopUpdate({ promptAfterDownload = false } = {}) {
   return updateDownloadPromise;
 }
 
-async function prepareLocalDataForUpdate() {
+function desktopUpdateInstallErrorDetail(code, workspaceStopped) {
+  if (code === "desktop_update_macos_destination_not_writable") {
+    return "当前应用目录没有修改权限（例如位于只读位置或受限的“应用程序”目录），请将 BizHub BOS 移到有写入权限的位置或联系管理员后重试。现有客户端和工作区未受影响。";
+  }
+  if (code === "desktop_update_macos_backup_already_exists") {
+    return "检测到上次更新残留的备份目录，请先清理残留备份后再重试更新。现有客户端和工作区未受影响。";
+  }
+  if ([
+    "desktop_update_macos_signature_invalid",
+    "desktop_update_macos_team_id_mismatch",
+    "desktop_update_windows_signature_invalid",
+    "desktop_update_windows_signer_mismatch",
+  ].includes(code)) {
+    return "更新包安全签名校验未通过，已停止安装。现有客户端和工作区未受影响。";
+  }
+  if (workspaceStopped) {
+    return "更新启动失败，当前工作区和本地服务已暂停，请重新打开应用后重试。";
+  }
+  return "更新准备失败，没有修改现有客户端、本地数据和当前工作区。请稍后重试。";
+}
+
+async function prepareLocalDataForUpdate({ onWorkspaceStopping } = {}) {
   if (workspaceState.localInitialized) {
     await createLocalBackup();
     if (workspaceState.localError) throw new Error(workspaceState.localError);
   }
+  onWorkspaceStopping?.();
   destroyWorkspaceView();
   if (localRuntimeLifecycle.state() !== "stopped" || localRuntimeKind === "guest") {
     await stopLocalMode();
@@ -1145,42 +1168,59 @@ async function installDesktopUpdate({ confirmed = false } = {}) {
   if (!app.isPackaged) throw new Error("desktop_update_install_requires_packaged_app");
   if (!downloadedUpdate) throw new Error("desktop_update_artifact_not_downloaded");
   publishUpdateState({ status: "installing", error: "" });
+  let workspaceStopped = false;
   try {
-    const stagedBundle = process.platform === "darwin"
-      ? await prepareMacUpdate({
+    const executablePath = app.getPath("exe");
+    let stagedBundle = null;
+    if (process.platform === "darwin") {
+      stagedBundle = await prepareMacUpdate({
         artifactPath: downloadedUpdate.path,
+        executablePath,
         version: downloadedUpdate.version,
         updateRoot: updateDownloadRoot(),
-      })
-      : null;
-    await prepareLocalDataForUpdate();
+      });
+    } else if (process.platform === "win32" && downloadedUpdate.kind === "windows-squirrel-setup") {
+      await prepareWindowsUpdate({
+        artifactPath: downloadedUpdate.path,
+        executablePath,
+      });
+    } else {
+      throw new Error("desktop_update_install_platform_invalid");
+    }
+    await prepareLocalDataForUpdate({
+      onWorkspaceStopping: () => {
+        workspaceStopped = true;
+      },
+    });
     shutdownInProgress = true;
     if (process.platform === "darwin") {
       await launchMacUpdate({
-        executablePath: app.getPath("exe"),
+        executablePath,
         processId: process.pid,
         stagedBundle,
         updateRoot: updateDownloadRoot(),
         version: downloadedUpdate.version,
       });
-    } else if (process.platform === "win32" && downloadedUpdate.kind === "windows-squirrel-setup") {
-      launchWindowsUpdate(downloadedUpdate.path);
     } else {
-      throw new Error("desktop_update_install_platform_invalid");
+      await launchWindowsUpdate({
+        artifactPath: downloadedUpdate.path,
+        executablePath,
+      });
     }
     app.quit();
     return publicUpdateState();
   } catch (error) {
     shutdownInProgress = false;
+    const code = error instanceof Error ? error.message : "desktop_update_install_failed";
     publishUpdateState({
       status: "error",
-      error: error instanceof Error ? error.message : "desktop_update_install_failed",
+      error: code,
     });
     await showDesktopMessage({
       type: "error",
       title: "更新未安装",
       message: "BizHub BOS 保持当前版本",
-      detail: "更新准备失败，没有修改现有客户端和本地数据。请稍后重试。",
+      detail: desktopUpdateInstallErrorDetail(code, workspaceStopped),
       buttons: ["好"],
       noLink: true,
     });

@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 import { assertMacosSmokeUnchanged, smokeKeychainArguments, stageMacosSmokeApp, treeDigest, verifyMacosSmokeApp } from "./macos-smoke-app.mjs";
 
 const require = createRequire(import.meta.url);
-const { signatureInput } = require("../electron/connection-profile.cjs");
+const { CLOCK_SKEW_TOLERANCE_MS, signatureInput } = require("../electron/connection-profile.cjs");
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const packageJson = JSON.parse(await readFile(path.join(ROOT, "package.json"), "utf8"));
 
@@ -367,7 +367,9 @@ try {
   const keyId = "desktop-account-smoke-key";
   const descriptorTtlMs = 8_000;
   const issueEnvelope = () => {
-    const expiresAt = Date.now() + descriptorTtlMs;
+    const expiresAt = issuedWorkspaceExpiries.length === 0
+      ? Date.now() - CLOCK_SKEW_TOLERANCE_MS + descriptorTtlMs
+      : Date.now() + descriptorTtlMs;
     const envelope = {
       schema_version: "bizhub.desktop-connection-envelope.v1",
       key_id: keyId,
@@ -868,7 +870,7 @@ try {
 
   await new Promise((resolve) => setTimeout(
     resolve,
-    Math.max(0, firstDescriptorExpiresAt + 750 - Date.now()),
+    Math.max(0, firstDescriptorExpiresAt + CLOCK_SKEW_TOLERANCE_MS + 750 - Date.now()),
   ));
   const connectedAfterDescriptorExpiry = await evaluate(cdp, "window.bizhubDesktop.getState()");
   if (
