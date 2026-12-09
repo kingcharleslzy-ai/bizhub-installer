@@ -1,0 +1,69 @@
+name: Claim labels
+
+# 认领标签自动释放（所有者 12-09 问“为啥忘了摘、如何保证以后不忘”）。
+# 规则在 codex-context rules/home-AGENTS.md“GitHub 协作”：修议题前挂 进行中:<谁>，合并或放弃时摘。
+# 为什么要自动：12-09 三个仓库积了 22 个“进行中:claude”，其中 6 个早做完、11 个没人在做，
+# 摘标签全靠干活的会话收尾时记得，而云端线程做完常常直接结束，Gemini 等就不敢接。
+# 1. 议题关闭、PR 合并或关闭：摘掉所有 进行中:* 标签。
+# 2. 每天一次：挂着 进行中:* 但 3 天没有任何更新的，摘标签并评论释放（接着做的会话重新挂上即可）。
+on:
+  issues:
+    types: [closed]
+  pull_request:
+    types: [closed]
+  schedule:
+    - cron: "0 1 * * *" # 北京时间 09:00
+  workflow_dispatch:
+
+permissions:
+  issues: write
+  pull-requests: write
+
+concurrency:
+  group: claim-labels-${{ github.event.issue.number || github.event.pull_request.number || 'daily' }}
+  cancel-in-progress: false
+
+jobs:
+  on-close:
+    name: 关单摘认领标签
+    if: github.event_name == 'issues' || github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7.1.0
+        with:
+          script: |
+            const item = context.payload.issue || context.payload.pull_request;
+            for (const label of item.labels || []) {
+              if (!label.name.startsWith('进行中:')) continue;
+              try {
+                await github.rest.issues.removeLabel({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  issue_number: item.number,
+                  name: label.name,
+                });
+                core.info(`#${item.number} 摘掉 ${label.name}`);
+              } catch (error) {
+                if (error.status !== 404) throw error;
+              }
+            }
+
+  stale:
+    name: 3 天无动静自动释放
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/stale@5bef64f19d7facfb25b37b414482c7164d639639 # v9.1.0
+        with:
+          any-of-labels: "进行中:claude,进行中:codex,进行中:gemini,进行中:zcode"
+          labels-to-remove-when-stale: "进行中:claude,进行中:codex,进行中:gemini,进行中:zcode"
+          days-before-stale: 3
+          days-before-close: -1
+          stale-issue-label: 已自动释放
+          stale-pr-label: 已自动释放
+          stale-issue-message: "超过 3 天无动静，自动释放认领标签，其他人可以接手。还在做的请重新挂上 进行中:<谁> 并评论一句。"
+          stale-pr-message: "超过 3 天无动静，自动释放认领标签，其他人可以接手。还在做的请重新挂上 进行中:<谁> 并评论一句。"
+          remove-stale-when-updated: true
+          operations-per-run: 100
