@@ -1,5 +1,7 @@
 argon2-cffi==25.1.0
-fastapi==0.116.1
+fastapi==0.160.0
+# starlette 1.3.1 起修掉 #55 列的已公开漏洞（Range 头二次方耗时、Host 头注入、表单不限字段数等）；fastapi 不再锁着它。
+starlette>=1.3.1
 openai==2.44.0
 openai-agents==0.17.7
 pydantic==2.13.3

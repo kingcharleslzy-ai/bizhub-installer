@@ -104,6 +104,18 @@ with TestClient(app) as client:
     assert health.json()["core_artifact_digest"].startswith("sha256:")
     assert client.get("/api/system-map").status_code == 401
     assert client.get("/api/sales/agent/sources").status_code == 401
+    # 连续输错退避（#54）：同一来源同一用户名前 5 次照常回 401，第 6 次起回 429 带 Retry-After；
+    # 别的用户名不受牵连。
+    guesses = [
+        client.post(
+            "/api/auth/login",
+            headers={"X-BizHub-Request": "1"},
+            json={"username": "nobody", "password": "wrong password guess"},
+        )
+        for _ in range(6)
+    ]
+    assert [item.status_code for item in guesses] == [401] * 5 + [429]
+    assert int(guesses[-1].headers["Retry-After"]) >= 1
     login = client.post(
         "/api/auth/login",
         headers={"X-BizHub-Request": "1"},
