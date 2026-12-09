@@ -5,6 +5,7 @@ import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Bundle
+import android.webkit.CookieManager
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
@@ -44,6 +45,12 @@ class MainActivity : BridgeActivity() {
         installSingleOriginWebViewGuard()
         refreshAllowedBridgeBindings()
         restoreSavedWorkspaceSessionIfPresent()
+    }
+
+    override fun onPause() {
+        super.onPause()
+        // WebView 的登录凭证约每 30 秒才写盘一次；切到后台时立刻写，免得刚扫码登录就被系统清掉进程、下次又要登录。
+        CookieManager.getInstance().flush()
     }
 
     override fun onRequestPermissionsResult(

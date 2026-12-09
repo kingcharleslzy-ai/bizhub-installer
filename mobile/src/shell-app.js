@@ -629,8 +629,8 @@ async function main() {
         fallbackVerify: nobleVerifyFallback,
       });
       if (parsed.kind === "device-login") {
-        // 已登录手机出示的一次性登录码：先绑定这家企业（之后每次打开 App 直接进它），再在 App 里打开登录网址。
-        // 服务器自带的一次性登录在 App 网页里种下登录凭证（按站点会话有效期记住），以后打开就是登录着的。
+        // 已登录手机出示的一次性登录码：先绑定这家企业（之后每次打开 App 直接进它），再在 App 里打开扫码登录确认页，
+        // 点“确认登录”后服务器在 App 网页里种下登录凭证（按站点会话有效期记住），以后打开就是登录着的。
         state.working = true;
         render();
         await bridge.setWorkspaceOrigin(parsed.origin);

@@ -640,9 +640,10 @@ export async function resolveAccountWorkspaces(
   }
 }
 
-// 已登录手机出示的一次性登录码（BizHub 手机页“扫码登录别的设备”）：码里是企业服务器上的一次性登录网址（ERPNext 自带一次性登录码），
-// 打开即以同一账号登录、扫过一次就作废。这里只认这一种网址：https、无账号口令、路径固定、只带 key。
-export const DEVICE_LOGIN_PATH = "/api/method/bizhub_erp.api.device_login";
+// 已登录手机出示的一次性登录码（BizHub 手机页“扫码登录别的设备”）：码里是企业工作台的扫码登录确认页网址，带一次性登录码。
+// App 打开这页，人点“确认登录”才用码（扫码软件预先打开网址也不会把码用掉）。这里只认这一种网址：https、无账号口令、路径固定、只带 device_key。
+export const DEVICE_LOGIN_PATH = "/app/login";
+const DEVICE_LOGIN_PARAM = "device_key";
 
 export function parseDeviceLoginLink(rawText) {
   const trimmed = String(rawText || "").trim();
@@ -655,7 +656,7 @@ export function parseDeviceLoginLink(rawText) {
   }
   if (parsed.pathname !== DEVICE_LOGIN_PATH || parsed.hash) return null;
   const params = [...parsed.searchParams.keys()];
-  const key = parsed.searchParams.get("key") || "";
+  const key = parsed.searchParams.get(DEVICE_LOGIN_PARAM) || "";
   if (params.length !== 1 || !/^[A-Za-z0-9]{16,128}$/.test(key)) return null;
   let origin;
   try {
@@ -667,7 +668,7 @@ export function parseDeviceLoginLink(rawText) {
   return {
     origin,
     displayName: new URL(origin).hostname,
-    loginUrl: `${origin}${DEVICE_LOGIN_PATH}?key=${encodeURIComponent(key)}`,
+    loginUrl: `${origin}${DEVICE_LOGIN_PATH}?${DEVICE_LOGIN_PARAM}=${encodeURIComponent(key)}`,
   };
 }
 
