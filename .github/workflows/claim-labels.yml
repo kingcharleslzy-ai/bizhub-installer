@@ -57,7 +57,8 @@ jobs:
     steps:
       - uses: actions/stale@5bef64f19d7facfb25b37b414482c7164d639639 # v9.1.0
         with:
-          any-of-labels: "进行中:claude,进行中:codex,进行中:gemini,进行中:zcode"
+          # 带上“已自动释放”：释放后再有更新，才能把这个标签去掉（不带的话释放过的单以后都不被处理）。
+          any-of-labels: "进行中:claude,进行中:codex,进行中:gemini,进行中:zcode,已自动释放"
           labels-to-remove-when-stale: "进行中:claude,进行中:codex,进行中:gemini,进行中:zcode"
           days-before-stale: 3
           days-before-close: -1
