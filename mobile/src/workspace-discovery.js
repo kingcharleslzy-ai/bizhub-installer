@@ -640,9 +640,9 @@ export async function resolveAccountWorkspaces(
   }
 }
 
-// 已登录手机出示的一次性登录码（BizHub 手机页“扫码登录别的设备”）：码里就是企业服务器上 ERPNext 自带的一次性登录网址，
+// 已登录手机出示的一次性登录码（BizHub 手机页“扫码登录别的设备”）：码里是企业服务器上的一次性登录网址（ERPNext 自带一次性登录码），
 // 打开即以同一账号登录、扫过一次就作废。这里只认这一种网址：https、无账号口令、路径固定、只带 key。
-export const DEVICE_LOGIN_PATH = "/api/method/frappe.www.login.login_via_key";
+export const DEVICE_LOGIN_PATH = "/api/method/bizhub_erp.api.device_login";
 
 export function parseDeviceLoginLink(rawText) {
   const trimmed = String(rawText || "").trim();
