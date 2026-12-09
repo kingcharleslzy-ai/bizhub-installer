@@ -1,0 +1,4 @@
+CAPACITOR_DEBUG = true
+BIZHUB_APPLE_TEAM_ID =
+#include? "LocalSigning.xcconfig"
+#include? "App/LocalSigning.xcconfig"
