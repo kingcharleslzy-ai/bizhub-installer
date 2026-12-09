@@ -5,7 +5,7 @@
 ## 一、最快产出真机内测安装包（三行速查）
 
 1. **苹果 iOS（TestFlight `.ipa`）**：在打包机传入你自己的苹果开发者团队号 `BIZHUB_APPLE_TEAM_ID=<10位团队号>`（或写在本机不入库的 `mobile/ios/LocalSigning.xcconfig`）及 App Store Connect API 密钥环境变量（`BIZHUB_APPLE_API_KEY_FILE`、`BIZHUB_APPLE_API_KEY_ID`、`BIZHUB_APPLE_API_ISSUER`），执行 `bash mobile/scripts/build-ios-testflight-ipa.sh --upload-testflight`，脚本自动在临时目录生成动态 `ExportOptions.plist`、归档签名并直传 TestFlight。
-2. **安卓 Android（兼容鸿蒙 4.x，`.apk`）**：安装 JDK 17 与 Android SDK（`brew install --cask temurin@17 android-commandlinetools && sdkmanager "platforms;android-36" "build-tools;36.0.0"`），执行 `bash mobile/scripts/build-android-internal-apk.sh`，即可在 `mobile/out/` 产出已验签的内测 `.apk`。
+2. **安卓 Android（兼容鸿蒙 4.x，`.apk`）**：安装 JDK 21（Capacitor 8 要求）与 Android SDK（`brew install openjdk@21 && brew install --cask android-commandlinetools && sdkmanager "platforms;android-36" "build-tools;36.0.0"`），执行 `bash mobile/scripts/build-android-internal-apk.sh`，即可在 `mobile/out/` 产出已验签的内测 `.apk`。
 3. **纯血鸿蒙 HarmonyOS NEXT（5.0+ `.hap` / `.app`）**：使用华为官方 `DevEco Studio 5.0+` 打开 `mobile/harmonyos-next/`，在 `File -> Project Structure -> Signing Configs` 勾选自动内测签名即可直接安装至纯血鸿蒙真机。
 
 ---
