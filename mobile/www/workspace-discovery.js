@@ -640,6 +640,37 @@ export async function resolveAccountWorkspaces(
   }
 }
 
+// 已登录手机出示的一次性登录码（BizHub 手机页“扫码登录别的设备”）：码里就是企业服务器上 ERPNext 自带的一次性登录网址，
+// 打开即以同一账号登录、扫过一次就作废。这里只认这一种网址：https、无账号口令、路径固定、只带 key。
+export const DEVICE_LOGIN_PATH = "/api/method/frappe.www.login.login_via_key";
+
+export function parseDeviceLoginLink(rawText) {
+  const trimmed = String(rawText || "").trim();
+  if (!trimmed || trimmed.length > 500) return null;
+  let parsed;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return null;
+  }
+  if (parsed.pathname !== DEVICE_LOGIN_PATH || parsed.hash) return null;
+  const params = [...parsed.searchParams.keys()];
+  const key = parsed.searchParams.get("key") || "";
+  if (params.length !== 1 || !/^[A-Za-z0-9]{16,128}$/.test(key)) return null;
+  let origin;
+  try {
+    origin = normalizeWorkspaceOrigin(parsed.origin);
+  } catch {
+    return null;
+  }
+  if (parsed.username || parsed.password) return null;
+  return {
+    origin,
+    displayName: new URL(origin).hostname,
+    loginUrl: `${origin}${DEVICE_LOGIN_PATH}?key=${encodeURIComponent(key)}`,
+  };
+}
+
 export async function parseWorkspaceQrPayload(
   rawText,
   {
@@ -670,6 +701,10 @@ export async function parseWorkspaceQrPayload(
       displayName: profile.displayName,
       profile,
     };
+  }
+  const deviceLogin = parseDeviceLoginLink(trimmed);
+  if (deviceLogin) {
+    return { kind: "device-login", ...deviceLogin, profile: null };
   }
   return {
     kind: "https-origin",

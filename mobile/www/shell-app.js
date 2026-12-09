@@ -1,6 +1,7 @@
 import * as ed25519 from "./vendor/noble-ed25519.js";
 import { bindHoldToTalkButton } from "./hold-to-talk.js";
 import { installBizHubNativeBridge } from "./native-bridge.js";
+import { canScanWithCamera, startQrCamera } from "./qr-camera.js";
 import {
   hashAccountId,
   normalizeWorkspaceOrigin,
@@ -619,6 +620,7 @@ async function main() {
   }
 
   async function handleQrBind() {
+    if (state.working) return;
     state.errorText = "";
     try {
       const parsed = await parseWorkspaceQrPayload(state.qrPayloadInput, {
@@ -626,13 +628,58 @@ async function main() {
         shellVersion: APP_VERSION,
         fallbackVerify: nobleVerifyFallback,
       });
+      if (parsed.kind === "device-login") {
+        // 已登录手机出示的一次性登录码：先绑定这家企业（之后每次打开 App 直接进它），再在 App 里打开登录网址。
+        // 服务器自带的一次性登录在 App 网页里种下登录凭证（按站点会话有效期记住），以后打开就是登录着的。
+        state.working = true;
+        render();
+        await bridge.setWorkspaceOrigin(parsed.origin);
+        bridge.haptic?.("light");
+        window.location.assign(parsed.loginUrl);
+        return;
+      }
       const badge = parsed.kind === "signed-envelope" ? "已核验" : "扫码填写";
       selectManualOrQrWorkspace(parsed.origin, parsed.displayName, badge);
     } catch (err) {
+      state.working = false;
       state.errorText = friendlyError(err?.message);
       bridge.haptic?.("warning");
       render();
     }
+  }
+
+  // 相机扫码：浮层挂在页面最外层，不随 render() 重画；认到码就关相机、按粘贴同一条路处理，相机打不开就退回粘贴框。
+  function openQrScanner() {
+    const overlay = document.createElement("div");
+    overlay.className = "qr-scan";
+    overlay.setAttribute("role", "dialog");
+    overlay.setAttribute("aria-label", "扫描二维码");
+    overlay.innerHTML = `
+      <video class="qr-scan__video" playsinline muted></video>
+      <div class="qr-scan__frame" aria-hidden="true"></div>
+      <button type="button" class="btn btn-outline qr-scan__close">取消</button>
+    `;
+    document.body.appendChild(overlay);
+    let stop = () => {};
+    const close = () => {
+      stop();
+      overlay.remove();
+    };
+    stop = startQrCamera(overlay.querySelector("video"), {
+      onResult: (text) => {
+        close();
+        state.qrPayloadInput = text;
+        void handleQrBind();
+      },
+      onError: (code) => {
+        close();
+        state.errorText = friendlyError(code);
+        state.qrInputVisible = true;
+        bridge.haptic?.("warning");
+        render();
+      },
+    });
+    overlay.querySelector(".qr-scan__close")?.addEventListener("click", close);
   }
 
   function setDemoHash(tab) {
@@ -969,6 +1016,11 @@ async function main() {
       if (state.manualExpanded) document.getElementById("manual-url-input")?.focus();
     });
     document.getElementById("toggle-qr-btn")?.addEventListener("click", () => {
+      if (!state.qrInputVisible && canScanWithCamera(window)) {
+        state.errorText = "";
+        openQrScanner();
+        return;
+      }
       state.qrInputVisible = !state.qrInputVisible;
       render();
       if (state.qrInputVisible) document.getElementById("qr-payload-input")?.focus();

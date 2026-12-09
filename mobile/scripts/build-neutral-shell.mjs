@@ -28,6 +28,7 @@ export async function buildNeutralShell() {
     "hold-to-talk.js",
     "voice-ring-buffer.js",
     "demo-data.js",
+    "qr-camera.js",
   ];
 
   for (const name of shellFiles) {
@@ -51,6 +52,10 @@ export async function buildNeutralShell() {
   // Copy audited zero-dependency @noble/ed25519 ESM fallback for WebViews without WebCrypto Ed25519
   const noblePath = path.join(MOBILE_ROOT, "node_modules", "@noble", "ed25519", "index.js");
   await copyFile(noblePath, path.join(WWW_DIR, "vendor", "noble-ed25519.js"));
+
+  // 引导页相机扫码认码用 jsQR（Apache-2.0）的浏览器包，页面里一个 <script> 引入，挂在 window.jsQR
+  const jsqrPath = path.join(MOBILE_ROOT, "node_modules", "jsqr", "dist", "jsQR.js");
+  await copyFile(jsqrPath, path.join(WWW_DIR, "vendor", "jsqr.js"));
 
   const trustRaw = await readFile(path.join(WWW_DIR, "config", "trusted-connection-keys.json"), "utf8");
   const trustJson = JSON.parse(trustRaw);
