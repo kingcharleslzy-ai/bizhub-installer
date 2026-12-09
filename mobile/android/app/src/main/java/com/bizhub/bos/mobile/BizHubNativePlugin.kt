@@ -635,6 +635,9 @@ class BizHubNativePlugin : Plugin() {
         }
         val validated = BizHubAndroidOriginPolicy.validateHttpsOrigin(trimmed) ?: return null
         BizHubKeystoreVault.writeString(context, BizHubKeystoreVault.KEY_WORKSPACE_ORIGIN, validated)
+        // 网页自己绑定企业（扫码登录）时，登录凭证由企业网页种在 WebView 里；保险箱里若留着以前原生登录的旧凭证，
+        // 下次打开 App 会被原样种回去、盖掉新登录，所以这里一并清掉。原生账号密码登录不走这里，自己写保险箱。
+        BizHubKeystoreVault.writeString(context, BizHubKeystoreVault.KEY_SESSION_SID, null)
         mainHandler.post { hostActivity?.refreshAllowedBridgeBindings() }
         return validated
     }

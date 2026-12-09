@@ -1,6 +1,7 @@
 import * as ed25519 from "./vendor/noble-ed25519.js";
 import { bindHoldToTalkButton } from "./hold-to-talk.js";
 import { installBizHubNativeBridge } from "./native-bridge.js";
+import { canScanWithCamera, decodeQrFromImageFile, startQrCamera } from "./qr-camera.js";
 import {
   hashAccountId,
   normalizeWorkspaceOrigin,
@@ -465,6 +466,17 @@ async function main() {
     return;
   }
 
+  // 同一部手机登录：App 被手机网页“在本机 App 中登录”拉起时，原生把登录确认页网址带在 device_login 里交过来，
+  // 按扫码认到同一张码的路走（同样核验网址），不另立一条登录路。
+  const appLinkPayload = new URLSearchParams(window.location.search).get("device_login") || "";
+  if (appLinkPayload) {
+    window.history.replaceState(null, "", window.location.pathname);
+    state.qrPayloadInput = appLinkPayload;
+    render();
+    void handleQrBind();
+    return;
+  }
+
   const existingOrigin = bridge.getWorkspaceOrigin?.() || "";
   const hashTab = demoTabFromHash(window.location.hash);
   if (existingOrigin) {
@@ -619,6 +631,7 @@ async function main() {
   }
 
   async function handleQrBind() {
+    if (state.working) return;
     state.errorText = "";
     try {
       const parsed = await parseWorkspaceQrPayload(state.qrPayloadInput, {
@@ -626,13 +639,77 @@ async function main() {
         shellVersion: APP_VERSION,
         fallbackVerify: nobleVerifyFallback,
       });
+      if (parsed.kind === "device-login") {
+        // 已登录手机出示的一次性登录码：先绑定这家企业（之后每次打开 App 直接进它），再在 App 里打开扫码登录确认页，
+        // 点“确认登录”后服务器在 App 网页里种下登录凭证（按站点会话有效期记住），以后打开就是登录着的。
+        state.working = true;
+        render();
+        await bridge.setWorkspaceOrigin(parsed.origin);
+        bridge.haptic?.("light");
+        window.location.assign(parsed.loginUrl);
+        return;
+      }
       const badge = parsed.kind === "signed-envelope" ? "已核验" : "扫码填写";
       selectManualOrQrWorkspace(parsed.origin, parsed.displayName, badge);
     } catch (err) {
+      state.working = false;
       state.errorText = friendlyError(err?.message);
       bridge.haptic?.("warning");
       render();
     }
+  }
+
+  // 相机扫码：浮层挂在页面最外层，不随 render() 重画；认到码就关相机、按粘贴同一条路处理，相机打不开就退回粘贴框。
+  function openQrScanner() {
+    const overlay = document.createElement("div");
+    overlay.className = "qr-scan";
+    overlay.setAttribute("role", "dialog");
+    overlay.setAttribute("aria-label", "扫描二维码");
+    overlay.innerHTML = `
+      <video class="qr-scan__video" playsinline muted></video>
+      <div class="qr-scan__frame" aria-hidden="true"></div>
+      <label class="btn btn-outline qr-scan__album">从相册选择<input type="file" accept="image/*" hidden></label>
+      <button type="button" class="btn btn-outline qr-scan__close">取消</button>
+    `;
+    document.body.appendChild(overlay);
+    let stop = () => {};
+    const close = () => {
+      stop();
+      overlay.remove();
+    };
+    stop = startQrCamera(overlay.querySelector("video"), {
+      onResult: (text) => {
+        close();
+        state.qrPayloadInput = text;
+        void handleQrBind();
+      },
+      onError: (code) => {
+        close();
+        state.errorText = friendlyError(code);
+        state.qrInputVisible = true;
+        bridge.haptic?.("warning");
+        render();
+      },
+    });
+    overlay.querySelector(".qr-scan__close")?.addEventListener("click", close);
+    overlay.querySelector(".qr-scan__album input")?.addEventListener("change", (event) => handleQrImagePick(event, close));
+  }
+
+  // 从相册选一张带码的图（截屏、别人发来的图片），用同一个认码器认，认到后按扫到同一条路走。
+  async function handleQrImagePick(event, beforeHandle = () => {}) {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file) return;
+    const text = await decodeQrFromImageFile(file);
+    beforeHandle();
+    if (!text) {
+      state.errorText = friendlyError("mobile_qr_image_unreadable");
+      bridge.haptic?.("warning");
+      render();
+      return;
+    }
+    state.qrPayloadInput = text;
+    void handleQrBind();
   }
 
   function setDemoHash(tab) {
@@ -780,6 +857,9 @@ async function main() {
           <button type="button" id="toggle-qr-btn" data-testid="scan-qr-btn" class="btn btn-outline btn-compact">
             ${state.qrInputVisible ? "收起二维码" : "扫描企业二维码"}
           </button>
+          <label class="btn btn-outline btn-compact" data-testid="pick-qr-image">
+            从相册选择二维码<input type="file" id="qr-image-input" accept="image/*" hidden>
+          </label>
           ${state.qrInputVisible ? `
             <div class="form-stack">
               <label class="field">
@@ -969,6 +1049,11 @@ async function main() {
       if (state.manualExpanded) document.getElementById("manual-url-input")?.focus();
     });
     document.getElementById("toggle-qr-btn")?.addEventListener("click", () => {
+      if (!state.qrInputVisible && canScanWithCamera(window)) {
+        state.errorText = "";
+        openQrScanner();
+        return;
+      }
       state.qrInputVisible = !state.qrInputVisible;
       render();
       if (state.qrInputVisible) document.getElementById("qr-payload-input")?.focus();
@@ -977,6 +1062,7 @@ async function main() {
       state.qrPayloadInput = e.target.value;
     });
     document.getElementById("confirm-qr-btn")?.addEventListener("click", handleQrBind);
+    document.getElementById("qr-image-input")?.addEventListener("change", (event) => handleQrImagePick(event));
     document.getElementById("manual-url-input")?.addEventListener("input", (e) => {
       state.manualUrlInput = e.target.value;
     });

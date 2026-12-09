@@ -640,6 +640,38 @@ export async function resolveAccountWorkspaces(
   }
 }
 
+// 已登录手机出示的一次性登录码（BizHub 手机页“扫码登录别的设备”）：码里是企业工作台的扫码登录确认页网址，带一次性登录码。
+// App 打开这页，人点“确认登录”才用码（扫码软件预先打开网址也不会把码用掉）。这里只认这一种网址：https、无账号口令、路径固定、只带 device_key。
+export const DEVICE_LOGIN_PATH = "/app/login";
+const DEVICE_LOGIN_PARAM = "device_key";
+
+export function parseDeviceLoginLink(rawText) {
+  const trimmed = String(rawText || "").trim();
+  if (!trimmed || trimmed.length > 500) return null;
+  let parsed;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return null;
+  }
+  if (parsed.pathname !== DEVICE_LOGIN_PATH || parsed.hash) return null;
+  const params = [...parsed.searchParams.keys()];
+  const key = parsed.searchParams.get(DEVICE_LOGIN_PARAM) || "";
+  if (params.length !== 1 || !/^[A-Za-z0-9]{16,128}$/.test(key)) return null;
+  let origin;
+  try {
+    origin = normalizeWorkspaceOrigin(parsed.origin);
+  } catch {
+    return null;
+  }
+  if (parsed.username || parsed.password) return null;
+  return {
+    origin,
+    displayName: new URL(origin).hostname,
+    loginUrl: `${origin}${DEVICE_LOGIN_PATH}?${DEVICE_LOGIN_PARAM}=${encodeURIComponent(key)}`,
+  };
+}
+
 export async function parseWorkspaceQrPayload(
   rawText,
   {
@@ -670,6 +702,10 @@ export async function parseWorkspaceQrPayload(
       displayName: profile.displayName,
       profile,
     };
+  }
+  const deviceLogin = parseDeviceLoginLink(trimmed);
+  if (deviceLogin) {
+    return { kind: "device-login", ...deviceLogin, profile: null };
   }
   return {
     kind: "https-origin",

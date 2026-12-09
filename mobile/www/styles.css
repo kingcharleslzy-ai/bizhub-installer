@@ -1461,3 +1461,43 @@ button.list-row:active {
     transform: none;
   }
 }
+
+/* 相机扫码浮层：全屏取景，中间一个取景框，底部取消。 */
+.qr-scan {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-end;
+  padding: calc(var(--safe-top) + 24px) var(--space-page) calc(var(--safe-bottom) + 28px);
+  background: #000;
+}
+.qr-scan__video {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.qr-scan__frame {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: min(68vw, 68vh, 320px);
+  aspect-ratio: 1;
+  border: 2px solid var(--beam);
+  border-radius: var(--radius-md);
+  box-shadow: 0 0 0 100vmax rgba(0, 0, 0, 0.45);
+  transform: translate(-50%, -50%);
+}
+.qr-scan__close,
+.qr-scan__album {
+  position: relative;
+  min-width: 160px;
+  background: var(--elev);
+}
+.qr-scan__album {
+  margin-bottom: 12px;
+}

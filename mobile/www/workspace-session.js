@@ -161,6 +161,8 @@ const ERROR_MESSAGES = {
   mobile_workspace_url_invalid: "请填写完整的企业网址，以 https:// 开头。",
   mobile_qr_payload_empty: "请先扫描或粘贴企业二维码。",
   mobile_qr_payload_invalid: "认不出这个二维码，请换企业管理员给的二维码。",
+  mobile_qr_camera_denied: "相机没打开，请在系统设置里允许使用相机，或粘贴二维码内容。",
+  mobile_qr_image_unreadable: "这张图里没认出二维码，换一张清楚的截图再试。",
   mobile_login_invalid_credentials: "账号或密码不正确",
   mobile_login_rate_limited: "尝试次数过多，请稍后再试",
   mobile_login_server_unreachable: "无法连接该企业服务器，请检查网络或服务器状态",

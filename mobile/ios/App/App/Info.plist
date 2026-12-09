@@ -26,6 +26,8 @@
 	<false/>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
+	<key>NSCameraUsageDescription</key>
+	<string>用于扫描企业二维码和已登录手机出示的登录二维码</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>用于按住说话实时语音查询经营数据与回复工作待办</string>
 	<key>UIApplicationSceneManifest</key>
@@ -70,5 +72,16 @@
 	</array>
 	<key>UIViewControllerBasedStatusBarAppearance</key>
 	<true/>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>com.bizhub.bos.mobile.login</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>bizhubbos</string>
+			</array>
+		</dict>
+	</array>
 </dict>
 </plist>

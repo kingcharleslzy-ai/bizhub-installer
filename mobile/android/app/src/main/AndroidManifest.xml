@@ -23,6 +23,14 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
 
+            <!-- 手机网页“在本机 App 中登录”：bizhubbos://login?link=<登录确认页网址> 拉起 App -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="bizhubbos" android:host="login" />
+            </intent-filter>
+
         </activity>
 
         <provider
@@ -39,5 +47,8 @@
     <!-- Permissions -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <!-- 引导页扫码登录：WebView 里开后置摄像头认二维码，由 Capacitor 自带的网页权限转接在用时申请 -->
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
     <uses-permission android:name="android.permission.VIBRATE" />
 </manifest>

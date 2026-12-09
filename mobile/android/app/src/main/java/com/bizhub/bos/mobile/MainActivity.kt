@@ -5,6 +5,7 @@ import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Bundle
+import android.webkit.CookieManager
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
@@ -43,7 +44,42 @@ class MainActivity : BridgeActivity() {
 
         installSingleOriginWebViewGuard()
         refreshAllowedBridgeBindings()
-        restoreSavedWorkspaceSessionIfPresent()
+        if (!openAppLink(intent)) {
+            restoreSavedWorkspaceSessionIfPresent()
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        openAppLink(intent)
+    }
+
+    /**
+     * 同一部手机登录：手机网页“在本机 App 中登录”打开 bizhubbos://login?link=<登录确认页网址>。
+     * 这里不认码，只把网址原样交给本地引导页，由引导页按扫码同一条路核验后再打开确认页。
+     */
+    private fun openAppLink(intent: Intent?): Boolean {
+        val data = intent?.data ?: return false
+        if (intent.action != Intent.ACTION_VIEW || data.scheme?.lowercase() != "bizhubbos" || data.host?.lowercase() != "login") {
+            return false
+        }
+        val link = data.getQueryParameter("link").orEmpty()
+        if (link.isEmpty() || link.length > 600) {
+            return false
+        }
+        val target = Uri.parse(BizHubAndroidOriginPolicy.LOCAL_SHELL_URL).buildUpon()
+            .appendQueryParameter("stay_shell", "1")
+            .appendQueryParameter("device_login", link)
+            .build()
+            .toString()
+        runOnUiThread { bridge?.webView?.loadUrl(target) }
+        return true
+    }
+
+    override fun onPause() {
+        super.onPause()
+        // WebView 的登录凭证约每 30 秒才写盘一次；切到后台时立刻写，免得刚扫码登录就被系统清掉进程、下次又要登录。
+        CookieManager.getInstance().flush()
     }
 
     override fun onRequestPermissionsResult(
