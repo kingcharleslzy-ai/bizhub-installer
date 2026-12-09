@@ -6,6 +6,7 @@ from importlib import import_module
 from typing import Any, Literal
 
 from fastapi import FastAPI, HTTPException, Query, Request, Response
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -19,6 +20,7 @@ from . import __version__
 from .config import common_identity, common_root, company_profile, cookie_secure, database_path, static_path
 from .core import database_state, initialize_database, module_ids, registry
 from .identity import runtime_identity
+from .login_throttle import LoginThrottle
 from .read_models import catalog, inventory, orders, overview
 from .security import (
     authenticated_username,
@@ -213,11 +215,29 @@ def create_app() -> FastAPI:
     ) -> dict[str, object]:
         return inventory(database_path(), limit=limit)
 
+    login_throttle = LoginThrottle()
+
     @app.post("/api/auth/login")
-    async def login(payload: LoginRequest, response: Response) -> dict[str, object]:
+    async def login(payload: LoginRequest, request: Request, response: Response) -> dict[str, object]:
+        # 连续输错退避（#54）：等待期内回 429，不验口令；口令校验（argon2 约 50 ms）放线程池，
+        # 不占事件循环，猜口令的并发请求不再拖慢别的用户。
+        throttle_key = login_throttle.key(request.client.host if request.client else None, payload.username)
+        wait = login_throttle.retry_after(throttle_key)
+        if wait:
+            raise HTTPException(
+                status_code=429,
+                detail="too many failed login attempts",
+                headers={"Retry-After": str(wait)},
+            )
+        # 先按失败记一笔、验对了再清掉：同时涌进来的一批请求也逐个计数，不会一起越过退避。
+        login_throttle.failed(throttle_key)
         admin = load_admin()
-        if payload.username != admin["username"] or not password_matches(admin["password_hash"], payload.password):
+        matches = payload.username == admin["username"] and await run_in_threadpool(
+            password_matches, admin["password_hash"], payload.password
+        )
+        if not matches:
             raise HTTPException(status_code=401, detail="invalid administrator credentials")
+        login_throttle.succeeded(throttle_key)
         response.set_cookie(
             SESSION_COOKIE,
             create_session(payload.username),
