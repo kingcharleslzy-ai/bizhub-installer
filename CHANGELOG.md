@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Security: upgrade FastAPI to 0.160.0 so Starlette moves from 0.47.3 to
+  1.10.0, fixing the published Starlette advisories listed in #55 (Range-header
+  CPU exhaustion, Host-header injection, unbounded form fields, Windows UNC
+  `StaticFiles`); also bump certifi, setuptools and the dev-only pytest. All
+  four locks pass `pip-audit`.
+- Security: the administrator login backs off after five consecutive failures
+  from the same client and username (doubling wait, capped at 15 minutes,
+  `429` with `Retry-After`), verifies the password off the event loop, and the
+  Caddy example now only admits listed source addresses (#54 item 1).
 - Desktop 0.1.33 authenticates the cloud Workspace before its first page
   load, keeps remembered sessions on failed startup checks, and saves
   same-account Workspace sign-ins when desktop keep-login is enabled.

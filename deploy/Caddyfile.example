@@ -1,5 +1,13 @@
 # Replace bizhub.example.com before enabling this site.
+#
+# 管理员登录口令是这个站唯一的门，不要裸放公网（SECURITY.md：要放在 HTTPS／Cloudflare 访问控制之后）。
+# 下面默认只放行列出的来源地址，其余一律 403：把 192.0.2.0/24 换成你们办公室或 VPN 的出口地址；
+# 改用 Cloudflare Access 等前置访问控制时，再按它的说明改这一段。
+# 运行时自己也会对连续输错口令退避（回 429），但那只是兜底，不能代替访问控制。
 bizhub.example.com {
+    @outside not remote_ip 192.0.2.0/24
+    respond @outside 403
+
     encode zstd gzip
     reverse_proxy 127.0.0.1:8080
 }
