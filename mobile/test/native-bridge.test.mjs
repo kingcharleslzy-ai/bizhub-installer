@@ -330,7 +330,7 @@ test("login strictly rejects 500, network disconnect, 401/403, 429, Guest sessio
   assert.equal(directAuth.errorCode, "desktop_account_id_invalid");
 });
 
-test("enforces strict single-origin allowlist for BizHubNativeBridge and routes third-party origins to external browser", () => {
+test("enforces strict single-origin allowlist for BizHubNativeBridge and routes third-party origins to external browser", async () => {
   const bound = "https://bos.enterprise.example";
 
   // 1. Local neutral shells on all 3 platforms are trusted
@@ -413,4 +413,55 @@ test("enforces strict single-origin allowlist for BizHubNativeBridge and routes 
   assert.equal(isWorkspaceLogoutUrl("https://bos.enterprise.example/api/method/logout", bound), true);
   assert.equal(isWorkspaceLogoutUrl("/api/method/logout", bound), true);
   assert.equal(isWorkspaceLogoutUrl("https://evil.example.com/api/method/logout", bound), false);
+
+  // 5. resolveAccountDirectory is ONLY exposed on localShellOrigin when native relay exists;
+  //    enterprise pages do NOT expose resolveAccountDirectory, and pure browser environments leave it undefined (auto-fallback to fetch).
+  let relayedArgs = null;
+  const localShellWithNative = createBizHubNativeBridge({
+    win: {
+      location: { href: "capacitor://localhost/index.html" },
+      __bizhubNativeCall: async (action, payload) => {
+        if (action === "resolveAccountDirectory") {
+          relayedArgs = payload;
+          return { status: 200, bodyText: "{\"ok\":true}" };
+        }
+        return {};
+      },
+    },
+    localShellOrigin: "capacitor://localhost",
+    boundWorkspaceOrigin: bound,
+  });
+  assert.equal(typeof localShellWithNative.resolveAccountDirectory, "function");
+  const relayRes = await localShellWithNative.resolveAccountDirectory({
+    url: "https://directory.example/v1/desktop/workspaces/resolve",
+    body: "{\"account_id\":\"alice\"}",
+  });
+  assert.equal(relayRes.status, 200);
+  assert.equal(relayedArgs.url, "https://directory.example/v1/desktop/workspaces/resolve");
+
+  const enterprisePageWithNative = createBizHubNativeBridge({
+    win: {
+      location: { href: "https://bos.enterprise.example/app/mobile" },
+      __bizhubNativeCall: async () => ({ status: 200, bodyText: "{}" }),
+    },
+    localShellOrigin: "capacitor://localhost",
+    boundWorkspaceOrigin: bound,
+  });
+  assert.ok(enterprisePageWithNative);
+  assert.equal(
+    enterprisePageWithNative.resolveAccountDirectory,
+    undefined,
+    "Bound enterprise page must NOT expose resolveAccountDirectory",
+  );
+
+  const pureBrowserLocalShell = createBizHubNativeBridge({
+    win: {
+      location: { href: "http://127.0.0.1:4173/index.html" },
+    },
+  });
+  assert.equal(
+    pureBrowserLocalShell.resolveAccountDirectory,
+    undefined,
+    "Pure browser environment without native bridge leaves resolveAccountDirectory undefined to auto-fallback to fetch",
+  );
 });

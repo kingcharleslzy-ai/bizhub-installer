@@ -539,6 +539,7 @@ export async function resolveAccountWorkspaces(
   {
     config,
     fetchImpl = globalThis.fetch,
+    nativeResolve,
     now = new Date(),
     shellVersion = "0.1.0",
     timeoutMs = 10_000,
@@ -553,21 +554,47 @@ export async function resolveAccountWorkspaces(
   const controller = new AbortController();
   const deadline = Date.now() + timeoutMs;
   const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const requestBody = JSON.stringify({
+    schema_version: DIRECTORY_REQUEST_SCHEMA,
+    account_id: account,
+    include_erpnext_user: true,
+  });
   try {
-    const response = await fetchImpl(resolveUrl, {
-      method: "POST",
-      redirect: "error",
-      signal: controller.signal,
-      headers: {
-        Accept: "application/json",
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        schema_version: DIRECTORY_REQUEST_SCHEMA,
-        account_id: account,
-        include_erpnext_user: true,
-      }),
-    });
+    let response;
+    if (typeof nativeResolve === "function") {
+      const relayed = await nativeResolve({
+        url: resolveUrl,
+        body: requestBody,
+        timeoutMs,
+      });
+      if (!relayed || typeof relayed.status !== "number") {
+        fail("desktop_account_directory_unreachable");
+      }
+      const bodyText = typeof relayed.bodyText === "string" ? relayed.bodyText : "";
+      response = {
+        status: relayed.status,
+        ok: relayed.status >= 200 && relayed.status < 300,
+        headers: {
+          get() {
+            return null;
+          },
+        },
+        async text() {
+          return bodyText;
+        },
+      };
+    } else {
+      response = await fetchImpl(resolveUrl, {
+        method: "POST",
+        redirect: "error",
+        signal: controller.signal,
+        headers: {
+          Accept: "application/json",
+          "Content-Type": "application/json",
+        },
+        body: requestBody,
+      });
+    }
     if (response.status === 404) {
       if (response.body?.cancel) await response.body.cancel();
       return { accountId: account, accountSha256, status: "not_found", workspaces: [] };
@@ -593,9 +620,13 @@ export async function resolveAccountWorkspaces(
       erpnextUser,
     };
   } catch (error) {
+    const errorCode = typeof error?.code === "string" ? error.code : error?.message;
+    if (errorCode === "desktop_account_directory_timeout") {
+      fail("desktop_account_directory_timeout");
+    }
     if (
       error instanceof Error
-      && /^(desktop_|profile_|trust_|mobile_)/.test(error.message)
+      && /^(desktop_|profile_|trust_|mobile_|native_bridge_)/.test(error.message)
       && error.name !== "AbortError"
     ) {
       throw error;

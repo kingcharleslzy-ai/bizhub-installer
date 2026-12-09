@@ -16,6 +16,23 @@ private final class BizHubWeakScriptMessageHandler: NSObject, WKScriptMessageHan
     }
 }
 
+private final class BizHubLocalOnlyScriptMessageProxy: NSObject, WKScriptMessageHandler {
+    weak var forwarded: WKScriptMessageHandler?
+
+    init(forwarded: WKScriptMessageHandler?) {
+        self.forwarded = forwarded
+        super.init()
+    }
+
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard message.frameInfo.isMainFrame,
+              BizHubOriginPolicy.canonicalOrigin(of: message.frameInfo.securityOrigin) == BizHubOriginPolicy.localShellOrigin else {
+            return
+        }
+        forwarded?.userContentController(userContentController, didReceive: message)
+    }
+}
+
 private final class BizHubNavigationDelegateProxy: NSObject, WKNavigationDelegate {
     weak var forwarded: WKNavigationDelegate?
     weak var controller: BizHubBridgeViewController?
@@ -112,10 +129,12 @@ private final class BizHubNavigationDelegateProxy: NSObject, WKNavigationDelegat
 class BizHubBridgeViewController: CAPBridgeViewController, WKScriptMessageHandler {
 
     private static let messageHandlerName = "bizhubNative"
+    private static let capacitorBridgeHandlerName = "bridge"
 
     private let nativePlugin = BizHubNativePlugin()
     private var capacitorCoreUserScripts: [WKUserScript] = []
     private var navigationProxy: BizHubNavigationDelegateProxy?
+    private var capacitorBridgeMessageProxy: BizHubLocalOnlyScriptMessageProxy?
 
     override open func capacitorDidLoad() {
         super.capacitorDidLoad()
@@ -127,6 +146,15 @@ class BizHubBridgeViewController: CAPBridgeViewController, WKScriptMessageHandle
 
         if let userContentController = webView?.configuration.userContentController {
             capacitorCoreUserScripts = userContentController.userScripts
+
+            let originalBridgeHandler: WKScriptMessageHandler? =
+                (bridge as? CapacitorBridge)?.webViewDelegationHandler
+                ?? (webView?.navigationDelegate as? WKScriptMessageHandler)
+            let bridgeProxy = BizHubLocalOnlyScriptMessageProxy(forwarded: originalBridgeHandler)
+            capacitorBridgeMessageProxy = bridgeProxy
+            userContentController.removeScriptMessageHandler(forName: Self.capacitorBridgeHandlerName)
+            userContentController.add(bridgeProxy, name: Self.capacitorBridgeHandlerName)
+
             userContentController.removeScriptMessageHandler(forName: Self.messageHandlerName)
             userContentController.add(
                 BizHubWeakScriptMessageHandler(target: self),
@@ -152,7 +180,9 @@ class BizHubBridgeViewController: CAPBridgeViewController, WKScriptMessageHandle
     }
 
     deinit {
-        webView?.configuration.userContentController.removeScriptMessageHandler(forName: Self.messageHandlerName)
+        let userContentController = webView?.configuration.userContentController
+        userContentController?.removeScriptMessageHandler(forName: Self.messageHandlerName)
+        userContentController?.removeScriptMessageHandler(forName: Self.capacitorBridgeHandlerName)
     }
 
     func releaseActiveVoiceCapture() {
@@ -190,17 +220,32 @@ class BizHubBridgeViewController: CAPBridgeViewController, WKScriptMessageHandle
         guard let userContentController = webView?.configuration.userContentController else {
             return
         }
-        userContentController.removeAllUserScripts()
-        for coreScript in capacitorCoreUserScripts {
-            userContentController.addUserScript(coreScript)
-        }
-
         let storedOrigin = BizHubOriginPolicy.currentBoundOrigin()
         let appVersion = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.1.0"
         let localLiteral = Self.jsStringLiteral(BizHubOriginPolicy.localShellOrigin)
         let originLiteral = Self.jsStringLiteral(storedOrigin)
         let versionLiteral = Self.jsStringLiteral(appVersion)
         let localIndexLiteral = Self.jsStringLiteral(BizHubOriginPolicy.localShellUrl)
+
+        userContentController.removeAllUserScripts()
+        for coreScript in capacitorCoreUserScripts {
+            let guardedSource = """
+            (function() {
+              var locOrigin = String((window.location && window.location.origin) || "");
+              var locHref = String((window.location && window.location.href) || "");
+              if (locOrigin !== \(localLiteral) && locHref.indexOf(\(localLiteral) + "/") !== 0) {
+                return;
+              }
+            \(coreScript.source)
+            })();
+            """
+            let wrappedScript = WKUserScript(
+                source: guardedSource,
+                injectionTime: coreScript.injectionTime,
+                forMainFrameOnly: true
+            )
+            userContentController.addUserScript(wrappedScript)
+        }
 
         let scriptSource = """
         (function () {
@@ -337,6 +382,16 @@ class BizHubBridgeViewController: CAPBridgeViewController, WKScriptMessageHandle
             }
           };
 
+          if (isLocal) {
+            window.BizHubNativeBridge.resolveAccountDirectory = async function (params) {
+              var p = params || {};
+              return await sendNative("resolveAccountDirectory", {
+                url: p.url ? String(p.url) : "",
+                body: typeof p.body === "string" ? p.body : JSON.stringify(p.body || {})
+              });
+            };
+          }
+
           document.addEventListener("visibilitychange", function () {
             if (document.visibilityState === "hidden") {
               window.BizHubNativeBridge.voice.release().catch(function () {});
@@ -427,6 +482,25 @@ class BizHubBridgeViewController: CAPBridgeViewController, WKScriptMessageHandle
                 replyToJs(callId: callId, ok: true, payload: ["origin": updated])
             case .failure:
                 replyToJs(callId: callId, ok: false, payload: ["errorCode": "mobile_workspace_url_invalid"])
+            }
+
+        case "resolveAccountDirectory":
+            guard isLocalShell else {
+                replyToJs(callId: callId, ok: false, payload: ["errorCode": "native_bridge_origin_denied"])
+                return
+            }
+            let requestedUrl = (payload["url"] as? String) ?? ""
+            let bodyText = (payload["body"] as? String) ?? ""
+            nativePlugin.resolveAccountDirectoryInternal(
+                requestedUrl: requestedUrl,
+                bodyText: bodyText
+            ) { [weak self] result in
+                switch result {
+                case .success(let responsePayload):
+                    self?.replyToJs(callId: callId, ok: true, payload: responsePayload)
+                case .failure(let err):
+                    self?.replyToJs(callId: callId, ok: false, payload: ["errorCode": err.code])
+                }
             }
 
         case "loginWorkspace":

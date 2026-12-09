@@ -94,6 +94,7 @@ export class BizHubHarmonyBridge {
   private captureMode: string = 'idle'; // 'idle' | 'warmed' | 'streaming'
   private warmHoldTimerId: number = -1;
   private cachedOrigin: string = '';
+  private onBoundOriginChanged?: (newOrigin: string) => void;
 
   private readonly textEncoder: util.TextEncoder = new util.TextEncoder();
   private readonly textDecoder: util.TextDecoder = util.TextDecoder.create('utf-8');
@@ -117,18 +118,47 @@ export class BizHubHarmonyBridge {
     this.nativeMessagePort = port;
   }
 
+  setOnBoundOriginChanged(listener?: (newOrigin: string) => void): void {
+    this.onBoundOriginChanged = listener;
+  }
+
+  getBoundOriginForHost(): string {
+    return this.cachedOrigin;
+  }
+
+  private notifyBoundOriginChangedSync(nextOrigin: string): void {
+    if (this.onBoundOriginChanged) {
+      try {
+        this.onBoundOriginChanged(nextOrigin);
+      } catch (_) {
+      }
+    }
+  }
+
+  private async refreshHostBindingsBeforeNavigation(nextOrigin: string): Promise<void> {
+    this.notifyBoundOriginChangedSync(nextOrigin);
+    await new Promise<void>((resolve) => {
+      setTimeout(() => {
+        resolve();
+      }, 0);
+    });
+  }
+
   restoreSavedSessionOnBoot(): boolean {
     const savedSid = this.readAssetSync(ASSET_ALIAS_SID) ?? '';
     if (this.cachedOrigin.length === 0 || savedSid.length === 0 || !this.webController) {
       return false;
     }
-    this.seedSessionCookie(this.cachedOrigin, savedSid);
-    try {
-      this.webController.loadUrl(`${this.cachedOrigin}${MOBILE_ENTRY_PATH}`);
-      return true;
-    } catch (_) {
-      return false;
-    }
+    const targetOrigin = this.cachedOrigin;
+    this.seedSessionCookie(targetOrigin, savedSid);
+    this.notifyBoundOriginChangedSync(targetOrigin);
+    setTimeout(() => {
+      try {
+        this.webController?.loadUrl(`${targetOrigin}${MOBILE_ENTRY_PATH}`);
+      } catch (_) {
+      }
+    }, 0);
+    return true;
   }
 
   shouldInterceptNavigation(targetUrl: string): boolean {
@@ -188,6 +218,7 @@ export class BizHubHarmonyBridge {
       this.cachedOrigin = '';
       this.removeAssetSync(ASSET_ALIAS_ORIGIN);
       this.removeAssetSync(ASSET_ALIAS_SID);
+      this.notifyBoundOriginChangedSync('');
       return;
     }
     const validated = this.validateHttpsOrigin(trimmed);
@@ -196,6 +227,63 @@ export class BizHubHarmonyBridge {
     }
     this.cachedOrigin = validated;
     this.writeAssetSync(ASSET_ALIAS_ORIGIN, validated);
+    this.notifyBoundOriginChangedSync(validated);
+  }
+
+  async resolveAccountDirectory(requestedUrl: string, bodyText: string): Promise<string> {
+    if (!this.isCurrentPageTrusted(true)) {
+      return JSON.stringify({ ok: false, status: 403, errorCode: 'native_bridge_origin_denied' });
+    }
+    const bundledResult = this.readBundledAccountDirectoryResolveUrl();
+    if (!bundledResult.url) {
+      return JSON.stringify({ ok: false, status: 0, errorCode: bundledResult.errorCode });
+    }
+    const trimmedRequested = (requestedUrl ?? '').trim();
+    if (trimmedRequested.length > 0) {
+      const normalizedReq = this.validateExactHttpsEndpointUrl(trimmedRequested);
+      if (!normalizedReq || normalizedReq !== bundledResult.url) {
+        return JSON.stringify({ ok: false, status: 0, errorCode: 'desktop_account_directory_url_invalid' });
+      }
+    }
+    const reqBytes = this.textEncoder.encodeInto(bodyText ?? '');
+    if (reqBytes.byteLength === 0 || reqBytes.byteLength > 4096) {
+      return JSON.stringify({ ok: false, status: 0, errorCode: 'desktop_account_id_invalid' });
+    }
+
+    const client = http.createHttp();
+    const maxBytes = 64 * 1024 + 1;
+    try {
+      const resp = await client.request(bundledResult.url, {
+        method: http.RequestMethod.POST,
+        connectTimeout: 10000,
+        readTimeout: 10000,
+        expectDataType: http.HttpDataType.STRING,
+        header: {
+          'Content-Type': 'application/json',
+          'Accept': 'application/json'
+        },
+        extraData: bodyText
+      });
+      const text = typeof resp.result === 'string' ? resp.result : '';
+      if (this.textEncoder.encodeInto(text).byteLength > maxBytes) {
+        return JSON.stringify({ ok: false, status: 0, errorCode: 'desktop_account_directory_response_size_invalid' });
+      }
+      return JSON.stringify({
+        ok: true,
+        status: resp.responseCode,
+        bodyText: text
+      });
+    } catch (err) {
+      const errObj = err as Record<string, Object>;
+      const code = Number(errObj?.['code'] ?? 0);
+      // NetworkKit CURLE_OPERATION_TIMEDOUT = 2300028
+      const mapped = code === 2300028
+        ? 'desktop_account_directory_timeout'
+        : 'desktop_account_directory_unreachable';
+      return JSON.stringify({ ok: false, status: 0, errorCode: mapped });
+    } finally {
+      client.destroy();
+    }
   }
 
   async loginWorkspace(origin: string, accountId: string, password: string): Promise<string> {
@@ -292,6 +380,7 @@ export class BizHubHarmonyBridge {
       this.writeAssetSync(ASSET_ALIAS_ORIGIN, cleanOrigin);
       this.writeAssetSync(ASSET_ALIAS_SID, sid);
       this.seedSessionCookie(cleanOrigin, sid);
+      await this.refreshHostBindingsBeforeNavigation(cleanOrigin);
 
       const targetUrl = `${cleanOrigin}${MOBILE_ENTRY_PATH}`;
       if (this.webController) {
@@ -322,16 +411,19 @@ export class BizHubHarmonyBridge {
     if (!this.isCurrentPageTrusted(false) || this.cachedOrigin.length === 0 || !this.webController) {
       return false;
     }
+    const targetOrigin = this.cachedOrigin;
     const savedSid = this.readAssetSync(ASSET_ALIAS_SID) ?? '';
     if (savedSid.length > 0) {
-      this.seedSessionCookie(this.cachedOrigin, savedSid);
+      this.seedSessionCookie(targetOrigin, savedSid);
     }
-    try {
-      this.webController.loadUrl(`${this.cachedOrigin}${MOBILE_ENTRY_PATH}`);
-      return true;
-    } catch (_) {
-      return false;
-    }
+    this.notifyBoundOriginChangedSync(targetOrigin);
+    setTimeout(() => {
+      try {
+        this.webController?.loadUrl(`${targetOrigin}${MOBILE_ENTRY_PATH}`);
+      } catch (_) {
+      }
+    }, 0);
+    return true;
   }
 
   haptic(style: string): void {
@@ -367,6 +459,7 @@ export class BizHubHarmonyBridge {
       webview.WebCookieManager.clearAllCookiesSync();
     } catch (_) {
     }
+    await this.refreshHostBindingsBeforeNavigation('');
     if (this.webController) {
       try {
         const currentUrl = this.webController.getUrl();
@@ -493,6 +586,54 @@ export class BizHubHarmonyBridge {
       return `https://${host}${portPart}`;
     } catch (_) {
       return null;
+    }
+  }
+
+  private validateExactHttpsEndpointUrl(raw: string): string | null {
+    const trimmed = raw.trim();
+    if (trimmed.length === 0 || trimmed.length > 500) {
+      return null;
+    }
+    try {
+      const parsed = url.URL.parseURL(trimmed);
+      if (parsed.protocol.toLowerCase() !== 'https:' || parsed.username.length > 0 || parsed.password.length > 0) {
+        return null;
+      }
+      if (parsed.search.length > 0 || parsed.hash.length > 0 || !parsed.hostname.includes('.')) {
+        return null;
+      }
+      return parsed.toString();
+    } catch (_) {
+      return null;
+    }
+  }
+
+  private readBundledAccountDirectoryResolveUrl(): { url: string | null; errorCode: string } {
+    if (!this.uiContext) {
+      return { url: null, errorCode: 'desktop_account_directory_unreachable' };
+    }
+    try {
+      const rawBytes = this.uiContext.resourceManager.getRawFileContentSync('www/config/account-directory.json');
+      const rawText = this.textDecoder.decodeToString(rawBytes);
+      const parsed = JSON.parse(rawText) as Record<string, Object>;
+      if (!parsed || typeof parsed !== 'object') {
+        return { url: null, errorCode: 'desktop_account_directory_shape_invalid' };
+      }
+      if (parsed['schema_version'] !== 'bizhub.desktop-account-directory.v1') {
+        return { url: null, errorCode: 'desktop_account_directory_schema_invalid' };
+      }
+      if (parsed['resolve_url'] === null) {
+        return { url: null, errorCode: 'desktop_account_directory_not_configured' };
+      }
+      const resolveUrl = typeof parsed['resolve_url'] === 'string'
+        ? this.validateExactHttpsEndpointUrl(parsed['resolve_url'] as string)
+        : null;
+      if (!resolveUrl) {
+        return { url: null, errorCode: 'desktop_account_directory_url_invalid' };
+      }
+      return { url: resolveUrl, errorCode: '' };
+    } catch (_) {
+      return { url: null, errorCode: 'desktop_account_directory_shape_invalid' };
     }
   }
 

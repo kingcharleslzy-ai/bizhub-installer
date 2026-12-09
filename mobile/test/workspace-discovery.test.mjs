@@ -189,6 +189,55 @@ test("resolves workspaces over neutral POST /v1/desktop/workspaces/resolve witho
     account_id: "alice@company.example",
     include_erpnext_user: true,
   });
+
+  // Also verify nativeResolve relay path (used by iOS/Android/HarmonyOS local shell with CapacitorHttp disabled):
+  // native returns { status, bodyText }, while JS still runs full SHA-256 + Ed25519 signature verification!
+  let relayCaptured = null;
+  let browserFetchCalled = false;
+  const relayed = await resolveAccountWorkspaces("Alice@Company.Example", {
+    config: {
+      schema_version: DIRECTORY_CONFIG_SCHEMA,
+      resolve_url: "https://directory.example/v1/desktop/workspaces/resolve",
+    },
+    trustStore,
+    shellVersion: "0.1.0",
+    now: NOW,
+    fetchImpl: async () => {
+      browserFetchCalled = true;
+      throw new Error("browser fetch must not be called when nativeResolve is present");
+    },
+    nativeResolve: async ({ url, body }) => {
+      relayCaptured = { url, body: JSON.parse(body) };
+      return { status: 200, bodyText: JSON.stringify(response) };
+    },
+  });
+  assert.equal(browserFetchCalled, false);
+  assert.equal(relayed.status, "resolved");
+  assert.equal(relayed.workspaces[0].summary.applicationOrigin, "https://workspace.example");
+  assert.equal(relayCaptured.url, "https://directory.example/v1/desktop/workspaces/resolve");
+  assert.deepEqual(relayCaptured.body, {
+    schema_version: DIRECTORY_REQUEST_SCHEMA,
+    account_id: "alice@company.example",
+    include_erpnext_user: true,
+  });
+
+  // Tampered response through nativeResolve MUST still fail Ed25519 verification in JS!
+  const tamperedResp = structuredClone(response);
+  tamperedResp.workspaces[0].payload.application_url = "https://evil.example/app/";
+  tamperedResp.workspaces[0].payload.allowed_origins = ["https://evil.example"];
+  await assert.rejects(
+    resolveAccountWorkspaces("Alice@Company.Example", {
+      config: {
+        schema_version: DIRECTORY_CONFIG_SCHEMA,
+        resolve_url: "https://directory.example/v1/desktop/workspaces/resolve",
+      },
+      trustStore,
+      shellVersion: "0.1.0",
+      now: NOW,
+      nativeResolve: async () => ({ status: 200, bodyText: JSON.stringify(tamperedResp) }),
+    }),
+    /profile_signature_mismatch/,
+  );
 });
 
 test("validates manual HTTPS workspace URLs and signed QR payloads", async () => {

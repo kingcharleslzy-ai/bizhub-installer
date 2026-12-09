@@ -147,6 +147,52 @@ enum BizHubOriginPolicy {
         guard let clean = validateHttpsOrigin(origin) else { return nil }
         return URL(string: "\(clean)\(mobileEntryPath)")
     }
+
+    static func validateExactHttpsEndpointUrl(_ input: String) -> URL? {
+        let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              trimmed.count <= 500,
+              let url = URL(string: trimmed),
+              let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              components.scheme?.lowercased() == "https",
+              components.user == nil,
+              components.password == nil,
+              components.query == nil,
+              components.fragment == nil,
+              let host = components.host,
+              host.contains(".") else {
+            return nil
+        }
+        return url
+    }
+
+    static func bundledAccountDirectoryResolveUrl() -> Result<URL, BizHubDirectoryRelayError> {
+        let configUrl = Bundle.main.url(
+            forResource: "account-directory",
+            withExtension: "json",
+            subdirectory: "public/config"
+        ) ?? Bundle.main.url(forResource: "account-directory", withExtension: "json")
+        guard let fileUrl = configUrl,
+              let data = try? Data(contentsOf: fileUrl),
+              let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+            return .failure(BizHubDirectoryRelayError(code: "desktop_account_directory_shape_invalid"))
+        }
+        guard (json["schema_version"] as? String) == "bizhub.desktop-account-directory.v1" else {
+            return .failure(BizHubDirectoryRelayError(code: "desktop_account_directory_schema_invalid"))
+        }
+        if json["resolve_url"] is NSNull {
+            return .failure(BizHubDirectoryRelayError(code: "desktop_account_directory_not_configured"))
+        }
+        guard let rawUrl = json["resolve_url"] as? String,
+              let validUrl = validateExactHttpsEndpointUrl(rawUrl) else {
+            return .failure(BizHubDirectoryRelayError(code: "desktop_account_directory_url_invalid"))
+        }
+        return .success(validUrl)
+    }
+}
+
+struct BizHubDirectoryRelayError: Error {
+    let code: String
 }
 
 // MARK: - Native ERPNext Login + desktop_boot Validator & Cookie Seeder
@@ -375,6 +421,78 @@ enum BizHubWorkspaceAuthenticator {
             session.finishTasksAndInvalidate()
         }.resume()
     }
+
+    static func resolveAccountDirectory(
+        requestedUrl: String,
+        bodyText: String,
+        completion: @escaping (Result<[String: Any], BizHubDirectoryRelayError>) -> Void
+    ) {
+        let bundledUrl: URL
+        switch BizHubOriginPolicy.bundledAccountDirectoryResolveUrl() {
+        case .success(let url):
+            bundledUrl = url
+        case .failure(let err):
+            completion(.failure(err))
+            return
+        }
+
+        let trimmedRequested = requestedUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedRequested.isEmpty {
+            guard let parsedRequested = BizHubOriginPolicy.validateExactHttpsEndpointUrl(trimmedRequested),
+                  parsedRequested.absoluteString == bundledUrl.absoluteString else {
+                completion(.failure(BizHubDirectoryRelayError(code: "desktop_account_directory_url_invalid")))
+                return
+            }
+        }
+
+        guard !bodyText.isEmpty,
+              let bodyData = bodyText.data(using: .utf8),
+              bodyData.count <= 4_096 else {
+            completion(.failure(BizHubDirectoryRelayError(code: "desktop_account_id_invalid")))
+            return
+        }
+
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = 10.0
+        config.timeoutIntervalForResource = 10.0
+        config.httpShouldSetCookies = false
+        config.requestCachePolicy = .reloadIgnoringLocalCacheData
+        let delegate = BizHubNoRedirectSessionDelegate()
+        let session = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
+
+        var req = URLRequest(url: bundledUrl)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
+        req.httpBody = bodyData
+
+        let maxBytes = 64 * 1024 + 1
+        session.dataTask(with: req) { data, response, error in
+            session.finishTasksAndInvalidate()
+            if let nsError = error as NSError? {
+                if nsError.domain == NSURLErrorDomain && nsError.code == NSURLErrorTimedOut {
+                    completion(.failure(BizHubDirectoryRelayError(code: "desktop_account_directory_timeout")))
+                } else {
+                    completion(.failure(BizHubDirectoryRelayError(code: "desktop_account_directory_unreachable")))
+                }
+                return
+            }
+            guard let httpResp = response as? HTTPURLResponse else {
+                completion(.failure(BizHubDirectoryRelayError(code: "desktop_account_directory_unreachable")))
+                return
+            }
+            let rawData = data ?? Data()
+            if rawData.count > maxBytes {
+                completion(.failure(BizHubDirectoryRelayError(code: "desktop_account_directory_response_size_invalid")))
+                return
+            }
+            let text = String(data: rawData, encoding: .utf8) ?? ""
+            completion(.success([
+                "status": httpResp.statusCode,
+                "bodyText": text
+            ]))
+        }.resume()
+    }
 }
 
 // MARK: - 150ms (4,800-Byte) 16kHz Mono S16LE Ring Buffer
@@ -449,6 +567,7 @@ public final class BizHubNativePlugin: CAPPlugin, CAPBridgedPlugin {
     public let pluginMethods: [CAPPluginMethod] = [
         CAPPluginMethod(name: "getWorkspaceOrigin", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "setWorkspaceOrigin", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "resolveAccountDirectory", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "loginWorkspace", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "reconnectWorkspace", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "haptic", returnType: CAPPluginReturnPromise),
@@ -599,6 +718,37 @@ public final class BizHubNativePlugin: CAPPlugin, CAPBridgedPlugin {
             self?.hostController?.refreshNativeBridgeUserScripts()
         }
         return .success(validated)
+    }
+
+    @objc public func resolveAccountDirectory(_ call: CAPPluginCall) {
+        let currentWebUrl = (hostController?.webView ?? webView)?.url
+        let currentOrigin = currentWebUrl.flatMap { BizHubOriginPolicy.canonicalOrigin(of: $0) }
+        guard currentOrigin == nil || currentOrigin == BizHubOriginPolicy.localShellOrigin else {
+            call.reject("native_bridge_origin_denied", "native_bridge_origin_denied")
+            return
+        }
+        let requestedUrl = call.getString("url") ?? ""
+        let bodyText = call.getString("body") ?? ""
+        resolveAccountDirectoryInternal(requestedUrl: requestedUrl, bodyText: bodyText) { result in
+            switch result {
+            case .success(let payload):
+                call.resolve(payload)
+            case .failure(let err):
+                call.reject(err.code, err.code)
+            }
+        }
+    }
+
+    func resolveAccountDirectoryInternal(
+        requestedUrl: String,
+        bodyText: String,
+        completion: @escaping (Result<[String: Any], BizHubDirectoryRelayError>) -> Void
+    ) {
+        BizHubWorkspaceAuthenticator.resolveAccountDirectory(
+            requestedUrl: requestedUrl,
+            bodyText: bodyText,
+            completion: completion
+        )
     }
 
     @objc public func loginWorkspace(_ call: CAPPluginCall) {

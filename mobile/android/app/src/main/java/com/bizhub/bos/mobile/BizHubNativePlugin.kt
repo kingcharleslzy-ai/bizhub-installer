@@ -31,6 +31,7 @@ import com.getcapacitor.annotation.PermissionCallback
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.net.HttpURLConnection
+import java.net.SocketTimeoutException
 import java.net.URL
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -194,6 +195,44 @@ internal object BizHubAndroidOriginPolicy {
     fun mobileWorkspaceUrl(origin: String): String? {
         val clean = validateHttpsOrigin(origin) ?: return null
         return "$clean$MOBILE_ENTRY_PATH"
+    }
+
+    fun validateExactHttpsEndpointUrl(raw: String): String? {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty() || trimmed.length > 500) return null
+        val uri = try {
+            Uri.parse(trimmed)
+        } catch (_: Exception) {
+            return null
+        }
+        val scheme = uri.scheme?.lowercase() ?: return null
+        val host = uri.host?.lowercase() ?: return null
+        if (scheme != "https" || !host.contains(".") || !uri.userInfo.isNullOrEmpty() || uri.query != null || uri.fragment != null) {
+            return null
+        }
+        return URL(trimmed).toString()
+    }
+
+    fun bundledAccountDirectoryResolveUrl(context: Context): Pair<String?, String?> {
+        val jsonText = try {
+            context.assets.open("public/config/account-directory.json").bufferedReader(Charsets.UTF_8).use { it.readText() }
+        } catch (_: Exception) {
+            return Pair(null, "desktop_account_directory_shape_invalid")
+        }
+        val json = try {
+            JSONObject(jsonText)
+        } catch (_: Exception) {
+            return Pair(null, "desktop_account_directory_shape_invalid")
+        }
+        if (json.optString("schema_version", "") != "bizhub.desktop-account-directory.v1") {
+            return Pair(null, "desktop_account_directory_schema_invalid")
+        }
+        if (json.isNull("resolve_url")) {
+            return Pair(null, "desktop_account_directory_not_configured")
+        }
+        val validUrl = validateExactHttpsEndpointUrl(json.optString("resolve_url", ""))
+            ?: return Pair(null, "desktop_account_directory_url_invalid")
+        return Pair(validUrl, null)
     }
 }
 
@@ -362,6 +401,77 @@ internal object BizHubAndroidAuthenticator {
             }
         }, "BizHubLogoutWorker").apply { isDaemon = true }.start()
     }
+
+    fun resolveAccountDirectoryBlocking(
+        context: Context,
+        requestedUrl: String,
+        bodyText: String
+    ): Pair<Boolean, JSObject> {
+        val (bundledUrl, configErr) = BizHubAndroidOriginPolicy.bundledAccountDirectoryResolveUrl(context)
+        if (bundledUrl == null) {
+            return Pair(false, JSObject().put("errorCode", configErr ?: "desktop_account_directory_url_invalid"))
+        }
+        val trimmedRequested = requestedUrl.trim()
+        if (trimmedRequested.isNotEmpty()) {
+            val normalizedRequested = BizHubAndroidOriginPolicy.validateExactHttpsEndpointUrl(trimmedRequested)
+            if (normalizedRequested == null || normalizedRequested != bundledUrl) {
+                return Pair(false, JSObject().put("errorCode", "desktop_account_directory_url_invalid"))
+            }
+        }
+        val reqBytes = bodyText.toByteArray(Charsets.UTF_8)
+        if (reqBytes.isEmpty() || reqBytes.size > 4_096) {
+            return Pair(false, JSObject().put("errorCode", "desktop_account_id_invalid"))
+        }
+
+        var conn: HttpsURLConnection? = null
+        val maxBytes = 64 * 1024 + 1
+        try {
+            conn = (URL(bundledUrl).openConnection() as HttpsURLConnection).apply {
+                requestMethod = "POST"
+                instanceFollowRedirects = false
+                connectTimeout = 10_000
+                readTimeout = 10_000
+                doOutput = true
+                useCaches = false
+                setRequestProperty("Content-Type", "application/json")
+                setRequestProperty("Accept", "application/json")
+            }
+            conn.outputStream.use { it.write(reqBytes) }
+            val status = conn.responseCode
+            val stream = try {
+                if (status in 200..299) conn.inputStream else conn.errorStream
+            } catch (_: Exception) {
+                null
+            }
+            val buf = ByteArrayOutputStream()
+            if (stream != null) {
+                stream.use { input ->
+                    val chunk = ByteArray(4_096)
+                    while (true) {
+                        val read = input.read(chunk)
+                        if (read <= 0) break
+                        buf.write(chunk, 0, read)
+                        if (buf.size() > maxBytes) {
+                            return Pair(false, JSObject().put("errorCode", "desktop_account_directory_response_size_invalid"))
+                        }
+                    }
+                }
+            }
+            val responseText = buf.toString(Charsets.UTF_8.name())
+            return Pair(
+                true,
+                JSObject()
+                    .put("status", status)
+                    .put("bodyText", responseText)
+            )
+        } catch (_: SocketTimeoutException) {
+            return Pair(false, JSObject().put("errorCode", "desktop_account_directory_timeout"))
+        } catch (_: Exception) {
+            return Pair(false, JSObject().put("errorCode", "desktop_account_directory_unreachable"))
+        } finally {
+            conn?.disconnect()
+        }
+    }
 }
 
 /**
@@ -527,6 +637,45 @@ class BizHubNativePlugin : Plugin() {
         BizHubKeystoreVault.writeString(context, BizHubKeystoreVault.KEY_WORKSPACE_ORIGIN, validated)
         mainHandler.post { hostActivity?.refreshAllowedBridgeBindings() }
         return validated
+    }
+
+    @PluginMethod
+    fun resolveAccountDirectory(call: PluginCall) {
+        val currentUrl = bridge?.webView?.url
+        val currentOrigin = if (!currentUrl.isNullOrEmpty()) {
+            BizHubAndroidOriginPolicy.canonicalOrigin(Uri.parse(currentUrl))
+        } else {
+            null
+        }
+        if (currentOrigin != null && currentOrigin != BizHubAndroidOriginPolicy.LOCAL_SHELL_ORIGIN) {
+            call.reject("native_bridge_origin_denied", "native_bridge_origin_denied")
+            return
+        }
+        val requestedUrl = call.getString("url") ?: ""
+        val bodyText = call.getString("body") ?: ""
+        resolveAccountDirectoryInternal(requestedUrl, bodyText) { ok, payload ->
+            if (ok) {
+                call.resolve(payload)
+            } else {
+                val code = payload.optString("errorCode", "desktop_account_directory_unreachable")
+                call.reject(code, code)
+            }
+        }
+    }
+
+    internal fun resolveAccountDirectoryInternal(
+        requestedUrl: String,
+        bodyText: String,
+        onComplete: (Boolean, JSObject) -> Unit
+    ) {
+        networkExecutor.execute {
+            val (ok, payload) = BizHubAndroidAuthenticator.resolveAccountDirectoryBlocking(
+                context,
+                requestedUrl,
+                bodyText
+            )
+            mainHandler.post { onComplete(ok, payload) }
+        }
     }
 
     @PluginMethod

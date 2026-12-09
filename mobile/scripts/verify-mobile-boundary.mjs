@@ -190,7 +190,18 @@ for (const configPath of capConfigCandidates) {
   assert.equal(cfg.appName, "BizHub BOS");
   assert.equal(cfg.webDir, "www");
   assert.equal(cfg.server?.url, undefined, `Prohibited remote server.url in ${configPath}`);
-  assert.equal(cfg.plugins?.CapacitorHttp?.enabled, true);
+  assert.notEqual(
+    cfg.plugins?.CapacitorHttp?.enabled,
+    true,
+    `Prohibited CapacitorHttp.enabled === true in ${configPath}`,
+  );
+  assert.notEqual(
+    cfg.plugins?.CapacitorCookies?.enabled,
+    true,
+    `Prohibited CapacitorCookies.enabled === true in ${configPath}`,
+  );
+  assert.equal(Boolean(cfg.plugins?.CapacitorHttp?.enabled), false);
+  assert.equal(Boolean(cfg.plugins?.CapacitorCookies?.enabled), false);
 }
 assert.ok(checkedCapConfigs >= 1, "capacitor.config.json missing");
 
@@ -233,6 +244,19 @@ assert.ok(!iosInfoPlist.includes("NSFaceIDUsageDescription"), "Unused NSFaceIDUs
 const iosSceneDelegate = await readFile(path.join(MOBILE_ROOT, "ios", "App", "App", "SceneDelegate.swift"), "utf8");
 assert.ok(iosSceneDelegate.includes("BizHubBridgeViewController"), "SceneDelegate must retain/instantiate BizHubBridgeViewController");
 assert.ok(!iosSceneDelegate.includes("CAPBridgeViewController()"), "SceneDelegate must not overwrite rootViewController with plain CAPBridgeViewController()");
+
+const iosBridgeVc = await readFile(
+  path.join(MOBILE_ROOT, "ios", "App", "App", "BizHubBridgeViewController.swift"),
+  "utf8",
+);
+assert.ok(
+  !iosBridgeVc.includes("userContentController.addUserScript(coreScript)"),
+  "BizHubBridgeViewController must never inject raw unguarded capacitorCoreUserScripts",
+);
+assert.ok(
+  iosBridgeVc.includes("BizHubLocalOnlyScriptMessageProxy"),
+  "BizHubBridgeViewController must guard Capacitor 'bridge' message handler with BizHubLocalOnlyScriptMessageProxy",
+);
 
 const iosPbxproj = await readFile(
   path.join(MOBILE_ROOT, "ios", "App", "App.xcodeproj", "project.pbxproj"),

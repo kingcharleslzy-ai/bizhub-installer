@@ -88,6 +88,292 @@ function demoTabFromHash(hash) {
 
 export { friendlyError };
 
+export function toWorkspaceOption(entry) {
+  const summary = entry?.summary || {};
+  return {
+    origin: summary.applicationOrigin,
+    displayName: summary.displayName,
+    connectionId: summary.connectionId,
+    signerFingerprint: summary.signerFingerprint,
+    badge: "已核验",
+  };
+}
+
+export function applyResolvedWorkspaces(state, lookupResult, rawAccountInput = state.accountInput) {
+  state.resolvedWorkspaces = Array.isArray(lookupResult?.workspaces) ? lookupResult.workspaces : [];
+  state.erpnextUser = lookupResult?.erpnextUser || lookupResult?.accountId || null;
+  state.workspaceAccountInput = String(rawAccountInput || "").trim();
+  state.selectedWorkspace = state.resolvedWorkspaces.length > 0
+    ? toWorkspaceOption(state.resolvedWorkspaces[0])
+    : null;
+  return state.selectedWorkspace;
+}
+
+export function selectResolvedWorkspaceAt(state, index) {
+  const idx = Number(index);
+  if (!Array.isArray(state?.resolvedWorkspaces) || !Number.isInteger(idx) || idx < 0 || idx >= state.resolvedWorkspaces.length) {
+    return false;
+  }
+  const next = toWorkspaceOption(state.resolvedWorkspaces[idx]);
+  const changed = state.selectedWorkspace?.connectionId !== next.connectionId
+    || state.selectedWorkspace?.origin !== next.origin;
+  state.selectedWorkspace = next;
+  state.errorText = "";
+  if (changed) {
+    state.passwordInput = "";
+  }
+  return true;
+}
+
+export function renderSelectedWorkspaceSectionHtml(state) {
+  const ws = state?.selectedWorkspace;
+  if (!ws) return "";
+
+  const resolvedList = Array.isArray(state?.resolvedWorkspaces) ? state.resolvedWorkspaces : [];
+  if (resolvedList.length > 1) {
+    return `
+      <section class="ws-choice-section" data-testid="verified-workspace-box" aria-label="选择要登录的企业">
+        <div class="ws-choice-label">选择要进入的企业（共 ${resolvedList.length} 家）</div>
+        <ul class="list ws-choice-list" role="radiogroup" aria-label="已找到的企业工作区" data-testid="workspace-choice-list">
+          ${resolvedList.map((entry, idx) => {
+            const option = toWorkspaceOption(entry);
+            const isSelected = Boolean(
+              (option.connectionId && ws.connectionId === option.connectionId)
+              || (!option.connectionId && option.origin === ws.origin),
+            );
+            const initial = escapeHtml(String(option.displayName || "企").trim().slice(0, 1));
+            let host = "";
+            try {
+              host = option.origin ? new URL(option.origin).hostname : "";
+            } catch {
+              host = option.origin || "";
+            }
+            return `
+              <li>
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked="${isSelected ? "true" : "false"}"
+                  class="ws-choice-row ${isSelected ? "is-selected" : ""}"
+                  data-workspace-index="${idx}"
+                  data-workspace-origin="${escapeHtml(option.origin)}"
+                  data-testid="workspace-choice-${idx}"
+                >
+                  <span class="ws-avatar" aria-hidden="true">${initial}</span>
+                  <span class="ws-confirm-text">
+                    <strong>${escapeHtml(option.displayName)}</strong>
+                    <span>${escapeHtml(host)}</span>
+                  </span>
+                  ${isSelected
+                    ? `<span class="ws-badge">${icon("check", "icon icon-xs")}已选</span>`
+                    : `<span class="ws-radio-dot" aria-hidden="true"></span>`}
+                </button>
+              </li>
+            `;
+          }).join("")}
+        </ul>
+      </section>
+    `;
+  }
+
+  const wsInitial = escapeHtml(String(ws.displayName || "企").trim().slice(0, 1));
+  let wsHost = "";
+  try {
+    wsHost = ws.origin ? new URL(ws.origin).hostname : "";
+  } catch {
+    wsHost = ws.origin || "";
+  }
+  return `
+    <section class="ws-confirm" data-testid="verified-workspace-box" aria-label="已找到的企业">
+      <span class="ws-avatar" aria-hidden="true">${wsInitial}</span>
+      <span class="ws-confirm-text">
+        <strong>${escapeHtml(ws.displayName)}</strong>
+        <span>${escapeHtml(wsHost)}</span>
+      </span>
+      <span class="ws-badge">${icon("check", "icon icon-xs")}${escapeHtml(ws.badge || "已核验")}</span>
+    </section>
+  `;
+}
+
+export function createVoiceHoldActions({
+  state,
+  bridge,
+  warmHoldMs = 15_000,
+  onUpdateVoiceDom = () => {},
+  onVoiceCompleted = () => {},
+  setTimer = setTimeout,
+  clearTimer = clearTimeout,
+}) {
+  let voiceHoldToken = 0;
+  let voiceStartPending = false;
+  let activeStartedToken = 0;
+  let releaseRequestedWhilePending = false;
+  let warmStandbyBadgeTimer = null;
+
+  function clearWarmStandbyBadgeTimer() {
+    if (warmStandbyBadgeTimer !== null) {
+      clearTimer(warmStandbyBadgeTimer);
+      warmStandbyBadgeTimer = null;
+    }
+  }
+
+  function armWarmStandbyBadgeTimer() {
+    state.voiceWarmStandby = true;
+    clearWarmStandbyBadgeTimer();
+    warmStandbyBadgeTimer = setTimer(() => {
+      warmStandbyBadgeTimer = null;
+      if (!state.voiceRecording && !voiceStartPending) {
+        state.voiceWarmStandby = false;
+        onUpdateVoiceDom();
+      }
+    }, warmHoldMs);
+  }
+
+  async function startVoiceHold(event, isStillHolding) {
+    if (state.voiceRecording || voiceStartPending) return;
+    voiceHoldToken += 1;
+    const currentToken = voiceHoldToken;
+    voiceStartPending = true;
+    activeStartedToken = 0;
+    releaseRequestedWhilePending = false;
+
+    clearWarmStandbyBadgeTimer();
+    state.voiceChunkCount = 0;
+    state.voiceByteCount = 0;
+    state.voiceRms = 18;
+    state.voiceCancelArmed = false;
+    state.voiceStartY = typeof event?.clientY === "number" ? event.clientY : null;
+    state.voiceRecording = true;
+    state.voiceNotice = "";
+    bridge.haptic?.("light");
+    onUpdateVoiceDom();
+
+    try {
+      await bridge.voice.start(
+        (chunk) => {
+          if (currentToken !== voiceHoldToken || !state.voiceRecording) return;
+          state.voiceChunkCount += 1;
+          state.voiceByteCount += chunk.byteLength;
+          onUpdateVoiceDom();
+        },
+        (rms) => {
+          if (currentToken !== voiceHoldToken || !state.voiceRecording) return;
+          state.voiceRms = rms;
+          onUpdateVoiceDom();
+        },
+      );
+      voiceStartPending = false;
+
+      const tokenEnded = currentToken !== voiceHoldToken || !state.voiceRecording;
+      const fingerReleased = typeof isStillHolding === "function" && !isStillHolding();
+      if (tokenEnded || fingerReleased || releaseRequestedWhilePending) {
+        const shouldFullRelease = releaseRequestedWhilePending;
+        releaseRequestedWhilePending = false;
+        if (currentToken === voiceHoldToken) {
+          voiceHoldToken += 1;
+        }
+        state.voiceRecording = false;
+        state.voiceCancelArmed = false;
+        state.voiceStartY = null;
+        state.voiceRms = 0;
+        onUpdateVoiceDom();
+        try {
+          await bridge.voice.stop();
+          if (shouldFullRelease) {
+            state.voiceWarmStandby = false;
+            await bridge.voice?.release?.();
+          } else {
+            armWarmStandbyBadgeTimer();
+          }
+        } catch {
+          state.voiceWarmStandby = false;
+        }
+        onUpdateVoiceDom();
+        return;
+      }
+
+      activeStartedToken = currentToken;
+    } catch (err) {
+      voiceStartPending = false;
+      releaseRequestedWhilePending = false;
+      if (currentToken === voiceHoldToken) {
+        voiceHoldToken += 1;
+      }
+      state.voiceRecording = false;
+      state.voiceWarmStandby = false;
+      state.voiceCancelArmed = false;
+      state.voiceStartY = null;
+      state.voiceRms = 0;
+      state.voiceNotice = friendlyError(err?.code || err?.message || "voice_permission_denied");
+      onUpdateVoiceDom();
+    }
+  }
+
+  async function stopVoiceHold() {
+    if (!state.voiceRecording && !voiceStartPending) return;
+    const wasPendingStartup = voiceStartPending && activeStartedToken === 0;
+    const cancelled = state.voiceCancelArmed;
+    voiceHoldToken += 1;
+    activeStartedToken = 0;
+    state.voiceRecording = false;
+    state.voiceCancelArmed = false;
+    state.voiceStartY = null;
+    state.voiceRms = 0;
+
+    if (wasPendingStartup) {
+      onUpdateVoiceDom();
+      return;
+    }
+
+    try {
+      await bridge.voice.stop();
+      armWarmStandbyBadgeTimer();
+    } catch {
+      state.voiceWarmStandby = false;
+    }
+
+    if (cancelled) {
+      state.voiceNotice = "已取消，这句没有发出";
+      onUpdateVoiceDom();
+      return;
+    }
+    const seconds = Math.max(1, Math.round(state.voiceChunkCount / 10));
+    state.voiceNotice = "";
+    onVoiceCompleted(seconds);
+    onUpdateVoiceDom();
+  }
+
+  function releaseVoiceHardware() {
+    clearWarmStandbyBadgeTimer();
+    voiceHoldToken += 1;
+    activeStartedToken = 0;
+    state.voiceRecording = false;
+    state.voiceWarmStandby = false;
+    state.voiceCancelArmed = false;
+    state.voiceStartY = null;
+    state.voiceRms = 0;
+    if (voiceStartPending) {
+      releaseRequestedWhilePending = true;
+      return;
+    }
+    void bridge.voice?.release?.();
+  }
+
+  return {
+    clearWarmStandbyBadgeTimer,
+    startVoiceHold,
+    stopVoiceHold,
+    releaseVoiceHardware,
+    getStateSnapshot() {
+      return {
+        voiceHoldToken,
+        voiceStartPending,
+        activeStartedToken,
+      };
+    },
+  };
+}
+
 async function main() {
   const root = document.getElementById("app");
   if (!root) return;
@@ -135,15 +421,7 @@ async function main() {
   };
 
   let activeHoldController = null;
-  let warmStandbyBadgeTimer = null;
   let sheetKeyHandler = null;
-
-  function clearWarmStandbyBadgeTimer() {
-    if (warmStandbyBadgeTimer !== null) {
-      clearTimeout(warmStandbyBadgeTimer);
-      warmStandbyBadgeTimer = null;
-    }
-  }
 
   function disposeHoldController() {
     if (activeHoldController) {
@@ -163,11 +441,13 @@ async function main() {
     return DEMO_TODOS.filter((todo) => !state.todoDoneIds.has(todo.id)).length;
   }
 
+  let voiceHoldActions = null;
+
   const bridge = installBizHubNativeBridge(window, {
     appVersion: APP_VERSION,
     onWorkspaceSwitched: () => {
       disposeHoldController();
-      clearWarmStandbyBadgeTimer();
+      voiceHoldActions?.releaseVoiceHardware();
       state.mode = "login";
       state.resolvedWorkspaces = [];
       state.selectedWorkspace = null;
@@ -215,21 +495,15 @@ async function main() {
         trustStore,
         shellVersion: APP_VERSION,
         fallbackVerify: nobleVerifyFallback,
+        nativeResolve: typeof bridge.resolveAccountDirectory === "function"
+          ? (req) => bridge.resolveAccountDirectory(req)
+          : undefined,
       });
       if (res.status === "not_found" || res.workspaces.length === 0) {
         state.errorText = friendlyError("desktop_account_not_found");
         bridge.haptic?.("warning");
       } else {
-        state.resolvedWorkspaces = res.workspaces;
-        state.erpnextUser = res.erpnextUser || res.accountId;
-        state.workspaceAccountInput = state.accountInput.trim();
-        state.selectedWorkspace = {
-          origin: res.workspaces[0].summary.applicationOrigin,
-          displayName: res.workspaces[0].summary.displayName,
-          connectionId: res.workspaces[0].summary.connectionId,
-          signerFingerprint: res.workspaces[0].summary.signerFingerprint,
-          badge: "已核验",
-        };
+        applyResolvedWorkspaces(state, res, state.accountInput);
         bridge.haptic?.("light");
       }
     } catch (err) {
@@ -315,6 +589,7 @@ async function main() {
   }
 
   function selectManualOrQrWorkspace(origin, displayName, badge) {
+    state.resolvedWorkspaces = [];
     state.selectedWorkspace = {
       origin,
       displayName: displayName || new URL(origin).hostname,
@@ -380,13 +655,7 @@ async function main() {
 
   function releaseDemoVoiceHardware() {
     disposeHoldController();
-    clearWarmStandbyBadgeTimer();
-    state.voiceRecording = false;
-    state.voiceWarmStandby = false;
-    state.voiceCancelArmed = false;
-    state.voiceStartY = null;
-    state.voiceRms = 0;
-    void bridge.voice?.release?.();
+    voiceHoldActions?.releaseVoiceHardware();
   }
 
   function exitDemoMode() {
@@ -474,45 +743,6 @@ async function main() {
     }
   }
 
-  async function startVoiceHold(event, isStillHolding) {
-    if (state.voiceRecording) return;
-    clearWarmStandbyBadgeTimer();
-    state.voiceChunkCount = 0;
-    state.voiceByteCount = 0;
-    state.voiceRms = 18;
-    state.voiceCancelArmed = false;
-    state.voiceStartY = typeof event?.clientY === "number" ? event.clientY : null;
-    state.voiceRecording = true;
-    state.voiceNotice = "";
-    bridge.haptic?.("light");
-    updateVoiceDom();
-
-    try {
-      await bridge.voice.start(
-        (chunk) => {
-          state.voiceChunkCount += 1;
-          state.voiceByteCount += chunk.byteLength;
-          updateVoiceDom();
-        },
-        (rms) => {
-          state.voiceRms = rms;
-          updateVoiceDom();
-        },
-      );
-      // If user already released finger while async start() was resolving, immediately stop
-      if (typeof isStillHolding === "function" && !isStillHolding()) {
-        await stopVoiceHold();
-      }
-    } catch (err) {
-      state.voiceRecording = false;
-      state.voiceWarmStandby = false;
-      state.voiceCancelArmed = false;
-      state.voiceRms = 0;
-      state.voiceNotice = friendlyError(err?.code || err?.message || "voice_permission_denied");
-      updateVoiceDom();
-    }
-  }
-
   function appendAskAnswer(question, answer) {
     state.askHistory.push({ question, answer });
     if (state.askHistory.length > 6) state.askHistory.shift();
@@ -525,38 +755,16 @@ async function main() {
       : "待办都处理完了。本月销售 ¥186,400，待收货款 ¥38,000。";
   }
 
-  async function stopVoiceHold() {
-    if (!state.voiceRecording) return;
-    const cancelled = state.voiceCancelArmed;
-    state.voiceRecording = false;
-    state.voiceCancelArmed = false;
-    state.voiceStartY = null;
-    try {
-      await bridge.voice.stop();
-      state.voiceWarmStandby = true;
-      clearWarmStandbyBadgeTimer();
-      warmStandbyBadgeTimer = setTimeout(() => {
-        warmStandbyBadgeTimer = null;
-        if (!state.voiceRecording) {
-          state.voiceWarmStandby = false;
-          updateVoiceDom();
-        }
-      }, 15_000);
-    } catch {
-      state.voiceWarmStandby = false;
-    }
-    state.voiceRms = 0;
-    if (cancelled) {
-      state.voiceNotice = "已取消，这句没有发出";
-      updateVoiceDom();
-      return;
-    }
-    const seconds = Math.max(1, Math.round(state.voiceChunkCount / 10));
-    appendAskAnswer(`语音 ${seconds} 秒`, sampleTodoAnswer());
-    state.voiceNotice = "";
-    renderAskConversationOnly();
-    updateVoiceDom();
-  }
+  voiceHoldActions = createVoiceHoldActions({
+    state,
+    bridge,
+    onUpdateVoiceDom: updateVoiceDom,
+    onVoiceCompleted: (seconds) => {
+      appendAskAnswer(`语音 ${seconds} 秒`, sampleTodoAnswer());
+      renderAskConversationOnly();
+    },
+  });
+  const { startVoiceHold, stopVoiceHold } = voiceHoldActions;
 
   /* ---------- Start (login) screen ---------- */
 
@@ -620,13 +828,10 @@ async function main() {
     detachSheetKeyHandler();
     const ws = state.selectedWorkspace;
     const needsAccountField = Boolean(ws && !state.erpnextUser);
-    const wsInitial = escapeHtml(String(ws?.displayName || "企").trim().slice(0, 1));
-    let wsHost = "";
-    try {
-      wsHost = ws ? new URL(ws.origin).hostname : "";
-    } catch {
-      wsHost = ws?.origin || "";
-    }
+    const hasMultiChoices = state.resolvedWorkspaces.length > 1;
+    const heroSubtitle = ws
+      ? (hasMultiChoices ? `找到 ${state.resolvedWorkspaces.length} 家企业，点选要进入的工作台` : "已找到你所在的企业")
+      : "输入企业账号自动连接所属工作台";
 
     root.innerHTML = `
       <main class="start-screen" data-testid="neutral-login-screen">
@@ -637,18 +842,11 @@ async function main() {
 
         <section class="hero">
           <h1 id="login-heading">${ws ? "输入密码登录" : "登录企业工作台"}</h1>
-          <p>${ws ? "已找到你所在的企业" : "输入企业账号自动连接所属工作台"}</p>
+          <p>${heroSubtitle}</p>
         </section>
 
         ${ws ? `
-          <section class="ws-confirm" data-testid="verified-workspace-box" aria-label="已找到的企业">
-            <span class="ws-avatar" aria-hidden="true">${wsInitial}</span>
-            <span class="ws-confirm-text">
-              <strong>${escapeHtml(ws.displayName)}</strong>
-              <span>${escapeHtml(wsHost)}</span>
-            </span>
-            <span class="ws-badge">${icon("check", "icon icon-xs")}${escapeHtml(ws.badge || "已核验")}</span>
-          </section>
+          ${renderSelectedWorkspaceSectionHtml(state)}
 
           <form class="form-stack" id="workspace-login-form" novalidate>
             ${needsAccountField ? `
@@ -754,6 +952,16 @@ async function main() {
     });
     document.getElementById("workspace-login-form")?.addEventListener("submit", handleWorkspaceLogin);
     document.getElementById("change-account-btn")?.addEventListener("click", resetWorkspaceChoice);
+    for (const choiceBtn of root.querySelectorAll("[data-workspace-index]")) {
+      choiceBtn.addEventListener("click", () => {
+        const idx = Number(choiceBtn.getAttribute("data-workspace-index"));
+        if (selectResolvedWorkspaceAt(state, idx)) {
+          bridge.haptic?.("light");
+          render();
+          document.getElementById(state.erpnextUser ? "password-input" : "workspace-account-input")?.focus();
+        }
+      });
+    }
     document.getElementById("manual-summary")?.addEventListener("click", (e) => {
       e.preventDefault();
       state.manualExpanded = !state.manualExpanded;

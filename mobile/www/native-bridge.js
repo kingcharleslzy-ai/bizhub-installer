@@ -201,6 +201,7 @@ export function createBizHubNativeBridge({
   }
 
   // Enforce strict single-origin allowlist whenever window.location.href is present
+  let isLocalShell = true;
   if (typeof win?.location?.href === "string" && win.location.href) {
     const policy = evaluateNavigationAndBridgePolicy(win.location.href, {
       localShellOrigin: effectiveLocalOrigin,
@@ -209,6 +210,7 @@ export function createBizHubNativeBridge({
     if (!policy.trustedBridge) {
       return null;
     }
+    isLocalShell = policy.kind === "local-shell";
   }
 
   let activeVoiceListener = null;
@@ -385,6 +387,12 @@ export function createBizHubNativeBridge({
     });
   }
 
+  const hasNativeDirectoryRelay = Boolean(
+    directNativeCall
+    || capPlugin?.resolveAccountDirectory
+    || harmonyProxy?.resolveAccountDirectory,
+  );
+
   const bridge = {
     platform,
     appVersion: resolvedVersion,
@@ -492,6 +500,36 @@ export function createBizHubNativeBridge({
     },
     voice: voiceBridge,
   };
+
+  if (isLocalShell && hasNativeDirectoryRelay) {
+    bridge.resolveAccountDirectory = async ({ url = "", body = "" } = {}) => {
+      if (!isLocalShell) {
+        const denied = new Error("native_bridge_origin_denied");
+        denied.code = "native_bridge_origin_denied";
+        throw denied;
+      }
+      const targetUrl = typeof url === "string" ? url.trim() : "";
+      const bodyText = typeof body === "string" ? body : JSON.stringify(body ?? {});
+      if (directNativeCall) {
+        return await directNativeCall("resolveAccountDirectory", { url: targetUrl, body: bodyText });
+      }
+      if (capPlugin?.resolveAccountDirectory) {
+        return await capPlugin.resolveAccountDirectory({ url: targetUrl, body: bodyText });
+      }
+      const raw = await Promise.resolve(harmonyProxy.resolveAccountDirectory(targetUrl, bodyText));
+      const parsed = typeof raw === "string" ? JSON.parse(raw) : raw;
+      if (!parsed || parsed.ok === false) {
+        const code = parsed?.errorCode || "desktop_account_directory_unreachable";
+        const err = new Error(code);
+        err.code = code;
+        throw err;
+      }
+      return {
+        status: Number(parsed.status ?? 0),
+        bodyText: typeof parsed.bodyText === "string" ? parsed.bodyText : "",
+      };
+    };
+  }
 
   return bridge;
 }

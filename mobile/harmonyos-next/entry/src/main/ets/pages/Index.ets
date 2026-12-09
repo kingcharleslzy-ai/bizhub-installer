@@ -7,21 +7,41 @@ struct Index {
   private webController: webview.WebviewController = new webview.WebviewController();
   private readonly bridgeProxy: BizHubHarmonyBridge = BizHubHarmonyBridge.shared();
   private ports: Array<webview.WebMessagePort> = [];
+  @State private boundWorkspaceOrigin: string = '';
+  @State private documentStartScripts: Array<ScriptItem> = [];
+
+  aboutToAppear(): void {
+    this.applyBoundOriginBindings(this.bridgeProxy.getBoundOriginForHost());
+    this.bridgeProxy.setOnBoundOriginChanged((newOrigin: string) => {
+      this.applyBoundOriginBindings(newOrigin);
+    });
+  }
 
   aboutToDisappear(): void {
+    this.bridgeProxy.setOnBoundOriginChanged(undefined);
     this.bridgeProxy.voiceRelease();
   }
 
-  private buildAllowedScriptRules(): Array<string> {
-    const bound = this.bridgeProxy.getWorkspaceOrigin();
-    if (bound && bound.startsWith('https://')) {
-      return ['resource://rawfile', bound];
+  private applyBoundOriginBindings(nextOrigin: string): void {
+    const cleanOrigin = nextOrigin && nextOrigin.startsWith('https://') ? nextOrigin : '';
+    this.boundWorkspaceOrigin = cleanOrigin;
+    this.documentStartScripts = [
+      {
+        script: this.buildDocumentStartBootstrap(cleanOrigin),
+        scriptRules: this.buildAllowedScriptRules(cleanOrigin)
+      }
+    ];
+  }
+
+  private buildAllowedScriptRules(boundOrigin: string): Array<string> {
+    if (boundOrigin && boundOrigin.startsWith('https://')) {
+      return ['resource://rawfile', boundOrigin];
     }
     return ['resource://rawfile'];
   }
 
-  private buildDocumentStartBootstrap(): string {
-    const escapedOrigin = JSON.stringify(this.bridgeProxy.getWorkspaceOrigin());
+  private buildDocumentStartBootstrap(boundOrigin: string): string {
+    const escapedOrigin = JSON.stringify(boundOrigin || '');
     return `(function () {
       var localPrefix = "resource://rawfile/";
       var boundOrigin = ${escapedOrigin};
@@ -124,6 +144,27 @@ struct Index {
         }
       };
 
+      if (isLocal) {
+        window.BizHubNativeBridge.resolveAccountDirectory = async function (params) {
+          if (!window.__bizhubHarmonyProxy || !window.__bizhubHarmonyProxy.resolveAccountDirectory) {
+            throw new Error("native_bridge_unavailable");
+          }
+          var p = params || {};
+          var raw = await window.__bizhubHarmonyProxy.resolveAccountDirectory(
+            p.url ? String(p.url) : "",
+            typeof p.body === "string" ? p.body : JSON.stringify(p.body || {})
+          );
+          var res = (typeof raw === "string") ? JSON.parse(raw) : raw;
+          if (!res || res.ok === false) {
+            var code = (res && res.errorCode) || "desktop_account_directory_unreachable";
+            var err = new Error(code);
+            err.code = code;
+            throw err;
+          }
+          return { status: Number(res.status || 0), bodyText: String(res.bodyText || "") };
+        };
+      }
+
       document.addEventListener("visibilitychange", function () {
         if (document.visibilityState === "hidden") {
           window.BizHubNativeBridge.voice.release().catch(function () {});
@@ -180,6 +221,7 @@ struct Index {
           methodList: [
             'getWorkspaceOrigin',
             'setWorkspaceOrigin',
+            'resolveAccountDirectory',
             'loginWorkspace',
             'reconnectWorkspace',
             'haptic',
@@ -190,12 +232,7 @@ struct Index {
           ],
           controller: this.webController
         })
-        .javaScriptOnDocumentStart([
-          {
-            script: this.buildDocumentStartBootstrap(),
-            scriptRules: this.buildAllowedScriptRules()
-          }
-        ])
+        .javaScriptOnDocumentStart(this.documentStartScripts)
         .onControllerAttached(() => {
           this.bridgeProxy.attachWebController(this.webController, null);
           this.bridgeProxy.restoreSavedSessionOnBoot();
@@ -205,10 +242,20 @@ struct Index {
         })
         .onPageBegin(() => {
           this.bridgeProxy.voiceRelease();
+          try {
+            const currentOrigin = this.bridgeProxy.getBoundOriginForHost();
+            const currentUrl = this.webController.getUrl();
+            const isLocal = currentUrl.startsWith('resource://rawfile/');
+            const isBound = currentOrigin.length > 0 && currentUrl.startsWith(currentOrigin);
+            if (isLocal || isBound) {
+              this.webController.runJavaScript(this.buildDocumentStartBootstrap(currentOrigin));
+            }
+          } catch (_) {
+          }
         })
         .onPageEnd(() => {
           try {
-            const currentOrigin = this.bridgeProxy.getWorkspaceOrigin();
+            const currentOrigin = this.bridgeProxy.getBoundOriginForHost();
             const currentUrl = this.webController.getUrl();
             const isLocal = currentUrl.startsWith('resource://rawfile/');
             const isBound = currentOrigin.length > 0 && currentUrl.startsWith(currentOrigin);

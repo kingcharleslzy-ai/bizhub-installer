@@ -10,10 +10,10 @@
   },
   "plugins": {
     "CapacitorHttp": {
-      "enabled": true
+      "enabled": false
     },
     "CapacitorCookies": {
-      "enabled": true
+      "enabled": false
     },
     "SplashScreen": {
       "launchShowDuration": 120,

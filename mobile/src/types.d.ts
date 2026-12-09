@@ -14,11 +14,17 @@ export interface BizHubNativeVoiceBridge {
   release?: () => Promise<void>
 }
 
+export interface BizHubDirectoryRelayResult {
+  status: number
+  bodyText: string
+}
+
 export interface BizHubNativeBridge {
   platform: 'ios' | 'android' | 'harmonyos'
   appVersion?: string
   getWorkspaceOrigin?: () => string
   setWorkspaceOrigin?: (origin: string) => Promise<void>
+  resolveAccountDirectory?: (params: { url?: string; body: string }) => Promise<BizHubDirectoryRelayResult>
   loginWorkspace?: (params: { origin: string; accountId: string; password: string }) => Promise<BizHubWorkspaceLoginResult>
   reconnectWorkspace?: () => Promise<{ ok: boolean }>
   haptic?: (style?: 'light' | 'medium' | 'warning') => void

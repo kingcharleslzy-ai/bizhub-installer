@@ -5,6 +5,11 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { DEMO_LEDGER_ITEMS, DEMO_METRICS, DEMO_TODOS, DEMO_WORKSPACE_META } from "../src/demo-data.js";
+import {
+  applyResolvedWorkspaces,
+  renderSelectedWorkspaceSectionHtml,
+  selectResolvedWorkspaceAt,
+} from "../www/shell-app.js";
 
 const TEST_DIR = path.dirname(fileURLToPath(import.meta.url));
 const MOBILE_ROOT = path.resolve(TEST_DIR, "..");
@@ -48,4 +53,105 @@ test("built neutral mobile shell stays pure lightweight guide + 4-tab demo witho
   assert.ok(DEMO_TODOS.length >= 3);
   assert.ok(DEMO_LEDGER_ITEMS.length >= 4);
   assert.equal(DEMO_METRICS.length, 4);
+});
+
+test("single resolved workspace auto-selects directly while 2..8 workspaces render selectable BOS radio list and switch target workspace", () => {
+  const singleState = {
+    accountInput: "owner@company.example",
+    workspaceAccountInput: "",
+    passwordInput: "",
+    errorText: "",
+    resolvedWorkspaces: [],
+    selectedWorkspace: null,
+    erpnextUser: null,
+  };
+
+  applyResolvedWorkspaces(singleState, {
+    accountId: "owner@company.example",
+    erpnextUser: "owner@company.example",
+    workspaces: [
+      {
+        summary: {
+          applicationOrigin: "https://alpha.enterprise.example",
+          displayName: "甲企业工作台",
+          connectionId: "conn-alpha",
+          signerFingerprint: "fp-alpha",
+        },
+      },
+    ],
+  });
+
+  assert.equal(singleState.selectedWorkspace.origin, "https://alpha.enterprise.example");
+  assert.equal(singleState.selectedWorkspace.displayName, "甲企业工作台");
+  const singleHtml = renderSelectedWorkspaceSectionHtml(singleState);
+  assert.ok(singleHtml.includes('data-testid="verified-workspace-box"'));
+  assert.ok(!singleHtml.includes('data-testid="workspace-choice-list"'), "Single workspace must not show multi-choice list");
+
+  // Multi-workspace (3 enterprises)
+  const multiState = {
+    accountInput: "group-admin@company.example",
+    workspaceAccountInput: "",
+    passwordInput: "temp-pass",
+    errorText: "旧错误",
+    resolvedWorkspaces: [],
+    selectedWorkspace: null,
+    erpnextUser: null,
+  };
+
+  applyResolvedWorkspaces(multiState, {
+    accountId: "group-admin@company.example",
+    erpnextUser: "group-admin@company.example",
+    workspaces: [
+      {
+        summary: {
+          applicationOrigin: "https://one.enterprise.example",
+          displayName: "一号商贸公司",
+          connectionId: "conn-one",
+          signerFingerprint: "fp-1",
+        },
+      },
+      {
+        summary: {
+          applicationOrigin: "https://two.enterprise.example",
+          displayName: "二号制造公司",
+          connectionId: "conn-two",
+          signerFingerprint: "fp-2",
+        },
+      },
+      {
+        summary: {
+          applicationOrigin: "https://three.enterprise.example",
+          displayName: "三号供应链公司",
+          connectionId: "conn-three",
+          signerFingerprint: "fp-3",
+        },
+      },
+    ],
+  });
+
+  assert.equal(multiState.selectedWorkspace.origin, "https://one.enterprise.example");
+  const initialMultiHtml = renderSelectedWorkspaceSectionHtml(multiState);
+  assert.ok(initialMultiHtml.includes('data-testid="workspace-choice-list"'));
+  assert.ok(initialMultiHtml.includes("一号商贸公司"));
+  assert.ok(initialMultiHtml.includes("one.enterprise.example"));
+  assert.ok(initialMultiHtml.includes("二号制造公司"));
+  assert.ok(initialMultiHtml.includes("two.enterprise.example"));
+  assert.ok(initialMultiHtml.includes("三号供应链公司"));
+  assert.ok(initialMultiHtml.includes("three.enterprise.example"));
+  assert.match(initialMultiHtml, /aria-checked="true"[^>]*data-workspace-index="0"/);
+  assert.match(initialMultiHtml, /aria-checked="false"[^>]*data-workspace-index="1"/);
+
+  // User clicks workspace #2 (index 1)
+  const switched = selectResolvedWorkspaceAt(multiState, 1);
+  assert.equal(switched, true);
+  assert.equal(multiState.selectedWorkspace.origin, "https://two.enterprise.example");
+  assert.equal(multiState.selectedWorkspace.displayName, "二号制造公司");
+  assert.equal(multiState.selectedWorkspace.connectionId, "conn-two");
+  assert.equal(multiState.passwordInput, "", "Switching to another enterprise clears typed password");
+  assert.equal(multiState.errorText, "");
+
+  const updatedMultiHtml = renderSelectedWorkspaceSectionHtml(multiState);
+  assert.match(updatedMultiHtml, /aria-checked="false"[^>]*data-workspace-index="0"/);
+  assert.match(updatedMultiHtml, /aria-checked="true"[^>]*data-workspace-index="1"/);
+  assert.equal(selectResolvedWorkspaceAt(multiState, 99), false);
 });

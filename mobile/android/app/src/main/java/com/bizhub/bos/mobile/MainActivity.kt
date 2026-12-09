@@ -240,6 +240,18 @@ class MainActivity : BridgeActivity() {
                     replyToJs(callId, true, JSObject().put("origin", updated))
                 }
             }
+            "resolveAccountDirectory" -> {
+                if (!isLocalShell) {
+                    replyToJs(callId, false, JSObject().put("errorCode", "native_bridge_origin_denied"))
+                    return
+                }
+                plugin.resolveAccountDirectoryInternal(
+                    payload.optString("url", ""),
+                    payload.optString("body", "")
+                ) { ok, result ->
+                    replyToJs(callId, ok, result)
+                }
+            }
             "loginWorkspace" -> {
                 if (!isLocalShell) {
                     replyToJs(callId, false, JSObject().put("errorCode", "native_bridge_origin_denied"))
@@ -462,6 +474,16 @@ class MainActivity : BridgeActivity() {
                   }
                 }
               };
+
+              if (isLocal) {
+                window.BizHubNativeBridge.resolveAccountDirectory = async function (params) {
+                  var p = params || {};
+                  return await sendNative("resolveAccountDirectory", {
+                    url: p.url ? String(p.url) : "",
+                    body: typeof p.body === "string" ? p.body : JSON.stringify(p.body || {})
+                  });
+                };
+              }
 
               document.addEventListener("visibilitychange", function () {
                 if (document.visibilityState === "hidden") {

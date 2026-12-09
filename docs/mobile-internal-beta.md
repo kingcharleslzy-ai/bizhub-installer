@@ -12,14 +12,15 @@
 
 ## 二、桌面同款同源架构与安全红线
 
-- **未登录本地中立引导壳 ＋ 已登录同源加载企业手机端（零写死远程 `server.url`）**：
-  - `mobile/capacitor.config.json` 不写死任何远程 `server.url`，未绑定企业工作区时冷启动离线瞬开本地 `www/index.html` 中立引导壳；
-  - 引导壳提供三路入口：① 输入企业账号经 SHA-256 摘要与内置 Ed25519 公钥（`bizhub-workspace-2026-08`）自动验签寻址；② 扫码或手填企业 HTTPS 地址；③ 免登录离线瞬开的 4 栏「先看看样板」通用商贸演示（满足 Apple App Review Guideline 2.1 & 2.5.2）；
+- **未登录本地中立引导壳 ＋ 已登录同源加载企业手机端（零写死远程 `server.url`、彻底关闭 `CapacitorHttp` / `CapacitorCookies`）**：
+  - `mobile/capacitor.config.json` 不写死任何远程 `server.url`，且显式关闭 `CapacitorHttp` 与 `CapacitorCookies`（确保企业页面上的 `window.fetch` 与 `XMLHttpRequest` 100% 保持系统原生 WebView 流式实现，SSE 流式回答“边想边出字”、`AbortController.abort()` 中途停下及 WebView `sid` Cookie 携带零劫持）；未绑定企业工作区时冷启动离线瞬开本地 `www/index.html` 中立引导壳；
+  - 引导壳提供三路入口：① 输入企业账号由本地引导壳专用的 `resolveAccountDirectory` 原生 10s HTTPS POST 转发（锁定内置 `account-directory.json` `resolve_url`，无原生桥的浏览器环境自动回退 `fetch`），返回后在前端执行完整 SHA-256 摘要与内置 Ed25519 公钥（`bizhub-workspace-2026-08`）验签，匹配 1 家企业自动选中直进密码页，匹配 2～8 家企业展示 BOS 单选列表供点选切换；② 扫码或手填企业 HTTPS 地址；③ 免登录离线瞬开的 4 栏「先看看样板」通用商贸演示（满足 Apple App Review Guideline 2.1 & 2.5.2）；
   - 用户提交账号与密码后，原生层直连该企业服务器执行 `POST https://<企业域名>/api/method/login` 并紧接调用 `GET https://<企业域名>/api/method/bizhub_erp.api.desktop_boot` 校验返回 `200` 且 `message.user` 非空、不为 `'Guest'`（严格区分 `401/403` 账号密码错误、`429` 限流、`5xx`/断网不可达，失败时绝不绑定工作区）；
   - 登录核验通过后，将企业 HTTPS `origin` 与 ERPNext `sid` 加密存入系统硬件安全存储（iOS Keychain / Android Keystore AES-256-GCM / 纯血鸿蒙 `@kit.AssetStoreKit`），向原生 WebView Cookie 存储（`WKHTTPCookieStore` / `CookieManager` / `WebCookieManager`）种入 `HttpOnly; Secure; Path=/` 的 `sid` Cookie，随后直接导航至同源地址 `https://<企业域名>/app/mobile`，使 `frappe-ui` `/api/v2/...` 与同源 `wss://` 语音长连接天然携带认证会话；
   - 下次冷启动自动恢复 `sid` Cookie 并直达企业同源手机页；无网离线时自动回退至本地离线保护页（支持一键重试重连、切回离线样板或切换企业工作区，不裸露系统报错白屏）。
-- **严格单源白名单注入 `window.BizHubNativeBridge` 与第三方外链拦截**：
-  - 三端原生控制器在 WebView 导航拦截、DocumentStart 脚本注入、原生消息通道三道边界严格核验当前页面 `origin`：**仅当页面处于本地内置引导壳源，或精确等于硬件钥匙串当前唯一绑定的企业 HTTPS `origin` 时**，才注入并响应 `window.BizHubNativeBridge`；
+- **严格单源白名单注入 `window.BizHubNativeBridge`、苹果端三道 Capacitor 隔离与第三方外链拦截**：
+  - 三端原生控制器在 WebView 导航拦截、DocumentStart 脚本注入、原生消息通道三道边界严格核验当前页面 `origin`：**仅当页面处于本地内置引导壳源，或精确等于硬件钥匙串当前唯一绑定的企业 HTTPS `origin` 时**，才注入并响应 `window.BizHubNativeBridge`（鸿蒙端在 `loadUrl` 前通过 `onBoundOriginChanged` 先刷新 `javaScriptOnDocumentStart` `ScriptItem` 白名单再导航）；
+  - 苹果端 `BizHubBridgeViewController` 对 Capacitor 自身的 `capacitorCoreUserScripts` 逐条包裹 `capacitor://localhost` 主源守卫（`forMainFrameOnly: true`），并用 `BizHubLocalOnlyScriptMessageProxy` 接管 `"bridge"` `WKScriptMessageHandler`：进入企业页面 `https://<企业域名>/app/mobile` 后 `window.Capacitor` 为 `undefined`，企业页面或任何子框架调用 `webkit.messageHandlers.bridge.postMessage` 一律当场静默丢弃；
   - 任何跳往第三方外部域名的链接一律拦截并交系统外部浏览器打开，绝不在非授信源暴露原生桥；
   - 业务页触发 `BizHubNativeBridge.switchWorkspace()` 或请求 `/api/method/logout` 时，原生层自动向该企业发送退出请求、清空钥匙串 `sid` 与工作区绑定、清掉 WebView Cookie 并回到本地中立引导壳。
 - **公开仓零私有标识与零私钥入库**：
@@ -37,6 +38,7 @@
 | `platform` | `'ios' \| 'android' \| 'harmonyos'` |
 | `appVersion` | 客户端版本号（如 `'0.1.0'`） |
 | `getWorkspaceOrigin()` | 同步返回当前已绑定的企业服务器 HTTPS `origin`（未绑定时返回 `""`） |
+| `resolveAccountDirectory({ url, body })` | 仅本地引导壳源可调用：锁定内置 `account-directory.json` `resolve_url` 执行 10s 无重定向 HTTPS POST 转发并返回 `{ status, bodyText }` 供前端做 Ed25519 验签（企业页面不暴露该接口） |
 | `loginWorkspace({ origin, accountId, password })` | 仅本地引导壳源可调用：原生执行 `/api/method/login` ＋ `/api/method/bizhub_erp.api.desktop_boot` 校验、写入硬件安全存储、种入 WebView `sid` Cookie 并加载 `https://<企业域名>/app/mobile` |
 | `reconnectWorkspace()` | 恢复已保存的同源 `sid` Cookie 并重连 `https://<企业域名>/app/mobile` |
 | `haptic(style)` | 触发 `'light' \| 'medium' \| 'warning'` 原生触感反馈 |
