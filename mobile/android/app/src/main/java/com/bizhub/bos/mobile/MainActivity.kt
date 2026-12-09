@@ -349,6 +349,13 @@ class MainActivity : BridgeActivity() {
               if (!isLocal && !isBound) {
                 return;
               }
+              // 老 WebView 没有 DOCUMENT_START_SCRIPT 时，onPageStarted 和 onPageFinished 会各注入一次。
+              // 第二次若重建回调表，桥对象仍用第一次的 sendNative，原生回的结果对不上号，所有调用永远不返回。
+              // 所以同一页面只装一次。
+              if (window.__bizhubAndroidBootInstalled) {
+                return;
+              }
+              window.__bizhubAndroidBootInstalled = true;
 
               window.__BIZHUB_NATIVE_BOOT__ = {
                 platform: "android",
