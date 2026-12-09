@@ -23,6 +23,14 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
 
+            <!-- 手机网页“在本机 App 中登录”：bizhubbos://login?link=<登录确认页网址> 拉起 App -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="bizhubbos" android:host="login" />
+            </intent-filter>
+
         </activity>
 
         <provider

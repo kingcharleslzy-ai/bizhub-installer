@@ -1,7 +1,7 @@
 import * as ed25519 from "./vendor/noble-ed25519.js";
 import { bindHoldToTalkButton } from "./hold-to-talk.js";
 import { installBizHubNativeBridge } from "./native-bridge.js";
-import { canScanWithCamera, startQrCamera } from "./qr-camera.js";
+import { canScanWithCamera, decodeQrFromImageFile, startQrCamera } from "./qr-camera.js";
 import {
   hashAccountId,
   normalizeWorkspaceOrigin,
@@ -466,6 +466,17 @@ async function main() {
     return;
   }
 
+  // 同一部手机登录：App 被手机网页“在本机 App 中登录”拉起时，原生把登录确认页网址带在 device_login 里交过来，
+  // 按扫码认到同一张码的路走（同样核验网址），不另立一条登录路。
+  const appLinkPayload = new URLSearchParams(window.location.search).get("device_login") || "";
+  if (appLinkPayload) {
+    window.history.replaceState(null, "", window.location.pathname);
+    state.qrPayloadInput = appLinkPayload;
+    render();
+    void handleQrBind();
+    return;
+  }
+
   const existingOrigin = bridge.getWorkspaceOrigin?.() || "";
   const hashTab = demoTabFromHash(window.location.hash);
   if (existingOrigin) {
@@ -657,6 +668,7 @@ async function main() {
     overlay.innerHTML = `
       <video class="qr-scan__video" playsinline muted></video>
       <div class="qr-scan__frame" aria-hidden="true"></div>
+      <label class="btn btn-outline qr-scan__album">从相册选择<input type="file" accept="image/*" hidden></label>
       <button type="button" class="btn btn-outline qr-scan__close">取消</button>
     `;
     document.body.appendChild(overlay);
@@ -680,6 +692,24 @@ async function main() {
       },
     });
     overlay.querySelector(".qr-scan__close")?.addEventListener("click", close);
+    overlay.querySelector(".qr-scan__album input")?.addEventListener("change", (event) => handleQrImagePick(event, close));
+  }
+
+  // 从相册选一张带码的图（截屏、别人发来的图片），用同一个认码器认，认到后按扫到同一条路走。
+  async function handleQrImagePick(event, beforeHandle = () => {}) {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file) return;
+    const text = await decodeQrFromImageFile(file);
+    beforeHandle();
+    if (!text) {
+      state.errorText = friendlyError("mobile_qr_image_unreadable");
+      bridge.haptic?.("warning");
+      render();
+      return;
+    }
+    state.qrPayloadInput = text;
+    void handleQrBind();
   }
 
   function setDemoHash(tab) {
@@ -827,6 +857,9 @@ async function main() {
           <button type="button" id="toggle-qr-btn" data-testid="scan-qr-btn" class="btn btn-outline btn-compact">
             ${state.qrInputVisible ? "收起二维码" : "扫描企业二维码"}
           </button>
+          <label class="btn btn-outline btn-compact" data-testid="pick-qr-image">
+            从相册选择二维码<input type="file" id="qr-image-input" accept="image/*" hidden>
+          </label>
           ${state.qrInputVisible ? `
             <div class="form-stack">
               <label class="field">
@@ -1029,6 +1062,7 @@ async function main() {
       state.qrPayloadInput = e.target.value;
     });
     document.getElementById("confirm-qr-btn")?.addEventListener("click", handleQrBind);
+    document.getElementById("qr-image-input")?.addEventListener("change", (event) => handleQrImagePick(event));
     document.getElementById("manual-url-input")?.addEventListener("input", (e) => {
       state.manualUrlInput = e.target.value;
     });
