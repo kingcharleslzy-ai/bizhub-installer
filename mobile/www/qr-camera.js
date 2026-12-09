@@ -76,3 +76,25 @@ export function startQrCamera(videoEl, { onResult, onError, win = globalThis.win
   void begin();
   return stop;
 }
+
+/**
+ * 从一张图片文件里认码（扫码页“从相册选择”）：图缩到长边 1600 以内画到画布上交给 jsQR。认不到返回空字符串。
+ */
+export async function decodeQrFromImageFile(file, { win = globalThis.window } = {}) {
+  let bitmap;
+  try {
+    bitmap = await win.createImageBitmap(file);
+  } catch {
+    return "";
+  }
+  const scale = Math.min(1, 1600 / Math.max(bitmap.width, bitmap.height));
+  const canvas = win.document.createElement("canvas");
+  canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+  canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+  const ctx = canvas.getContext("2d", { willReadFrequently: true });
+  ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+  bitmap.close?.();
+  const frame = ctx.getImageData(0, 0, canvas.width, canvas.height);
+  const code = win.jsQR(frame.data, frame.width, frame.height, { inversionAttempts: "attemptBoth" });
+  return code?.data || "";
+}

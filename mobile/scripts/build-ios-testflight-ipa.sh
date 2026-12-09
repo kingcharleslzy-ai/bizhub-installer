@@ -98,31 +98,22 @@ cat > "${TEMP_EXPORT_PLIST}" <<EOF
 </plist>
 EOF
 
-echo "[3/4] 调用 xcodebuild archive 归档签名工程..."
-if [[ ${#AUTH_ARGS[@]} -gt 0 ]]; then
-  xcodebuild \
-    -project "${MOBILE_ROOT}/ios/App/App.xcodeproj" \
-    -scheme App \
-    -configuration Release \
-    -destination "generic/platform=iOS" \
-    -archivePath "${ARCHIVE_PATH}" \
-    BIZHUB_APPLE_TEAM_ID="${TEAM_ID}" \
-    DEVELOPMENT_TEAM="${TEAM_ID}" \
-    -allowProvisioningUpdates \
-    "${AUTH_ARGS[@]}" \
-    archive
-else
-  xcodebuild \
-    -project "${MOBILE_ROOT}/ios/App/App.xcodeproj" \
-    -scheme App \
-    -configuration Release \
-    -destination "generic/platform=iOS" \
-    -archivePath "${ARCHIVE_PATH}" \
-    BIZHUB_APPLE_TEAM_ID="${TEAM_ID}" \
-    DEVELOPMENT_TEAM="${TEAM_ID}" \
-    -allowProvisioningUpdates \
-    archive
-fi
+# 归档时不签名，交给导出那一步按“上架分发”自动签：自动签名在归档时要“开发”描述文件，
+# 团队名下没登记过真机就直接失败（12-09 实测）；上架分发的描述文件不需要真机。
+# Xcode 导出要用系统自带的 rsync，Homebrew 的 rsync 排在前面会让导出报“Copy failed”。
+export PATH="/usr/bin:/bin:/usr/sbin:/sbin:${PATH}"
+
+echo "[3/4] 调用 xcodebuild archive 归档工程（不签名）..."
+xcodebuild \
+  -project "${MOBILE_ROOT}/ios/App/App.xcodeproj" \
+  -scheme App \
+  -configuration Release \
+  -destination "generic/platform=iOS" \
+  -archivePath "${ARCHIVE_PATH}" \
+  BIZHUB_APPLE_TEAM_ID="${TEAM_ID}" \
+  DEVELOPMENT_TEAM="${TEAM_ID}" \
+  CODE_SIGNING_ALLOWED=NO \
+  archive
 
 echo "[4/4] 导出 TestFlight IPA 内测安装包..."
 if [[ ${#AUTH_ARGS[@]} -gt 0 ]]; then

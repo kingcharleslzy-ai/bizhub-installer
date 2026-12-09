@@ -1492,8 +1492,12 @@ button.list-row:active {
   box-shadow: 0 0 0 100vmax rgba(0, 0, 0, 0.45);
   transform: translate(-50%, -50%);
 }
-.qr-scan__close {
+.qr-scan__close,
+.qr-scan__album {
   position: relative;
   min-width: 160px;
   background: var(--elev);
+}
+.qr-scan__album {
+  margin-bottom: 12px;
 }
