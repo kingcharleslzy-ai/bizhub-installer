@@ -7,9 +7,17 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     func scene(_ scene: UIScene, willConnectTo session: UISceneSession, options connectionOptions: UIScene.ConnectionOptions) {
         guard let windowScene = scene as? UIWindowScene else { return }
 
-        window = UIWindow(windowScene: windowScene)
-        window?.rootViewController = CAPBridgeViewController()
-        window?.makeKeyAndVisible()
+        if let storyboardWindow = window {
+            if !(storyboardWindow.rootViewController is BizHubBridgeViewController) {
+                storyboardWindow.rootViewController = BizHubBridgeViewController()
+            }
+            storyboardWindow.makeKeyAndVisible()
+        } else {
+            let createdWindow = UIWindow(windowScene: windowScene)
+            createdWindow.rootViewController = BizHubBridgeViewController()
+            createdWindow.makeKeyAndVisible()
+            window = createdWindow
+        }
 
         SceneDelegateProxy.shared.scene(scene, willConnectTo: session, options: connectionOptions)
     }

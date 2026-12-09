@@ -6,6 +6,7 @@ import {
   PRE_ROLL_BYTES,
   PRE_ROLL_SAMPLES,
   VOICE_SAMPLE_RATE,
+  WARM_HOLD_MS,
   PcmRingBuffer,
   VoiceStreamSession,
   computePcmRms0To100,
@@ -32,17 +33,17 @@ function readInt16Samples(byteBuffer) {
   return out;
 }
 
-test("enforces exact 16kHz 1ch S16LE 150ms pre-roll and 100ms chunk constants", () => {
+test("enforces exact 16kHz 1ch S16LE 150ms pre-roll, 100ms chunk, and 15s short warm-hold constants", () => {
   assert.equal(VOICE_SAMPLE_RATE, 16_000);
   assert.equal(PRE_ROLL_SAMPLES, 2_400);
   assert.equal(PRE_ROLL_BYTES, 4_800);
   assert.equal(CHUNK_SAMPLES, 1_600);
   assert.equal(CHUNK_BYTES, 3_200);
+  assert.equal(WARM_HOLD_MS, 15_000);
 });
 
 test("ring buffer wraps cleanly and retains exact chronological 150ms tail", () => {
   const ring = new PcmRingBuffer(PRE_ROLL_BYTES);
-  // Write 5,000 samples (10,000 bytes > 4,800 bytes) in 320-sample (20ms = 640B) slices
   let nextSample = 1;
   for (let step = 0; step < 16; step += 1) {
     const sliceSamples = Array.from({ length: 320 }, () => {
@@ -52,7 +53,6 @@ test("ring buffer wraps cleanly and retains exact chronological 150ms tail", () 
     });
     ring.write(makeSequentialInt16Bytes(sliceSamples));
   }
-  // Total written = 5,120 samples. Ring capacity = 2,400 samples -> must hold 2721..5120 in exact order!
   assert.equal(ring.size, 4_800);
   const drained = readInt16Samples(ring.drain());
   assert.equal(drained.length, 2_400);
@@ -64,77 +64,108 @@ test("ring buffer wraps cleanly and retains exact chronological 150ms tail", () 
   assert.equal(ring.size, 0);
 });
 
-test("VoiceStreamSession preserves 100% of 150ms pre-roll opening word and flushes tail frame on stop", () => {
+test("activates only on first press, holds warm 150ms pre-roll for 15s rapid re-press, and auto-releases at 15s", () => {
   const haptics = [];
+  let autoReleaseCalls = 0;
+  let scheduledCallback = null;
+  let scheduledMs = 0;
+  let clearedCount = 0;
+
   const session = new VoiceStreamSession({
     onHaptic: (style) => haptics.push(style),
+    onAutoRelease: () => {
+      autoReleaseCalls += 1;
+    },
+    setTimer: (fn, ms) => {
+      scheduledCallback = fn;
+      scheduledMs = ms;
+      return 101;
+    },
+    clearTimer: () => {
+      clearedCount += 1;
+      scheduledCallback = null;
+    },
   });
 
-  // 1. Warmup and feed 300ms (4,800 samples) before user presses hold-to-talk
-  // The last 150ms (samples 2401..4800) represents the opening syllable spoken right as finger touches button
-  assert.deepEqual(session.warmup(), { ok: true });
+  // 0. Before first press: strictly idle, feeding PCM is ignored (mic never opens on mount)
+  assert.equal(session.state, "idle");
+  assert.equal(typeof session.warmup, "undefined");
+  session.feedPcm(makeSequentialInt16Bytes([1, 2, 3, 4]));
+  assert.equal(session.ringBuffer.size, 0);
+
+  // 1. First press: cold activation -> streaming, strict FIFO chunk order + tail flush on stop
+  const firstRunChunks = [];
+  session.start((chunk) => firstRunChunks.push(new Uint8Array(chunk)));
+  assert.equal(session.state, "streaming");
+  assert.deepEqual(haptics, ["light"]);
+
+  // Feed 2,000 samples (4,000B = 1 full 3,200B chunk + 800B tail)
+  const firstSamples = Array.from({ length: 2_000 }, (_, i) => i + 1);
+  session.feedPcm(makeSequentialInt16Bytes(firstSamples));
+  assert.equal(firstRunChunks.length, 1);
+  assert.equal(firstRunChunks[0].byteLength, 3_200);
+
+  session.stop();
+  assert.equal(firstRunChunks.length, 2);
+  assert.equal(firstRunChunks[1].byteLength, 800);
+  assert.equal(session.state, "warmed");
+  assert.equal(scheduledMs, 15_000);
+  assert.equal(typeof scheduledCallback, "function");
+
+  // 2. Within 15s warm window: feed 300ms (4,800 samples: 1..4800), then rapid re-press!
   for (let batch = 0; batch < 15; batch += 1) {
     const startVal = batch * 320 + 1;
     const samples = Array.from({ length: 320 }, (_, idx) => startVal + idx);
     session.feedPcm(makeSequentialInt16Bytes(samples));
   }
 
-  const emittedChunks = [];
-  const emittedLevels = [];
-
-  // 2. Press hold-to-talk: must trigger light haptic and immediately flush first 100ms (3,200B) of pre-roll
+  const secondRunChunks = [];
+  const secondRunLevels = [];
   session.start(
     (chunk) => {
       assert.ok(chunk instanceof ArrayBuffer);
-      emittedChunks.push(new Uint8Array(chunk));
+      secondRunChunks.push(new Uint8Array(chunk));
     },
-    (rms) => emittedLevels.push(rms),
+    (rms) => secondRunLevels.push(rms),
   );
-  assert.deepEqual(haptics, ["light"]);
-  assert.equal(emittedChunks.length, 1, "First 100ms of 150ms pre-roll emitted immediately on start()");
-  assert.equal(emittedChunks[0].byteLength, 3_200);
+  // Pending 15s timer was cancelled upon re-press, and first 100ms (3,200B) of 150ms pre-roll flushed immediately
+  assert.equal(clearedCount, 1);
+  assert.equal(scheduledCallback, null);
+  assert.equal(secondRunChunks.length, 1);
+  assert.equal(secondRunChunks[0].byteLength, 3_200);
 
-  // 3. Feed 180ms of live speech (2,880 samples: 4801..7680)
-  // Combined with remaining 50ms (800 samples) of pre-roll = 3,680 samples = two 1,600-sample chunks + 480-sample tail
+  // Feed 180ms live speech (2,880 samples: 4801..7680) -> strictly ordered contiguous samples 2401..7680
   for (let batch = 0; batch < 9; batch += 1) {
     const startVal = 4_800 + batch * 320 + 1;
     const samples = Array.from({ length: 320 }, (_, idx) => startVal + idx);
     session.feedPcm(makeSequentialInt16Bytes(samples));
   }
-  assert.equal(emittedChunks.length, 3);
-  assert.equal(emittedChunks[1].byteLength, 3_200);
-  assert.equal(emittedChunks[2].byteLength, 3_200);
-
-  // 4. Release button: stop() triggers medium haptic, flushes 480-sample (960-byte) tail, returns to warmed
   session.stop();
-  assert.deepEqual(haptics, ["light", "medium"]);
-  assert.equal(emittedChunks.length, 4);
-  assert.equal(emittedChunks[3].byteLength, 960);
-  assert.equal(session.state, "warmed");
+  assert.equal(secondRunChunks.length, 4);
+  assert.equal(secondRunChunks[3].byteLength, 960);
 
-  // 5. Verify zero sample loss from sample 2401 (t - 150ms) to 7680 (t_stop) = 5,280 contiguous samples
-  const allBytes = new Uint8Array(emittedChunks.reduce((sum, c) => sum + c.byteLength, 0));
+  const allBytes = new Uint8Array(secondRunChunks.reduce((sum, c) => sum + c.byteLength, 0));
   let offset = 0;
-  for (const c of emittedChunks) {
+  for (const c of secondRunChunks) {
     allBytes.set(c, offset);
     offset += c.byteLength;
   }
   const allSamples = readInt16Samples(allBytes);
   assert.equal(allSamples.length, 5_280);
-  assert.equal(allSamples[0], 2_401, "Zero first-word samples lost from t - 150ms");
-  assert.equal(allSamples[5_279], 7_680, "Zero tail samples lost at t_stop");
+  assert.equal(allSamples[0], 2_401, "Zero first-syllable loss from 150ms warm pre-roll");
+  assert.equal(allSamples[5_279], 7_680, "Zero tail loss and zero chunk reordering");
   for (let i = 1; i < allSamples.length; i += 1) {
     assert.equal(allSamples[i], allSamples[i - 1] + 1);
   }
-  assert.equal(emittedLevels.length, 4);
-  for (const lvl of emittedLevels) {
-    assert.ok(lvl >= 0 && lvl <= 100);
-  }
+  assert.equal(secondRunLevels.length, 4);
 
-  // 6. Backgrounding / release tears down cleanly to idle
-  session.release();
+  // 3. Fire the 15-second idle timer -> must immediately release to idle and tear down hardware
+  assert.equal(session.state, "warmed");
+  assert.equal(typeof scheduledCallback, "function");
+  scheduledCallback();
   assert.equal(session.state, "idle");
   assert.equal(session.ringBuffer.size, 0);
+  assert.equal(autoReleaseCalls, 1);
 });
 
 test("computes RMS 0..100 and downsamples 48kHz Float32 to 16kHz S16LE", () => {
@@ -143,7 +174,7 @@ test("computes RMS 0..100 and downsamples 48kHz Float32 to 16kHz S16LE", () => {
   const loudRms = computePcmRms0To100(loud);
   assert.ok(loudRms >= 90 && loudRms <= 100);
 
-  const float48k = new Float32Array(480).fill(0.5); // 10ms @ 48kHz -> 160 samples (320 bytes) @ 16kHz
+  const float48k = new Float32Array(480).fill(0.5);
   const pcm16k = downsampleFloat32ToInt16Pcm(float48k, 48_000, 16_000);
   assert.equal(pcm16k.byteLength, 320);
   const decoded = readInt16Samples(pcm16k);

@@ -79,12 +79,13 @@ const STANDARD_MARKER_KEYS = [
   "repository",
 ];
 
-// Hash-only markers for additional prohibited domain/material terms (zero literal private terms in source)
+// Hash-only markers for prohibited domain/material terms and private Apple Team ID (zero literal private identifiers in source)
 const EXTRA_HASH_MARKERS = [
   { id: "extraTerm1", prefixCodePoint: 32511, length: 2, sha256: "9d95ed4b6678a3533b06ca927e7e19b8142c7d5003609dc2645cb42f4085ff8a" },
   { id: "extraTerm2", prefixCodePoint: 28023, length: 2, sha256: "77d73658c5ef6239a4b934e2b5f7ff07abfbc1a5499cb71ec8bb7624478b7f31" },
   { id: "extraTerm3", prefixCodePoint: 26230, length: 2, sha256: "c16229837ee87e74670163ee9ac276da19c9bb8e3012c2d8d6f8280420926a07" },
   { id: "extraTerm4", prefixCodePoint: 38082, length: 2, sha256: "e838fd6c7a021b145de9606bc9eace3b5cd036602151e49f6232b3aad79d7822" },
+  { id: "privateAppleTeamId", prefixCodePoint: 55, length: 10, sha256: "738bb811ecdf767846345b130361ab2b56c3996a2327ee2173794a8117add5e4" },
 ];
 
 function containsExtraMarker(text, marker) {
@@ -116,7 +117,7 @@ async function collectFiles(dir) {
 
 function isInspectableTextFile(filePath) {
   const base = path.basename(filePath);
-  if (base === "package-lock.json") return false;
+  if (base === "package-lock.json" || base === "LocalSigning.xcconfig") return false;
   if (base.endsWith(".d.ts")) return true;
   return TEXT_EXTENSIONS.has(path.extname(filePath).toLowerCase());
 }
@@ -139,6 +140,7 @@ for (const file of mobileFiles) {
 const textFiles = mobileFiles.filter(isInspectableTextFile);
 const markerFindings = [];
 const secretFindings = [];
+const hardcodedTeamIdFindings = [];
 
 for (const file of textFiles) {
   const rel = path.relative(REPO_ROOT, file).replaceAll("\\", "/");
@@ -159,12 +161,21 @@ for (const file of textFiles) {
       secretFindings.push(rel);
     }
   }
+  if (rel.endsWith(".plist") && /<key>teamID<\/key>\s*<string>[A-Z0-9]{10}<\/string>/.test(content)) {
+    hardcodedTeamIdFindings.push(rel);
+  }
 }
 
 assert.deepEqual(markerFindings, [], `Private markers detected: ${markerFindings.join(", ")}`);
 assert.deepEqual(secretFindings, [], `Secret patterns detected: ${secretFindings.join(", ")}`);
+assert.deepEqual(hardcodedTeamIdFindings, [], `Hardcoded Apple teamID in plist: ${hardcodedTeamIdFindings.join(", ")}`);
 
-// 2. Verify capacitor.config.json (and any synced native copies) never configure remote server.url
+// 2. Ensure www/ stays pure lightweight neutral shell + offline demo (no redundant cross-origin www/app bundle)
+assert.equal(existsSync(path.join(MOBILE_ROOT, "www", "app")), false, "Prohibited cross-origin www/app bundle present");
+assert.equal(existsSync(path.join(MOBILE_ROOT, "www", "bridge-autoload.js")), false, "Obsolete bridge-autoload.js present");
+assert.equal(existsSync(path.join(MOBILE_ROOT, "ios", "ExportOptions-TestFlight.plist")), false, "ExportOptions plist must be generated dynamically at build time");
+
+// 3. Verify capacitor.config.json (and any synced native copies) never configure remote server.url
 const capConfigCandidates = [
   path.join(MOBILE_ROOT, "capacitor.config.json"),
   path.join(MOBILE_ROOT, "ios", "App", "App", "capacitor.config.json"),
@@ -183,7 +194,7 @@ for (const configPath of capConfigCandidates) {
 }
 assert.ok(checkedCapConfigs >= 1, "capacitor.config.json missing");
 
-// 3. Verify Ed25519 trust store & account directory match desktop/config/ byte-for-byte in key fingerprint
+// 4. Verify Ed25519 trust store & account directory match desktop/config/ byte-for-byte in key fingerprint
 const desktopTrust = JSON.parse(
   await readFile(path.join(REPO_ROOT, "desktop", "config", "trusted-connection-keys.json"), "utf8"),
 );
@@ -213,20 +224,38 @@ const mobileDirectory = JSON.parse(
 );
 assert.deepEqual(mobileDirectory, desktopDirectory);
 
-// Verify native project metadata & permission declarations across iOS, Android, and HarmonyOS NEXT
+// 5. Verify native project metadata, dynamic signing, SceneDelegate controller, and permissions
 const iosInfoPlist = await readFile(path.join(MOBILE_ROOT, "ios", "App", "App", "Info.plist"), "utf8");
 assert.ok(iosInfoPlist.includes("<key>NSMicrophoneUsageDescription</key>"));
 assert.ok(iosInfoPlist.includes("用于按住说话实时语音查询经营数据与回复工作待办"));
-assert.ok(iosInfoPlist.includes("<key>NSFaceIDUsageDescription</key>"));
-assert.ok(iosInfoPlist.includes("用于快捷解锁进入已登录的企业工作台"));
+assert.ok(!iosInfoPlist.includes("NSFaceIDUsageDescription"), "Unused NSFaceIDUsageDescription must not be declared");
+
+const iosSceneDelegate = await readFile(path.join(MOBILE_ROOT, "ios", "App", "App", "SceneDelegate.swift"), "utf8");
+assert.ok(iosSceneDelegate.includes("BizHubBridgeViewController"), "SceneDelegate must retain/instantiate BizHubBridgeViewController");
+assert.ok(!iosSceneDelegate.includes("CAPBridgeViewController()"), "SceneDelegate must not overwrite rootViewController with plain CAPBridgeViewController()");
 
 const iosPbxproj = await readFile(
   path.join(MOBILE_ROOT, "ios", "App", "App.xcodeproj", "project.pbxproj"),
   "utf8",
 );
-assert.ok(iosPbxproj.includes("DEVELOPMENT_TEAM = 7N52BW6UTQ;"));
+assert.ok(iosPbxproj.includes('DEVELOPMENT_TEAM = "$(BIZHUB_APPLE_TEAM_ID)";'));
+assert.ok(!/DevelopmentTeam\s*=\s*[A-Z0-9]{10}\s*;/.test(iosPbxproj), "Hardcoded DevelopmentTeam in TargetAttributes");
+assert.ok(!/DEVELOPMENT_TEAM\s*=\s*"?[A-Z0-9]{10}"?\s*;/.test(iosPbxproj), "Hardcoded DEVELOPMENT_TEAM in buildSettings");
 assert.ok(iosPbxproj.includes("PRODUCT_BUNDLE_IDENTIFIER = com.bizhub.bos.mobile;"));
 assert.ok(iosPbxproj.includes("BizHubNativePlugin.swift"));
+
+// Ensure always-on mount `voiceWarmup` is removed across all native plugins
+for (const nativePluginRel of [
+  ["ios", "App", "App", "BizHubNativePlugin.swift"],
+  ["ios", "App", "App", "BizHubBridgeViewController.swift"],
+  ["android", "app", "src", "main", "java", "com", "bizhub", "bos", "mobile", "BizHubNativePlugin.kt"],
+  ["android", "app", "src", "main", "java", "com", "bizhub", "bos", "mobile", "MainActivity.kt"],
+  ["harmonyos-next", "entry", "src", "main", "ets", "bridge", "BizHubHarmonyBridge.ets"],
+  ["harmonyos-next", "entry", "src", "main", "ets", "pages", "Index.ets"],
+]) {
+  const source = await readFile(path.join(MOBILE_ROOT, ...nativePluginRel), "utf8");
+  assert.ok(!source.includes("voiceWarmup"), `Always-on mount voiceWarmup must not exist in ${nativePluginRel.join("/")}`);
+}
 
 const androidManifest = await readFile(
   path.join(MOBILE_ROOT, "android", "app", "src", "main", "AndroidManifest.xml"),
@@ -246,7 +275,7 @@ const harmonyModuleJson = await readFile(
 );
 assert.ok(harmonyModuleJson.includes("ohos.permission.MICROPHONE"));
 
-// 4. Execute full mobile unit test suite unless --skip-tests is passed
+// 6. Execute full mobile unit test suite unless --skip-tests is passed
 if (!process.argv.includes("--skip-tests")) {
   const testRun = spawnSync(process.execPath, [path.join(SCRIPT_DIR, "run-tests.mjs")], {
     cwd: MOBILE_ROOT,

@@ -2,15 +2,26 @@ import { abilityAccessCtrl, common } from '@kit.AbilityKit';
 import { webview } from '@kit.ArkWeb';
 import { asset } from '@kit.AssetStoreKit';
 import { audio } from '@kit.AudioKit';
+import { http } from '@kit.NetworkKit';
 import { vibrator } from '@kit.SensorServiceKit';
-import { util } from '@kit.ArkTS';
+import { url, util } from '@kit.ArkTS';
 
 const SAMPLE_RATE_HZ: number = 16000;
 const PRE_ROLL_BYTES: number = 4800; // 150ms @ 16kHz 1ch S16LE
 const CHUNK_BYTES: number = 3200;    // 100ms @ 16kHz 1ch S16LE
+const WARM_HOLD_MS: number = 15000;  // 15s post-release rapid follow-up warm hold window
 
 const ASSET_ALIAS_ORIGIN: string = 'bizhub_workspace_origin';
-const ASSET_ALIAS_TOKEN: string = 'bizhub_auth_token';
+const ASSET_ALIAS_SID: string = 'bizhub_workspace_sid';
+const LEGACY_ASSET_ALIAS_TOKEN: string = 'bizhub_auth_token';
+
+const LOCAL_SHELL_PREFIX: string = 'resource://rawfile/';
+const LOCAL_SHELL_URL: string = 'resource://rawfile/www/index.html';
+const LOCAL_OFFLINE_URL: string = 'resource://rawfile/www/index.html?offline=1';
+const MOBILE_ENTRY_PATH: string = '/app/mobile/today';
+const LOGIN_PATH: string = '/api/method/login';
+const PROBE_PATH: string = '/api/method/bizhub_erp.api.desktop_boot';
+const LOGOUT_PATH: string = '/api/method/logout';
 
 class HarmonyPcmRingBuffer {
   private readonly capacity: number;
@@ -81,6 +92,7 @@ export class BizHubHarmonyBridge {
   private pendingStream: Uint8Array = new Uint8Array(0);
   private capturer: audio.AudioCapturer | null = null;
   private captureMode: string = 'idle'; // 'idle' | 'warmed' | 'streaming'
+  private warmHoldTimerId: number = -1;
   private cachedOrigin: string = '';
 
   private readonly textEncoder: util.TextEncoder = new util.TextEncoder();
@@ -96,7 +108,8 @@ export class BizHubHarmonyBridge {
 
   attachAbilityContext(ctx: common.UIAbilityContext): void {
     this.uiContext = ctx;
-    this.cachedOrigin = this.readAssetSync(ASSET_ALIAS_ORIGIN) ?? '';
+    const saved = this.readAssetSync(ASSET_ALIAS_ORIGIN) ?? '';
+    this.cachedOrigin = this.validateHttpsOrigin(saved) ?? '';
   }
 
   attachWebController(controller: webview.WebviewController, port: webview.WebMessagePort | null): void {
@@ -104,37 +117,227 @@ export class BizHubHarmonyBridge {
     this.nativeMessagePort = port;
   }
 
+  restoreSavedSessionOnBoot(): boolean {
+    const savedSid = this.readAssetSync(ASSET_ALIAS_SID) ?? '';
+    if (this.cachedOrigin.length === 0 || savedSid.length === 0 || !this.webController) {
+      return false;
+    }
+    this.seedSessionCookie(this.cachedOrigin, savedSid);
+    try {
+      this.webController.loadUrl(`${this.cachedOrigin}${MOBILE_ENTRY_PATH}`);
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  shouldInterceptNavigation(targetUrl: string): boolean {
+    if (!targetUrl || targetUrl.length === 0) {
+      return false;
+    }
+    if (targetUrl.startsWith(LOCAL_SHELL_PREFIX)) {
+      return false;
+    }
+    const targetOrigin = this.canonicalHttpsOrHttpOrigin(targetUrl);
+    if (this.cachedOrigin.length > 0 && targetOrigin === this.cachedOrigin) {
+      try {
+        const parsed = url.URL.parseURL(targetUrl);
+        if (parsed.pathname === LOGOUT_PATH) {
+          this.switchWorkspace();
+          return true;
+        }
+      } catch (_) {
+      }
+      return false;
+    }
+    if (targetOrigin && (targetOrigin.startsWith('https://') || targetOrigin.startsWith('http://'))) {
+      try {
+        this.uiContext?.openLink(targetUrl, { appLinkingOnly: false });
+      } catch (_) {
+      }
+    }
+    return true;
+  }
+
+  handleMainFrameLoadError(failedUrl: string): void {
+    if (!failedUrl || this.cachedOrigin.length === 0) {
+      return;
+    }
+    const failedOrigin = this.canonicalHttpsOrHttpOrigin(failedUrl);
+    if (failedOrigin === this.cachedOrigin && this.webController) {
+      try {
+        this.webController.loadUrl(LOCAL_OFFLINE_URL);
+      } catch (_) {
+      }
+    }
+  }
+
   getWorkspaceOrigin(): string {
+    if (!this.isCurrentPageTrusted(false)) {
+      return '';
+    }
     return this.cachedOrigin;
   }
 
   setWorkspaceOrigin(origin: string): void {
+    if (!this.isCurrentPageTrusted(true)) {
+      throw new Error('native_bridge_origin_denied');
+    }
     const trimmed = origin.trim();
     if (trimmed.length === 0) {
       this.cachedOrigin = '';
       this.removeAssetSync(ASSET_ALIAS_ORIGIN);
+      this.removeAssetSync(ASSET_ALIAS_SID);
       return;
     }
-    if (!trimmed.startsWith('https://') || trimmed.length > 300) {
+    const validated = this.validateHttpsOrigin(trimmed);
+    if (!validated) {
       throw new Error('mobile_workspace_url_invalid');
     }
-    this.cachedOrigin = trimmed;
-    this.writeAssetSync(ASSET_ALIAS_ORIGIN, trimmed);
+    this.cachedOrigin = validated;
+    this.writeAssetSync(ASSET_ALIAS_ORIGIN, validated);
   }
 
-  getAuthToken(): string {
-    return this.readAssetSync(ASSET_ALIAS_TOKEN) ?? '';
-  }
-
-  setAuthToken(token: string): void {
-    if (!token || token.length === 0) {
-      this.removeAssetSync(ASSET_ALIAS_TOKEN);
-      return;
+  async loginWorkspace(origin: string, accountId: string, password: string): Promise<string> {
+    if (!this.isCurrentPageTrusted(true)) {
+      return JSON.stringify({ ok: false, status: 403, errorCode: 'native_bridge_origin_denied' });
     }
-    this.writeAssetSync(ASSET_ALIAS_TOKEN, token);
+    const cleanOrigin = this.validateHttpsOrigin(origin);
+    if (!cleanOrigin) {
+      return JSON.stringify({ ok: false, status: 0, errorCode: 'mobile_workspace_url_invalid' });
+    }
+    const cleanUser = accountId.trim();
+    if (cleanUser.length === 0 || cleanUser.length > 256) {
+      return JSON.stringify({ ok: false, status: 0, errorCode: 'desktop_account_id_invalid' });
+    }
+    if (!password || password.length === 0 || password.length > 1024) {
+      return JSON.stringify({ ok: false, status: 0, errorCode: 'mobile_login_password_required' });
+    }
+
+    const client = http.createHttp();
+    try {
+      const loginResp = await client.request(`${cleanOrigin}${LOGIN_PATH}`, {
+        method: http.RequestMethod.POST,
+        connectTimeout: 15000,
+        readTimeout: 15000,
+        expectDataType: http.HttpDataType.STRING,
+        header: {
+          'Content-Type': 'application/json',
+          'Accept': 'application/json'
+        },
+        extraData: JSON.stringify({ usr: cleanUser, pwd: password })
+      });
+
+      const status = loginResp.responseCode;
+      if (status < 200 || status >= 300) {
+        return JSON.stringify({ ok: false, status: status, errorCode: this.classifyStatus(status) });
+      }
+
+      const loginBodyStr = typeof loginResp.result === 'string' ? loginResp.result : '';
+      let fullName = '';
+      try {
+        const loginObj = JSON.parse(loginBodyStr) as Record<string, Object>;
+        if (!loginObj || typeof loginObj !== 'object') {
+          return JSON.stringify({ ok: false, status: status, errorCode: 'mobile_login_server_unreachable' });
+        }
+        if (typeof loginObj['full_name'] === 'string') {
+          fullName = (loginObj['full_name'] as string).trim();
+        }
+      } catch (_) {
+        return JSON.stringify({ ok: false, status: status, errorCode: 'mobile_login_server_unreachable' });
+      }
+
+      const cookieDump = `${loginResp.cookies ?? ''}\n${this.extractSetCookieHeader(loginResp.header)}`;
+      const sid = this.extractValidSid(cookieDump);
+      if (!sid) {
+        return JSON.stringify({ ok: false, status: 401, errorCode: 'mobile_login_invalid_credentials' });
+      }
+
+      const probeResp = await client.request(`${cleanOrigin}${PROBE_PATH}`, {
+        method: http.RequestMethod.GET,
+        connectTimeout: 15000,
+        readTimeout: 15000,
+        expectDataType: http.HttpDataType.STRING,
+        header: {
+          'Accept': 'application/json',
+          'Cookie': `sid=${sid}`
+        }
+      });
+
+      const probeStatus = probeResp.responseCode;
+      if (probeStatus !== 200) {
+        return JSON.stringify({ ok: false, status: probeStatus, errorCode: this.classifyStatus(probeStatus) });
+      }
+
+      const probeBodyStr = typeof probeResp.result === 'string' ? probeResp.result : '';
+      let verifiedUser = '';
+      try {
+        const probeObj = JSON.parse(probeBodyStr) as Record<string, Record<string, Object>>;
+        const msg = probeObj ? probeObj['message'] : undefined;
+        if (msg && typeof msg['user'] === 'string') {
+          verifiedUser = (msg['user'] as string).trim();
+        }
+      } catch (_) {
+        return JSON.stringify({ ok: false, status: probeStatus, errorCode: 'mobile_login_server_unreachable' });
+      }
+
+      if (verifiedUser === 'Guest') {
+        return JSON.stringify({ ok: false, status: 401, errorCode: 'mobile_login_invalid_credentials' });
+      }
+      if (verifiedUser.length === 0) {
+        return JSON.stringify({ ok: false, status: probeStatus, errorCode: 'mobile_login_server_unreachable' });
+      }
+
+      this.cachedOrigin = cleanOrigin;
+      this.writeAssetSync(ASSET_ALIAS_ORIGIN, cleanOrigin);
+      this.writeAssetSync(ASSET_ALIAS_SID, sid);
+      this.seedSessionCookie(cleanOrigin, sid);
+
+      const targetUrl = `${cleanOrigin}${MOBILE_ENTRY_PATH}`;
+      if (this.webController) {
+        try {
+          this.webController.loadUrl(targetUrl);
+        } catch (_) {
+        }
+      }
+
+      const accountName = (fullName.length > 0 ? fullName : verifiedUser).slice(0, 128);
+      return JSON.stringify({
+        ok: true,
+        status: 200,
+        origin: cleanOrigin,
+        targetUrl: targetUrl,
+        user: verifiedUser,
+        accountName: accountName,
+        navigated: true
+      });
+    } catch (_) {
+      return JSON.stringify({ ok: false, status: 0, errorCode: 'mobile_login_server_unreachable' });
+    } finally {
+      client.destroy();
+    }
+  }
+
+  reconnectWorkspace(): boolean {
+    if (!this.isCurrentPageTrusted(false) || this.cachedOrigin.length === 0 || !this.webController) {
+      return false;
+    }
+    const savedSid = this.readAssetSync(ASSET_ALIAS_SID) ?? '';
+    if (savedSid.length > 0) {
+      this.seedSessionCookie(this.cachedOrigin, savedSid);
+    }
+    try {
+      this.webController.loadUrl(`${this.cachedOrigin}${MOBILE_ENTRY_PATH}`);
+      return true;
+    } catch (_) {
+      return false;
+    }
   }
 
   haptic(style: string): void {
+    if (!this.isCurrentPageTrusted(false)) {
+      return;
+    }
     const durationMs: number = style === 'warning' ? 32 : (style === 'medium' ? 20 : 10);
     try {
       vibrator.startVibration(
@@ -147,41 +350,60 @@ export class BizHubHarmonyBridge {
   }
 
   async switchWorkspace(): Promise<void> {
+    if (!this.isCurrentPageTrusted(false)) {
+      return;
+    }
     await this.voiceRelease();
+    const oldOrigin = this.cachedOrigin;
+    const oldSid = this.readAssetSync(ASSET_ALIAS_SID) ?? '';
     this.cachedOrigin = '';
-    this.removeAssetSync(ASSET_ALIAS_TOKEN);
+    this.removeAssetSync(ASSET_ALIAS_SID);
     this.removeAssetSync(ASSET_ALIAS_ORIGIN);
+    this.removeAssetSync(LEGACY_ASSET_ALIAS_TOKEN);
+    if (oldOrigin.length > 0) {
+      this.sendBestEffortLogout(oldOrigin, oldSid);
+    }
     try {
       webview.WebCookieManager.clearAllCookiesSync();
     } catch (_) {
     }
-  }
-
-  async voiceWarmup(): Promise<boolean> {
-    const granted = await this.ensureMicrophonePermission();
-    if (!granted) {
-      return false;
+    if (this.webController) {
+      try {
+        const currentUrl = this.webController.getUrl();
+        if (!currentUrl.startsWith(LOCAL_SHELL_PREFIX)) {
+          this.webController.loadUrl(LOCAL_SHELL_URL);
+        }
+      } catch (_) {
+      }
     }
-    return await this.ensureCapturerRunning();
   }
 
   async voiceStart(): Promise<void> {
+    if (!this.isCurrentPageTrusted(false)) {
+      throw new Error('native_bridge_origin_denied');
+    }
+    this.cancelWarmHoldTimer();
     this.haptic('light');
     const granted = await this.ensureMicrophonePermission();
     if (!granted) {
       throw new Error('voice_permission_denied');
     }
+    const wasWarmed = (this.captureMode === 'warmed');
     const ok = await this.ensureCapturerRunning();
     if (!ok) {
       throw new Error('voice_engine_failed');
     }
-    const preRoll = this.ringBuffer.drain();
+    const preRoll = wasWarmed ? this.ringBuffer.drain() : new Uint8Array(0);
+    this.ringBuffer.clear();
     this.pendingStream = preRoll;
     this.captureMode = 'streaming';
     this.flushFullChunks();
   }
 
   async voiceStop(): Promise<void> {
+    if (!this.isCurrentPageTrusted(false)) {
+      return;
+    }
     this.haptic('medium');
     if (this.captureMode === 'streaming') {
       this.flushFullChunks();
@@ -192,10 +414,12 @@ export class BizHubHarmonyBridge {
       this.pendingStream = new Uint8Array(0);
       this.ringBuffer.clear();
       this.captureMode = 'warmed';
+      this.scheduleWarmHoldExpiry();
     }
   }
 
   async voiceRelease(): Promise<void> {
+    this.cancelWarmHoldTimer();
     this.captureMode = 'idle';
     const current = this.capturer;
     this.capturer = null;
@@ -212,6 +436,145 @@ export class BizHubHarmonyBridge {
     }
     this.pendingStream = new Uint8Array(0);
     this.ringBuffer.clear();
+  }
+
+  private cancelWarmHoldTimer(): void {
+    if (this.warmHoldTimerId !== -1) {
+      clearTimeout(this.warmHoldTimerId);
+      this.warmHoldTimerId = -1;
+    }
+  }
+
+  private scheduleWarmHoldExpiry(): void {
+    this.cancelWarmHoldTimer();
+    this.warmHoldTimerId = setTimeout(() => {
+      this.warmHoldTimerId = -1;
+      if (this.captureMode !== 'streaming') {
+        this.voiceRelease();
+      }
+    }, WARM_HOLD_MS);
+  }
+
+  private isCurrentPageTrusted(requireLocalShell: boolean): boolean {
+    if (!this.webController) {
+      return true;
+    }
+    let currentUrl = '';
+    try {
+      currentUrl = this.webController.getUrl();
+    } catch (_) {
+      return false;
+    }
+    if (currentUrl.startsWith(LOCAL_SHELL_PREFIX)) {
+      return true;
+    }
+    if (requireLocalShell) {
+      return false;
+    }
+    const currentOrigin = this.canonicalHttpsOrHttpOrigin(currentUrl);
+    return this.cachedOrigin.length > 0 && currentOrigin === this.cachedOrigin;
+  }
+
+  private validateHttpsOrigin(raw: string): string | null {
+    const trimmed = raw.trim();
+    if (trimmed.length === 0 || trimmed.length > 300) {
+      return null;
+    }
+    try {
+      const parsed = url.URL.parseURL(trimmed);
+      if (parsed.protocol.toLowerCase() !== 'https:' || parsed.username.length > 0 || parsed.password.length > 0) {
+        return null;
+      }
+      if (parsed.search.length > 0 || parsed.hash.length > 0 || !parsed.hostname.includes('.')) {
+        return null;
+      }
+      const host = parsed.hostname.toLowerCase();
+      const portPart = (parsed.port.length > 0 && parsed.port !== '443') ? `:${parsed.port}` : '';
+      return `https://${host}${portPart}`;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  private canonicalHttpsOrHttpOrigin(rawUrl: string): string | null {
+    try {
+      const parsed = url.URL.parseURL(rawUrl);
+      if (parsed.username.length > 0 || parsed.password.length > 0 || parsed.hostname.length === 0) {
+        return null;
+      }
+      const proto = parsed.protocol.toLowerCase();
+      const host = parsed.hostname.toLowerCase();
+      if (proto === 'https:') {
+        const portPart = (parsed.port.length > 0 && parsed.port !== '443') ? `:${parsed.port}` : '';
+        return `https://${host}${portPart}`;
+      }
+      if (proto === 'http:') {
+        const portPart = (parsed.port.length > 0 && parsed.port !== '80') ? `:${parsed.port}` : '';
+        return `http://${host}${portPart}`;
+      }
+      return null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  private classifyStatus(status: number): string {
+    if (status === 401 || status === 403) {
+      return 'mobile_login_invalid_credentials';
+    }
+    if (status === 429) {
+      return 'mobile_login_rate_limited';
+    }
+    return 'mobile_login_server_unreachable';
+  }
+
+  private extractSetCookieHeader(headerObj: Object | undefined): string {
+    if (!headerObj || typeof headerObj !== 'object') {
+      return '';
+    }
+    const map = headerObj as Record<string, Object>;
+    const val = map['set-cookie'] ?? map['Set-Cookie'];
+    if (Array.isArray(val)) {
+      return val.join('\n');
+    }
+    return typeof val === 'string' ? val : '';
+  }
+
+  private extractValidSid(rawCookieText: string): string | null {
+    const regex = /(?:^|[\r\n]|,\s*(?=[A-Za-z0-9_-]+=))sid=([^;\r\n,\s]+)/gi;
+    let latest: string | null = null;
+    let match = regex.exec(rawCookieText);
+    while (match !== null) {
+      const candidate = (match[1] ?? '').trim();
+      if (candidate.length > 0 && candidate.toLowerCase() !== 'guest' && candidate.toLowerCase() !== 'deleted') {
+        latest = candidate;
+      }
+      match = regex.exec(rawCookieText);
+    }
+    return latest;
+  }
+
+  private seedSessionCookie(cleanOrigin: string, sid: string): void {
+    try {
+      webview.WebCookieManager.configCookieSync(
+        cleanOrigin,
+        `sid=${sid}; Path=/; Secure; HttpOnly; SameSite=Lax`
+      );
+      webview.WebCookieManager.saveCookieAsync();
+    } catch (_) {
+    }
+  }
+
+  private sendBestEffortLogout(origin: string, sid: string): void {
+    const client = http.createHttp();
+    client.request(`${origin}${LOGOUT_PATH}`, {
+      method: http.RequestMethod.POST,
+      connectTimeout: 4000,
+      readTimeout: 4000,
+      header: sid.length > 0 ? { 'Accept': 'application/json', 'Cookie': `sid=${sid}` } : { 'Accept': 'application/json' }
+    }).finally(() => {
+      client.destroy();
+    });
   }
 
   private async ensureMicrophonePermission(): Promise<boolean> {

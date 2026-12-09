@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import test from "node:test";
@@ -9,15 +10,20 @@ const TEST_DIR = path.dirname(fileURLToPath(import.meta.url));
 const MOBILE_ROOT = path.resolve(TEST_DIR, "..");
 const WWW_DIR = path.join(MOBILE_ROOT, "www");
 
-test("built neutral mobile shell exposes 390x844 mobile viewport, discovery, QR/manual URL, and 4-tab demo", async () => {
+test("built neutral mobile shell stays pure lightweight guide + 4-tab demo without cross-origin www/app bundle", async () => {
+  assert.equal(existsSync(path.join(WWW_DIR, "app")), false);
+  assert.equal(existsSync(path.join(WWW_DIR, "bridge-autoload.js")), false);
+  assert.equal(existsSync(path.join(WWW_DIR, "workspace-session.js")), true);
+  assert.equal(existsSync(path.join(WWW_DIR, "hold-to-talk.js")), true);
+
   const indexHtml = await readFile(path.join(WWW_DIR, "index.html"), "utf8");
   const stylesCss = await readFile(path.join(WWW_DIR, "styles.css"), "utf8");
   const shellJs = await readFile(path.join(WWW_DIR, "shell-app.js"), "utf8");
 
   assert.ok(indexHtml.includes("viewport-fit=cover"));
   assert.ok(indexHtml.includes("<title>BizHub BOS</title>"));
+  assert.ok(!shellJs.includes("warmup("), "shell-app.js must not invoke mount-time voice warmup");
 
-  // Neutral discovery, collapsible QR/manual URL fallback, and passwordless demo entrypoints
   for (const testId of [
     "neutral-login-screen",
     "account-input",
@@ -29,15 +35,15 @@ test("built neutral mobile shell exposes 390x844 mobile viewport, discovery, QR/
     "demo-workspace-screen",
     "demo-tab-bar",
     "voice-hold-btn",
+    "offline-fallback-screen",
+    "retry-workspace-btn",
   ]) {
     assert.ok(shellJs.includes(`data-testid="${testId}"`), `Missing testid: ${testId}`);
   }
 
-  // Responsive 390x844 layout constraints: zero horizontal overflow and 4-column bottom tab bar
   assert.ok(stylesCss.includes("overflow-x: hidden"));
   assert.ok(stylesCss.includes("grid-template-columns: repeat(4, minmax(0, 1fr))"));
 
-  // Commercial demo ledger completeness
   assert.equal(DEMO_WORKSPACE_META.tabCount, 4);
   assert.ok(DEMO_TODOS.length >= 3);
   assert.ok(DEMO_LEDGER_ITEMS.length >= 4);

@@ -1,147 +1,512 @@
 package com.bizhub.bos.mobile
 
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.net.Uri
 import android.os.Bundle
+import android.webkit.WebResourceError
+import android.webkit.WebResourceRequest
 import android.webkit.WebView
+import androidx.webkit.ScriptHandler
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
 import com.getcapacitor.BridgeActivity
 import com.getcapacitor.BridgeWebViewClient
+import com.getcapacitor.JSObject
 import org.json.JSONObject
 
 class MainActivity : BridgeActivity() {
 
+    companion object {
+        private const val BRIDGE_OBJECT_NAME = "__bizhubAndroidBridge"
+        private const val DIRECT_MIC_PERMISSION_REQ = 4102
+    }
+
+    private var documentStartScriptHandler: ScriptHandler? = null
+    private var webMessageListenerInstalled: Boolean = false
+
+    private fun resolvePluginInstance(): BizHubNativePlugin? {
+        return bridge?.getPlugin("BizHubNative")?.instance as? BizHubNativePlugin
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         registerPlugin(BizHubNativePlugin::class.java)
         super.onCreate(savedInstanceState)
-        installNativeBridgeInjector()
+
+        resolvePluginInstance()?.let { plugin ->
+            plugin.hostActivity = this
+            plugin.directChunkSink = { b64, rms ->
+                dispatchVoiceChunkToWebView(b64, rms)
+            }
+        }
+
+        installSingleOriginWebViewGuard()
+        refreshAllowedBridgeBindings()
+        restoreSavedWorkspaceSessionIfPresent()
     }
 
-    private fun installNativeBridgeInjector() {
-        val webView = bridge?.webView ?: return
-        val existingClient = bridge?.webViewClient ?: return
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray
+    ) {
+        if (requestCode == DIRECT_MIC_PERMISSION_REQ) {
+            val granted = grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED
+            resolvePluginInstance()?.onDirectBridgePermissionResult(granted)
+            return
+        }
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+    }
 
-        bridge?.webViewClient = object : BridgeWebViewClient(bridge) {
-            override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
-                injectBootScript(view)
+    fun navigateToLocalShell(offline: Boolean) {
+        runOnUiThread {
+            val url = if (offline) {
+                BizHubAndroidOriginPolicy.LOCAL_OFFLINE_URL
+            } else {
+                BizHubAndroidOriginPolicy.LOCAL_SHELL_URL
+            }
+            bridge?.webView?.loadUrl(url)
+        }
+    }
+
+    private fun restoreSavedWorkspaceSessionIfPresent() {
+        val boundOrigin = BizHubAndroidOriginPolicy.currentBoundOrigin(this)
+        val savedSid = BizHubKeystoreVault.readString(this, BizHubKeystoreVault.KEY_SESSION_SID).orEmpty()
+        val targetUrl = BizHubAndroidOriginPolicy.mobileWorkspaceUrl(boundOrigin)
+        if (boundOrigin.isEmpty() || savedSid.isEmpty() || targetUrl == null) {
+            return
+        }
+        BizHubAndroidAuthenticator.seedSessionCookieSync(boundOrigin, savedSid)
+        refreshAllowedBridgeBindings()
+        bridge?.webView?.loadUrl(targetUrl)
+    }
+
+    private fun installSingleOriginWebViewGuard() {
+        val currentBridge = bridge ?: return
+        val webView = currentBridge.webView ?: return
+        val existingClient = currentBridge.webViewClient ?: return
+
+        val guardedClient = object : BridgeWebViewClient(currentBridge) {
+            override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+                val req = request ?: return false
+                if (!req.isForMainFrame) {
+                    return existingClient.shouldOverrideUrlLoading(view, req)
+                }
+                val url = req.url ?: return false
+                val boundOrigin = BizHubAndroidOriginPolicy.currentBoundOrigin(this@MainActivity)
+                val navOrigin = BizHubAndroidOriginPolicy.canonicalOrigin(url)
+
+                if (boundOrigin.isNotEmpty() && navOrigin == boundOrigin && url.path == BizHubAndroidOriginPolicy.LOGOUT_PATH) {
+                    resolvePluginInstance()?.performWorkspaceSwitchInternal {
+                        navigateToLocalShell(offline = false)
+                    }
+                    return true
+                }
+
+                if (BizHubAndroidOriginPolicy.isTrustedBridgeOrigin(navOrigin, boundOrigin)) {
+                    return false
+                }
+
+                val scheme = url.scheme?.lowercase()
+                if ((scheme == "https" || scheme == "http") && navOrigin != null) {
+                    try {
+                        startActivity(Intent(Intent.ACTION_VIEW, url))
+                    } catch (_: Exception) {
+                    }
+                }
+                return true
+            }
+
+            override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                resolvePluginInstance()?.releaseAudioInternalSync()
+                injectFallbackBootScriptIfTrusted(view, url)
                 existingClient.onPageStarted(view, url, favicon)
             }
 
             override fun onPageFinished(view: WebView?, url: String?) {
-                injectBootScript(view)
+                injectFallbackBootScriptIfTrusted(view, url)
                 existingClient.onPageFinished(view, url)
+            }
+
+            override fun onReceivedError(view: WebView?, request: WebResourceRequest?, error: WebResourceError?) {
+                existingClient.onReceivedError(view, request, error)
+                if (request?.isForMainFrame == true) {
+                    val boundOrigin = BizHubAndroidOriginPolicy.currentBoundOrigin(this@MainActivity)
+                    val failedOrigin = BizHubAndroidOriginPolicy.canonicalOrigin(request.url)
+                    if (boundOrigin.isNotEmpty() && failedOrigin == boundOrigin) {
+                        navigateToLocalShell(offline = true)
+                    }
+                }
+            }
+        }
+        currentBridge.webViewClient = guardedClient
+        webView.webViewClient = guardedClient
+    }
+
+    /**
+     * Re-registers `WebViewCompat.addWebMessageListener` and `addDocumentStartJavaScript`
+     * with the exact 1-or-2 origin allowlist (`{"https://localhost"}` + bound enterprise HTTPS origin).
+     */
+    fun refreshAllowedBridgeBindings() {
+        val webView = bridge?.webView ?: return
+        val allowedOrigins = BizHubAndroidOriginPolicy.allowedOriginRules(this)
+        val bootstrapJs = buildBootstrapScript()
+
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
+            if (webMessageListenerInstalled) {
+                try {
+                    WebViewCompat.removeWebMessageListener(webView, BRIDGE_OBJECT_NAME)
+                } catch (_: Exception) {
+                }
+                webMessageListenerInstalled = false
+            }
+            try {
+                WebViewCompat.addWebMessageListener(
+                    webView,
+                    BRIDGE_OBJECT_NAME,
+                    allowedOrigins
+                ) { _, message, sourceOrigin, isMainFrame, _ ->
+                    if (!isMainFrame) return@addWebMessageListener
+                    handleIncomingBridgeMessage(message.data ?: "", sourceOrigin)
+                }
+                webMessageListenerInstalled = true
+            } catch (_: Exception) {
+            }
+        }
+
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+            try {
+                documentStartScriptHandler?.remove()
+            } catch (_: Exception) {
+            }
+            documentStartScriptHandler = try {
+                WebViewCompat.addDocumentStartJavaScript(webView, bootstrapJs, allowedOrigins)
+            } catch (_: Exception) {
+                null
             }
         }
     }
 
-    private fun injectBootScript(view: WebView?) {
-        val target = view ?: return
-        val origin = BizHubKeystoreVault.readString(this, BizHubKeystoreVault.KEY_WORKSPACE_ORIGIN) ?: ""
+    private fun injectFallbackBootScriptIfTrusted(view: WebView?, url: String?) {
+        if (documentStartScriptHandler != null || view == null || url.isNullOrEmpty()) return
+        val boundOrigin = BizHubAndroidOriginPolicy.currentBoundOrigin(this)
+        val pageOrigin = BizHubAndroidOriginPolicy.canonicalOrigin(Uri.parse(url))
+        if (!BizHubAndroidOriginPolicy.isTrustedBridgeOrigin(pageOrigin, boundOrigin)) {
+            return
+        }
+        view.evaluateJavascript(buildBootstrapScript(), null)
+    }
+
+    private fun handleIncomingBridgeMessage(rawJson: String, sourceOriginUri: Uri) {
+        val parsed = try {
+            JSONObject(rawJson)
+        } catch (_: Exception) {
+            return
+        }
+        val callId = parsed.optInt("id", -1)
+        val action = parsed.optString("action", "")
+        if (callId <= 0 || action.isEmpty()) return
+
+        val boundOrigin = BizHubAndroidOriginPolicy.currentBoundOrigin(this)
+        val callerOrigin = BizHubAndroidOriginPolicy.canonicalOrigin(sourceOriginUri)
+        if (!BizHubAndroidOriginPolicy.isTrustedBridgeOrigin(callerOrigin, boundOrigin)) {
+            replyToJs(callId, false, JSObject().put("errorCode", "native_bridge_origin_denied"))
+            return
+        }
+
+        val plugin = resolvePluginInstance()
+        if (plugin == null) {
+            replyToJs(callId, false, JSObject().put("errorCode", "native_bridge_unavailable"))
+            return
+        }
+
+        val payload = parsed.optJSONObject("payload") ?: JSONObject()
+        val isLocalShell = (callerOrigin == BizHubAndroidOriginPolicy.LOCAL_SHELL_ORIGIN)
+
+        when (action) {
+            "getWorkspaceOrigin" -> {
+                replyToJs(callId, true, JSObject().put("origin", boundOrigin))
+            }
+            "setWorkspaceOrigin" -> {
+                if (!isLocalShell) {
+                    replyToJs(callId, false, JSObject().put("errorCode", "native_bridge_origin_denied"))
+                    return
+                }
+                val updated = plugin.setWorkspaceOriginInternal(payload.optString("origin", ""))
+                if (updated == null) {
+                    replyToJs(callId, false, JSObject().put("errorCode", "mobile_workspace_url_invalid"))
+                } else {
+                    replyToJs(callId, true, JSObject().put("origin", updated))
+                }
+            }
+            "loginWorkspace" -> {
+                if (!isLocalShell) {
+                    replyToJs(callId, false, JSObject().put("errorCode", "native_bridge_origin_denied"))
+                    return
+                }
+                plugin.loginWorkspaceInternal(
+                    payload.optString("origin", ""),
+                    payload.optString("accountId", ""),
+                    payload.optString("password", "")
+                ) { result ->
+                    replyToJs(callId, true, result)
+                }
+            }
+            "reconnectWorkspace" -> {
+                plugin.reconnectWorkspaceInternal { ok ->
+                    replyToJs(callId, true, JSObject().put("ok", ok))
+                }
+            }
+            "haptic" -> {
+                plugin.triggerHaptic(payload.optString("style", "light").lowercase())
+                replyToJs(callId, true, JSObject().put("ok", true))
+            }
+            "switchWorkspace" -> {
+                plugin.performWorkspaceSwitchInternal {
+                    replyToJs(callId, true, JSObject().put("ok", true))
+                    if (!isLocalShell) {
+                        navigateToLocalShell(offline = false)
+                    }
+                }
+            }
+            "voiceStart" -> {
+                plugin.voiceStartFromDirectBridge { errCode ->
+                    if (errCode != null) {
+                        replyToJs(callId, false, JSObject().put("errorCode", errCode))
+                    } else {
+                        replyToJs(callId, true, JSObject().put("ok", true))
+                    }
+                }
+            }
+            "voiceStop" -> {
+                plugin.voiceStopInternal {
+                    replyToJs(callId, true, JSObject().put("ok", true))
+                }
+            }
+            "voiceRelease" -> {
+                plugin.releaseAudioInternalSync()
+                replyToJs(callId, true, JSObject().put("ok", true))
+            }
+            else -> {
+                replyToJs(callId, false, JSObject().put("errorCode", "unknown_native_action"))
+            }
+        }
+    }
+
+    private fun replyToJs(callId: Int, ok: Boolean, payload: JSObject) {
+        val okLiteral = if (ok) "true" else "false"
+        val json = payload.toString()
+        runOnUiThread {
+            bridge?.webView?.evaluateJavascript(
+                "window.__onBizHubNativeReply && window.__onBizHubNativeReply($callId, $okLiteral, $json);",
+                null
+            )
+        }
+    }
+
+    private fun dispatchVoiceChunkToWebView(base64: String, rms: Int) {
+        val b64Quoted = JSONObject.quote(base64)
+        runOnUiThread {
+            bridge?.webView?.evaluateJavascript(
+                "window.__onBizHubNativeVoiceChunk && window.__onBizHubNativeVoiceChunk($b64Quoted, $rms);",
+                null
+            )
+        }
+    }
+
+    private fun buildBootstrapScript(): String {
+        val boundOrigin = BizHubAndroidOriginPolicy.currentBoundOrigin(this)
         val appVersion = try {
             packageManager.getPackageInfo(packageName, 0).versionName ?: "0.1.0"
         } catch (_: Exception) {
             "0.1.0"
         }
-        val originJson = JSONObject.quote(origin)
+        val localJson = JSONObject.quote(BizHubAndroidOriginPolicy.LOCAL_SHELL_ORIGIN)
+        val localUrlJson = JSONObject.quote(BizHubAndroidOriginPolicy.LOCAL_SHELL_URL)
+        val originJson = JSONObject.quote(boundOrigin)
         val versionJson = JSONObject.quote(appVersion)
 
-        val js = """
+        return """
             (function () {
+              var localOrigin = $localJson;
+              var boundOrigin = $originJson;
+              var locOrigin = String((window.location && window.location.origin) || "");
+              var isLocal = (locOrigin === localOrigin);
+              var isBound = Boolean(boundOrigin) && (locOrigin === boundOrigin);
+              if (!isLocal && !isBound) {
+                return;
+              }
+
               window.__BIZHUB_NATIVE_BOOT__ = {
                 platform: "android",
                 appVersion: $versionJson,
-                workspaceOrigin: $originJson
+                localShellOrigin: localOrigin,
+                workspaceOrigin: boundOrigin
               };
+
+              var nextCallId = 1;
+              var pendingCalls = Object.create(null);
+
+              window.__onBizHubNativeReply = function (callId, ok, payload) {
+                var entry = pendingCalls[callId];
+                if (!entry) return;
+                delete pendingCalls[callId];
+                if (ok) {
+                  entry.resolve(payload);
+                } else {
+                  var err = new Error((payload && payload.errorCode) || "native_call_failed");
+                  err.code = (payload && payload.errorCode) || "native_call_failed";
+                  entry.reject(err);
+                }
+              };
+
+              function sendNative(action, payload) {
+                return new Promise(function (resolve, reject) {
+                  var host = window.$BRIDGE_OBJECT_NAME;
+                  if (!host || typeof host.postMessage !== "function") {
+                    reject(new Error("native_bridge_unavailable"));
+                    return;
+                  }
+                  var callId = nextCallId++;
+                  pendingCalls[callId] = { resolve: resolve, reject: reject };
+                  host.postMessage(JSON.stringify({
+                    id: callId,
+                    action: action,
+                    payload: payload || {}
+                  }));
+                });
+              }
+
+              if (window.$BRIDGE_OBJECT_NAME && typeof window.$BRIDGE_OBJECT_NAME.postMessage === "function") {
+                window.__bizhubNativeCall = sendNative;
+              }
+
               if (window.BizHubNativeBridge) return;
-              var cachedOrigin = window.__BIZHUB_NATIVE_BOOT__.workspaceOrigin || "";
-              var activeVoiceListener = null;
+              var cachedOrigin = boundOrigin || "";
+              var activeVoiceSink = null;
+              var switchedCallbacks = [];
+
               function decodeBase64(b64) {
                 var bin = atob(b64);
                 var bytes = new Uint8Array(bin.length);
                 for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
                 return bytes.buffer;
               }
-              function plugin() {
-                return window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.BizHubNative;
-              }
+
+              window.__onBizHubNativeVoiceChunk = function (pcmBase64, rms) {
+                if (!activeVoiceSink || !pcmBase64) return;
+                activeVoiceSink.onPcmChunk(decodeBase64(pcmBase64));
+                if (typeof activeVoiceSink.onLevel === "function") {
+                  activeVoiceSink.onLevel(Number(rms || 0));
+                }
+              };
+
               window.BizHubNativeBridge = {
                 platform: "android",
                 appVersion: $versionJson,
                 getWorkspaceOrigin: function () { return cachedOrigin; },
                 setWorkspaceOrigin: async function (origin) {
                   var next = origin ? String(origin).trim() : "";
-                  var p = plugin();
-                  if (p) {
-                    var res = await p.setWorkspaceOrigin({ origin: next });
-                    cachedOrigin = (res && res.origin) || "";
-                  } else {
-                    cachedOrigin = next;
+                  var res = await sendNative("setWorkspaceOrigin", { origin: next });
+                  cachedOrigin = (res && res.origin) || "";
+                },
+                loginWorkspace: async function (params) {
+                  var res = await sendNative("loginWorkspace", params || {});
+                  if (res && res.ok && res.origin) {
+                    cachedOrigin = res.origin;
                   }
+                  return res;
                 },
-                getAuthToken: async function () {
-                  var p = plugin();
-                  if (!p) return null;
-                  var res = await p.getAuthToken();
-                  return (res && typeof res.token === "string" && res.token) ? res.token : null;
-                },
-                setAuthToken: async function (token) {
-                  var p = plugin();
-                  if (p) await p.setAuthToken({ token: token || null });
+                reconnectWorkspace: async function () {
+                  return await sendNative("reconnectWorkspace", {});
                 },
                 haptic: function (style) {
-                  var p = plugin();
-                  if (p) p.haptic({ style: style || "light" }).catch(function () {});
+                  sendNative("haptic", { style: style || "light" }).catch(function () {});
                 },
                 switchWorkspace: async function () {
+                  activeVoiceSink = null;
                   cachedOrigin = "";
-                  var p = plugin();
-                  if (p) await p.switchWorkspace();
-                  window.location.replace("https://localhost/index.html");
+                  await sendNative("switchWorkspace", {});
+                  for (var i = 0; i < switchedCallbacks.length; i++) {
+                    try { switchedCallbacks[i](); } catch (_) {}
+                  }
+                  if (!isLocal) {
+                    window.location.replace($localUrlJson);
+                  }
+                },
+                __addWorkspaceSwitchedListener: function (fn) {
+                  if (typeof fn === "function") switchedCallbacks.push(fn);
                 },
                 voice: {
-                  warmup: async function () {
-                    var p = plugin();
-                    if (!p) return { ok: false };
-                    var res = await p.voiceWarmup();
-                    return { ok: Boolean(res && res.ok) };
-                  },
                   start: async function (onPcmChunk, onLevel) {
-                    var p = plugin();
-                    if (!p) throw new Error("native_voice_unavailable");
-                    if (activeVoiceListener) {
-                      try { await activeVoiceListener.remove(); } catch (_) {}
-                      activeVoiceListener = null;
+                    if (typeof onPcmChunk !== "function") throw new Error("voice_on_pcm_chunk_required");
+                    activeVoiceSink = { onPcmChunk: onPcmChunk, onLevel: onLevel };
+                    try {
+                      await sendNative("voiceStart", {});
+                    } catch (e) {
+                      activeVoiceSink = null;
+                      throw e;
                     }
-                    activeVoiceListener = await p.addListener("voicePcmChunk", function (ev) {
-                      if (!ev || !ev.pcmBase64) return;
-                      onPcmChunk(decodeBase64(ev.pcmBase64));
-                      if (typeof onLevel === "function") onLevel(Number(ev.rms || 0));
-                    });
-                    await p.voiceStart();
                   },
                   stop: async function () {
-                    var p = plugin();
                     try {
-                      if (p) await p.voiceStop();
+                      await sendNative("voiceStop", {});
                     } finally {
-                      if (activeVoiceListener) {
-                        try { await activeVoiceListener.remove(); } catch (_) {}
-                        activeVoiceListener = null;
-                      }
+                      activeVoiceSink = null;
                     }
                   },
                   release: async function () {
-                    var p = plugin();
-                    try {
-                      if (p) await p.voiceRelease();
-                    } finally {
-                      if (activeVoiceListener) {
-                        try { await activeVoiceListener.remove(); } catch (_) {}
-                        activeVoiceListener = null;
-                      }
-                    }
+                    activeVoiceSink = null;
+                    await sendNative("voiceRelease", {});
                   }
                 }
               };
+
+              document.addEventListener("visibilitychange", function () {
+                if (document.visibilityState === "hidden") {
+                  window.BizHubNativeBridge.voice.release().catch(function () {});
+                }
+              });
+              window.addEventListener("pagehide", function () {
+                window.BizHubNativeBridge.voice.release().catch(function () {});
+              });
+
+              if (isBound) {
+                function isLogoutEndpoint(inputUrl) {
+                  try {
+                    var u = new URL(String(inputUrl || ""), window.location.origin);
+                    return u.origin === boundOrigin && u.pathname === "/api/method/logout";
+                  } catch (_) {
+                    return false;
+                  }
+                }
+                var origFetch = window.fetch;
+                if (typeof origFetch === "function") {
+                  window.fetch = function (input) {
+                    var target = (typeof input === "string") ? input : (input && input.url);
+                    var p = origFetch.apply(this, arguments);
+                    if (isLogoutEndpoint(target)) {
+                      Promise.resolve(p).finally(function () {
+                        window.BizHubNativeBridge.switchWorkspace().catch(function () {});
+                      });
+                    }
+                    return p;
+                  };
+                }
+                var origOpen = XMLHttpRequest && XMLHttpRequest.prototype && XMLHttpRequest.prototype.open;
+                if (typeof origOpen === "function") {
+                  XMLHttpRequest.prototype.open = function (_method, url) {
+                    if (isLogoutEndpoint(url)) {
+                      this.addEventListener("loadend", function () {
+                        window.BizHubNativeBridge.switchWorkspace().catch(function () {});
+                      }, { once: true });
+                    }
+                    return origOpen.apply(this, arguments);
+                  };
+                }
+              }
             })();
         """.trimIndent()
-        target.evaluateJavascript(js, null)
     }
 }

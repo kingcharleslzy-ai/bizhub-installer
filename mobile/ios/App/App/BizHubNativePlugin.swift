@@ -10,7 +10,8 @@ import WebKit
 enum BizHubKeychainStore {
     private static let service = "com.bizhub.bos.mobile"
     static let originAccount = "workspace_origin"
-    static let authTokenAccount = "auth_token"
+    static let sessionSidAccount = "workspace_sid"
+    private static let legacyAuthTokenAccount = "auth_token"
 
     static func readString(account: String) -> String? {
         let query: [String: Any] = [
@@ -48,6 +49,331 @@ enum BizHubKeychainStore {
             kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
         ]
         return SecItemAdd(addQuery as CFDictionary, nil) == errSecSuccess
+    }
+
+    static func clearWorkspaceCredentials() {
+        writeString(nil, account: sessionSidAccount)
+        writeString(nil, account: originAccount)
+        writeString(nil, account: legacyAuthTokenAccount)
+    }
+}
+
+// MARK: - Single-Origin Allowlist & Same-Origin Session Policy
+
+enum BizHubOriginPolicy {
+    static let localShellOrigin = "capacitor://localhost"
+    static let localShellUrl = "capacitor://localhost/index.html"
+    static let localOfflineUrl = "capacitor://localhost/index.html?offline=1"
+    static let mobileEntryPath = "/app/mobile/today"
+    static let loginPath = "/api/method/login"
+    static let probePath = "/api/method/bizhub_erp.api.desktop_boot"
+    static let logoutPath = "/api/method/logout"
+
+    static func validateHttpsOrigin(_ input: String) -> String? {
+        let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              trimmed.count <= 300,
+              let components = URLComponents(string: trimmed),
+              components.scheme?.lowercased() == "https",
+              components.user == nil,
+              components.password == nil,
+              components.query == nil,
+              components.fragment == nil,
+              let rawHost = components.host,
+              rawHost.contains(".") else {
+            return nil
+        }
+        let host = rawHost.lowercased()
+        if let port = components.port, port != 443 {
+            return "https://\(host):\(port)"
+        }
+        return "https://\(host)"
+    }
+
+    static func currentBoundOrigin() -> String {
+        guard let saved = BizHubKeychainStore.readString(account: BizHubKeychainStore.originAccount) else {
+            return ""
+        }
+        return validateHttpsOrigin(saved) ?? ""
+    }
+
+    static func canonicalOrigin(of url: URL) -> String? {
+        guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              components.user == nil,
+              components.password == nil,
+              let scheme = components.scheme?.lowercased(),
+              let rawHost = components.host,
+              !rawHost.isEmpty else {
+            return nil
+        }
+        let host = rawHost.lowercased()
+        if scheme == "capacitor" {
+            return (host == "localhost" && components.port == nil) ? localShellOrigin : nil
+        }
+        if scheme == "https" {
+            let portPart = (components.port != nil && components.port != 443) ? ":\(components.port!)" : ""
+            return "https://\(host)\(portPart)"
+        }
+        if scheme == "http" {
+            let portPart = (components.port != nil && components.port != 80) ? ":\(components.port!)" : ""
+            return "http://\(host)\(portPart)"
+        }
+        return nil
+    }
+
+    static func canonicalOrigin(of securityOrigin: WKSecurityOrigin) -> String? {
+        let scheme = securityOrigin.protocol.lowercased()
+        let host = securityOrigin.host.lowercased()
+        let port = securityOrigin.port
+        guard !host.isEmpty else { return nil }
+        if scheme == "capacitor" {
+            return (host == "localhost" && port == 0) ? localShellOrigin : nil
+        }
+        if scheme == "https" {
+            let portPart = (port > 0 && port != 443) ? ":\(port)" : ""
+            return "https://\(host)\(portPart)"
+        }
+        return nil
+    }
+
+    static func isTrustedBridgeOrigin(_ origin: String?, boundOrigin: String) -> Bool {
+        guard let origin = origin, !origin.isEmpty else { return false }
+        if origin == localShellOrigin { return true }
+        if !boundOrigin.isEmpty && origin == boundOrigin { return true }
+        return false
+    }
+
+    static func mobileWorkspaceUrl(for origin: String) -> URL? {
+        guard let clean = validateHttpsOrigin(origin) else { return nil }
+        return URL(string: "\(clean)\(mobileEntryPath)")
+    }
+}
+
+// MARK: - Native ERPNext Login + desktop_boot Validator & Cookie Seeder
+
+final class BizHubNoRedirectSessionDelegate: NSObject, URLSessionTaskDelegate {
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping (URLRequest?) -> Void
+    ) {
+        completionHandler(nil)
+    }
+}
+
+enum BizHubWorkspaceAuthenticator {
+    private static func classifyStatus(_ status: Int) -> String {
+        if status == 401 || status == 403 {
+            return "mobile_login_invalid_credentials"
+        }
+        if status == 429 {
+            return "mobile_login_rate_limited"
+        }
+        return "mobile_login_server_unreachable"
+    }
+
+    static func extractSid(from response: HTTPURLResponse, url: URL) -> String? {
+        var stringHeaders: [String: String] = [:]
+        for (key, value) in response.allHeaderFields {
+            if let k = key as? String, let v = value as? String {
+                stringHeaders[k] = v
+            }
+        }
+        let cookies = HTTPCookie.cookies(withResponseHeaderFields: stringHeaders, for: url)
+        for cookie in cookies where cookie.name.lowercased() == "sid" {
+            let val = cookie.value.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !val.isEmpty && val.lowercased() != "guest" && val.lowercased() != "deleted" {
+                return val
+            }
+        }
+        for (key, value) in response.allHeaderFields {
+            guard let k = (key as? String)?.lowercased(), k == "set-cookie",
+                  let raw = value as? String else { continue }
+            if raw.lowercased().contains("max-age=0") { continue }
+            let pattern = "(?:^|[\\r\\n]|,\\s*(?=[A-Za-z0-9_-]+=))sid=([^;\\r\\n,\\s]+)"
+            if let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) {
+                let nsRange = NSRange(raw.startIndex..<raw.endIndex, in: raw)
+                let matches = regex.matches(in: raw, options: [], range: nsRange)
+                for match in matches.reversed() where match.numberOfRanges > 1 {
+                    if let valRange = Range(match.range(at: 1), in: raw) {
+                        let candidate = String(raw[valRange]).trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !candidate.isEmpty && candidate.lowercased() != "guest" && candidate.lowercased() != "deleted" {
+                            return candidate
+                        }
+                    }
+                }
+            }
+        }
+        return nil
+    }
+
+    static func authenticate(
+        origin: String,
+        accountId: String,
+        password: String,
+        completion: @escaping ([String: Any], String?) -> Void
+    ) {
+        guard let cleanOrigin = BizHubOriginPolicy.validateHttpsOrigin(origin),
+              let loginUrl = URL(string: "\(cleanOrigin)\(BizHubOriginPolicy.loginPath)"),
+              let probeUrl = URL(string: "\(cleanOrigin)\(BizHubOriginPolicy.probePath)") else {
+            completion(["ok": false, "status": 0, "errorCode": "mobile_workspace_url_invalid"], nil)
+            return
+        }
+        let trimmedUser = accountId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedUser.isEmpty, trimmedUser.count <= 256 else {
+            completion(["ok": false, "status": 0, "errorCode": "desktop_account_id_invalid"], nil)
+            return
+        }
+        guard !password.isEmpty, password.count <= 1024 else {
+            completion(["ok": false, "status": 0, "errorCode": "mobile_login_password_required"], nil)
+            return
+        }
+
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = 15.0
+        config.timeoutIntervalForResource = 15.0
+        config.httpShouldSetCookies = false
+        let delegate = BizHubNoRedirectSessionDelegate()
+        let session = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
+
+        var loginReq = URLRequest(url: loginUrl)
+        loginReq.httpMethod = "POST"
+        loginReq.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        loginReq.setValue("application/json", forHTTPHeaderField: "Accept")
+        loginReq.httpBody = try? JSONSerialization.data(withJSONObject: [
+            "usr": trimmedUser,
+            "pwd": password
+        ])
+
+        session.dataTask(with: loginReq) { data, response, error in
+            guard error == nil, let httpResp = response as? HTTPURLResponse else {
+                session.finishTasksAndInvalidate()
+                completion(["ok": false, "status": 0, "errorCode": "mobile_login_server_unreachable"], nil)
+                return
+            }
+            let status = httpResp.statusCode
+            guard (200..<300).contains(status) else {
+                session.finishTasksAndInvalidate()
+                completion(["ok": false, "status": status, "errorCode": classifyStatus(status)], nil)
+                return
+            }
+            guard let bodyData = data,
+                  let loginJson = (try? JSONSerialization.jsonObject(with: bodyData)) as? [String: Any] else {
+                session.finishTasksAndInvalidate()
+                completion(["ok": false, "status": status, "errorCode": "mobile_login_server_unreachable"], nil)
+                return
+            }
+            guard let sid = extractSid(from: httpResp, url: loginUrl) else {
+                session.finishTasksAndInvalidate()
+                completion(["ok": false, "status": 401, "errorCode": "mobile_login_invalid_credentials"], nil)
+                return
+            }
+
+            let fullName = (loginJson["full_name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+
+            var probeReq = URLRequest(url: probeUrl)
+            probeReq.httpMethod = "GET"
+            probeReq.cachePolicy = .reloadIgnoringLocalCacheData
+            probeReq.setValue("application/json", forHTTPHeaderField: "Accept")
+            probeReq.setValue("sid=\(sid)", forHTTPHeaderField: "Cookie")
+
+            session.dataTask(with: probeReq) { probeData, probeResponse, probeError in
+                session.finishTasksAndInvalidate()
+                guard probeError == nil, let probeHttp = probeResponse as? HTTPURLResponse else {
+                    completion(["ok": false, "status": 0, "errorCode": "mobile_login_server_unreachable"], nil)
+                    return
+                }
+                let probeStatus = probeHttp.statusCode
+                guard probeStatus == 200 else {
+                    completion(["ok": false, "status": probeStatus, "errorCode": classifyStatus(probeStatus)], nil)
+                    return
+                }
+                guard let pData = probeData,
+                      let probeJson = (try? JSONSerialization.jsonObject(with: pData)) as? [String: Any],
+                      let messageObj = probeJson["message"] as? [String: Any],
+                      let rawUser = messageObj["user"] as? String else {
+                    completion(["ok": false, "status": probeStatus, "errorCode": "mobile_login_server_unreachable"], nil)
+                    return
+                }
+                let verifiedUser = rawUser.trimmingCharacters(in: .whitespacesAndNewlines)
+                if verifiedUser == "Guest" {
+                    completion(["ok": false, "status": 401, "errorCode": "mobile_login_invalid_credentials"], nil)
+                    return
+                }
+                guard !verifiedUser.isEmpty else {
+                    completion(["ok": false, "status": probeStatus, "errorCode": "mobile_login_server_unreachable"], nil)
+                    return
+                }
+
+                let accountName = String((fullName.isEmpty ? verifiedUser : fullName).prefix(128))
+                completion([
+                    "ok": true,
+                    "status": 200,
+                    "origin": cleanOrigin,
+                    "targetUrl": "\(cleanOrigin)\(BizHubOriginPolicy.mobileEntryPath)",
+                    "user": verifiedUser,
+                    "accountName": accountName,
+                    "navigated": true
+                ], sid)
+            }.resume()
+        }.resume()
+    }
+
+    static func seedSessionCookie(
+        origin: String,
+        sid: String,
+        webView: WKWebView?,
+        completion: @escaping () -> Void
+    ) {
+        guard let cleanOrigin = BizHubOriginPolicy.validateHttpsOrigin(origin),
+              let components = URLComponents(string: cleanOrigin),
+              let host = components.host?.lowercased(),
+              !sid.isEmpty else {
+            DispatchQueue.main.async(execute: completion)
+            return
+        }
+        let props: [HTTPCookiePropertyKey: Any] = [
+            .name: "sid",
+            .value: sid,
+            .domain: host,
+            .path: "/",
+            .secure: "TRUE",
+            HTTPCookiePropertyKey("HttpOnly"): "TRUE"
+        ]
+        guard let cookie = HTTPCookie(properties: props) else {
+            DispatchQueue.main.async(execute: completion)
+            return
+        }
+        DispatchQueue.main.async {
+            let store = webView?.configuration.websiteDataStore.httpCookieStore
+                ?? WKWebsiteDataStore.default().httpCookieStore
+            store.setCookie(cookie) {
+                completion()
+            }
+        }
+    }
+
+    static func sendBestEffortLogout(origin: String, sid: String?) {
+        guard let cleanOrigin = BizHubOriginPolicy.validateHttpsOrigin(origin),
+              let logoutUrl = URL(string: "\(cleanOrigin)\(BizHubOriginPolicy.logoutPath)") else {
+            return
+        }
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = 4.0
+        config.timeoutIntervalForResource = 4.0
+        config.httpShouldSetCookies = false
+        let session = URLSession(configuration: config)
+        var req = URLRequest(url: logoutUrl)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
+        if let sid = sid, !sid.isEmpty {
+            req.setValue("sid=\(sid)", forHTTPHeaderField: "Cookie")
+        }
+        session.dataTask(with: req) { _, _, _ in
+            session.finishTasksAndInvalidate()
+        }.resume()
     }
 }
 
@@ -114,7 +440,7 @@ final class BizHubPcmRingBuffer {
     }
 }
 
-// MARK: - Capacitor Native Bridge Plugin
+// MARK: - Capacitor Native Bridge Plugin (First-Press Activation + 15s Short Warm Hold)
 
 @objc(BizHubNativePlugin)
 public final class BizHubNativePlugin: CAPPlugin, CAPBridgedPlugin {
@@ -123,11 +449,10 @@ public final class BizHubNativePlugin: CAPPlugin, CAPBridgedPlugin {
     public let pluginMethods: [CAPPluginMethod] = [
         CAPPluginMethod(name: "getWorkspaceOrigin", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "setWorkspaceOrigin", returnType: CAPPluginReturnPromise),
-        CAPPluginMethod(name: "getAuthToken", returnType: CAPPluginReturnPromise),
-        CAPPluginMethod(name: "setAuthToken", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "loginWorkspace", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "reconnectWorkspace", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "haptic", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "switchWorkspace", returnType: CAPPluginReturnPromise),
-        CAPPluginMethod(name: "voiceWarmup", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "voiceStart", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "voiceStop", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "voiceRelease", returnType: CAPPluginReturnPromise)
@@ -142,6 +467,10 @@ public final class BizHubNativePlugin: CAPPlugin, CAPBridgedPlugin {
     private static let targetSampleRate: Double = 16_000.0
     private static let preRollBytes: Int = 4_800 // 150ms @ 16kHz 1ch S16LE
     private static let chunkBytes: Int = 3_200   // 100ms @ 16kHz 1ch S16LE
+    private static let warmHoldSeconds: TimeInterval = 15.0
+
+    weak var hostController: BizHubBridgeViewController?
+    var directChunkSink: ((String, Int) -> Void)?
 
     private let audioQueue = DispatchQueue(label: "com.bizhub.bos.mobile.audio", qos: .userInteractive)
     private let ringBuffer = BizHubPcmRingBuffer(capacity: BizHubNativePlugin.preRollBytes)
@@ -150,27 +479,36 @@ public final class BizHubNativePlugin: CAPPlugin, CAPBridgedPlugin {
     private var audioEngine: AVAudioEngine?
     private var audioConverter: AVAudioConverter?
     private var targetFormat: AVAudioFormat?
+    private var warmHoldWorkItem: DispatchWorkItem?
     private var backgroundObserver: NSObjectProtocol?
     private var interruptionObserver: NSObjectProtocol?
 
     override public func load() {
         super.load()
-        backgroundObserver = NotificationCenter.default.addObserver(
-            forName: UIApplication.didEnterBackgroundNotification,
-            object: nil,
-            queue: .main
-        ) { [weak self] _ in
-            self?.releaseAudioPipelineSync()
-        }
-        interruptionObserver = NotificationCenter.default.addObserver(
-            forName: AVAudioSession.interruptionNotification,
-            object: nil,
-            queue: .main
-        ) { [weak self] notification in
-            guard let rawValue = notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
-                  let type = AVAudioSession.InterruptionType(rawValue: rawValue) else { return }
-            if type == .began {
+        installLifecycleObserversIfNeeded()
+    }
+
+    func installLifecycleObserversIfNeeded() {
+        if backgroundObserver == nil {
+            backgroundObserver = NotificationCenter.default.addObserver(
+                forName: UIApplication.didEnterBackgroundNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
                 self?.releaseAudioPipelineSync()
+            }
+        }
+        if interruptionObserver == nil {
+            interruptionObserver = NotificationCenter.default.addObserver(
+                forName: AVAudioSession.interruptionNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] notification in
+                guard let rawValue = notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
+                      let type = AVAudioSession.InterruptionType(rawValue: rawValue) else { return }
+                if type == .began {
+                    self?.releaseAudioPipelineSync()
+                }
             }
         }
     }
@@ -185,40 +523,159 @@ public final class BizHubNativePlugin: CAPPlugin, CAPBridgedPlugin {
         releaseAudioPipelineSync()
     }
 
-    // MARK: Workspace & Secure Token Methods
+    // MARK: Capacitor Navigation Override Hook
+
+    @objc override public func shouldOverrideLoad(_ navigationAction: WKNavigationAction) -> NSNumber? {
+        guard let navURL = navigationAction.request.url else { return nil }
+        let isMainFrame = navigationAction.targetFrame?.isMainFrame == true
+        let isPopup = navigationAction.targetFrame == nil
+        guard isMainFrame || isPopup else {
+            return nil
+        }
+
+        let boundOrigin = BizHubOriginPolicy.currentBoundOrigin()
+        let navOrigin = BizHubOriginPolicy.canonicalOrigin(of: navURL)
+
+        if isPopup {
+            if let scheme = navURL.scheme?.lowercased(), (scheme == "https" || scheme == "http"),
+               navOrigin != nil {
+                DispatchQueue.main.async {
+                    UIApplication.shared.open(navURL, options: [:], completionHandler: nil)
+                }
+            }
+            return NSNumber(value: true)
+        }
+
+        if !boundOrigin.isEmpty && navOrigin == boundOrigin && navURL.path == BizHubOriginPolicy.logoutPath {
+            performWorkspaceSwitch {
+                self.hostController?.navigateToLocalShell(offline: false)
+            }
+            return NSNumber(value: true)
+        }
+
+        if BizHubOriginPolicy.isTrustedBridgeOrigin(navOrigin, boundOrigin: boundOrigin) {
+            return NSNumber(value: false)
+        }
+
+        if let scheme = navURL.scheme?.lowercased(), (scheme == "https" || scheme == "http"),
+           navOrigin != nil {
+            DispatchQueue.main.async {
+                UIApplication.shared.open(navURL, options: [:], completionHandler: nil)
+            }
+        }
+        return NSNumber(value: true)
+    }
+
+    // MARK: Direct & Capacitor Workspace Actions
 
     @objc public func getWorkspaceOrigin(_ call: CAPPluginCall) {
-        let origin = BizHubKeychainStore.readString(account: BizHubKeychainStore.originAccount) ?? ""
-        call.resolve(["origin": origin])
+        call.resolve(["origin": BizHubOriginPolicy.currentBoundOrigin()])
     }
 
     @objc public func setWorkspaceOrigin(_ call: CAPPluginCall) {
         let raw = (call.getString("origin") ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        if !raw.isEmpty {
-            guard let validated = Self.validateHttpsOrigin(raw) else {
-                call.reject("Invalid HTTPS workspace origin", "mobile_workspace_url_invalid")
+        switch setWorkspaceOriginInternal(raw) {
+        case .success(let origin):
+            call.resolve(["origin": origin])
+        case .failure:
+            call.reject("Invalid HTTPS workspace origin", "mobile_workspace_url_invalid")
+        }
+    }
+
+    func setWorkspaceOriginInternal(_ raw: String) -> Result<String, Error> {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            BizHubKeychainStore.clearWorkspaceCredentials()
+            DispatchQueue.main.async { [weak self] in
+                self?.hostController?.refreshNativeBridgeUserScripts()
+            }
+            return .success("")
+        }
+        guard let validated = BizHubOriginPolicy.validateHttpsOrigin(trimmed) else {
+            return .failure(NSError(domain: "BizHubNative", code: 400))
+        }
+        BizHubKeychainStore.writeString(validated, account: BizHubKeychainStore.originAccount)
+        DispatchQueue.main.async { [weak self] in
+            self?.hostController?.refreshNativeBridgeUserScripts()
+        }
+        return .success(validated)
+    }
+
+    @objc public func loginWorkspace(_ call: CAPPluginCall) {
+        let origin = call.getString("origin") ?? ""
+        let accountId = call.getString("accountId") ?? ""
+        let password = call.getString("password") ?? ""
+        loginWorkspaceInternal(origin: origin, accountId: accountId, password: password) { payload in
+            call.resolve(payload)
+        }
+    }
+
+    func loginWorkspaceInternal(
+        origin: String,
+        accountId: String,
+        password: String,
+        completion: @escaping ([String: Any]) -> Void
+    ) {
+        BizHubWorkspaceAuthenticator.authenticate(
+            origin: origin,
+            accountId: accountId,
+            password: password
+        ) { [weak self] result, sid in
+            guard let ok = result["ok"] as? Bool, ok,
+                  let cleanOrigin = result["origin"] as? String,
+                  let validSid = sid, !validSid.isEmpty else {
+                completion(result)
                 return
             }
-            BizHubKeychainStore.writeString(validated, account: BizHubKeychainStore.originAccount)
-            call.resolve(["origin": validated])
-        } else {
-            BizHubKeychainStore.writeString(nil, account: BizHubKeychainStore.originAccount)
-            call.resolve(["origin": ""])
+
+            BizHubKeychainStore.writeString(cleanOrigin, account: BizHubKeychainStore.originAccount)
+            BizHubKeychainStore.writeString(validSid, account: BizHubKeychainStore.sessionSidAccount)
+
+            let targetWebView = self?.hostController?.webView ?? self?.webView
+            BizHubWorkspaceAuthenticator.seedSessionCookie(
+                origin: cleanOrigin,
+                sid: validSid,
+                webView: targetWebView
+            ) {
+                self?.hostController?.refreshNativeBridgeUserScripts()
+                if let targetUrl = BizHubOriginPolicy.mobileWorkspaceUrl(for: cleanOrigin) {
+                    _ = targetWebView?.load(URLRequest(url: targetUrl))
+                }
+                completion(result)
+            }
         }
     }
 
-    @objc public func getAuthToken(_ call: CAPPluginCall) {
-        if let token = BizHubKeychainStore.readString(account: BizHubKeychainStore.authTokenAccount), !token.isEmpty {
-            call.resolve(["token": token])
-        } else {
-            call.resolve(["token": NSNull()])
+    @objc public func reconnectWorkspace(_ call: CAPPluginCall) {
+        reconnectWorkspaceInternal { ok in
+            call.resolve(["ok": ok])
         }
     }
 
-    @objc public func setAuthToken(_ call: CAPPluginCall) {
-        let token = call.getString("token")
-        BizHubKeychainStore.writeString(token, account: BizHubKeychainStore.authTokenAccount)
-        call.resolve()
+    func reconnectWorkspaceInternal(completion: @escaping (Bool) -> Void) {
+        let boundOrigin = BizHubOriginPolicy.currentBoundOrigin()
+        guard !boundOrigin.isEmpty,
+              let targetUrl = BizHubOriginPolicy.mobileWorkspaceUrl(for: boundOrigin) else {
+            completion(false)
+            return
+        }
+        let sid = BizHubKeychainStore.readString(account: BizHubKeychainStore.sessionSidAccount) ?? ""
+        let targetWebView = hostController?.webView ?? webView
+        if !sid.isEmpty {
+            BizHubWorkspaceAuthenticator.seedSessionCookie(
+                origin: boundOrigin,
+                sid: sid,
+                webView: targetWebView
+            ) {
+                _ = targetWebView?.load(URLRequest(url: targetUrl))
+                completion(true)
+            }
+        } else {
+            DispatchQueue.main.async {
+                _ = targetWebView?.load(URLRequest(url: targetUrl))
+                completion(true)
+            }
+        }
     }
 
     @objc public func haptic(_ call: CAPPluginCall) {
@@ -228,59 +685,76 @@ public final class BizHubNativePlugin: CAPPlugin, CAPBridgedPlugin {
     }
 
     @objc public func switchWorkspace(_ call: CAPPluginCall) {
+        performWorkspaceSwitch {
+            call.resolve()
+        }
+    }
+
+    func performWorkspaceSwitch(completion: @escaping () -> Void) {
         releaseAudioPipelineSync()
-        BizHubKeychainStore.writeString(nil, account: BizHubKeychainStore.authTokenAccount)
-        BizHubKeychainStore.writeString(nil, account: BizHubKeychainStore.originAccount)
-        DispatchQueue.main.async {
+        let oldOrigin = BizHubOriginPolicy.currentBoundOrigin()
+        let oldSid = BizHubKeychainStore.readString(account: BizHubKeychainStore.sessionSidAccount)
+        BizHubKeychainStore.clearWorkspaceCredentials()
+        if !oldOrigin.isEmpty {
+            BizHubWorkspaceAuthenticator.sendBestEffortLogout(origin: oldOrigin, sid: oldSid)
+        }
+        DispatchQueue.main.async { [weak self] in
+            self?.hostController?.refreshNativeBridgeUserScripts()
             let dataTypes: Set<String> = [
                 WKWebsiteDataTypeCookies,
                 WKWebsiteDataTypeSessionStorage
             ]
             WKWebsiteDataStore.default().removeData(ofTypes: dataTypes, modifiedSince: .distantPast) {
+                completion()
+            }
+        }
+    }
+
+    // MARK: 16kHz S16LE Voice Methods (First-Press Activation + 15s Warm Hold)
+
+    @objc public func voiceStart(_ call: CAPPluginCall) {
+        voiceStartInternal { errorCode in
+            if let code = errorCode {
+                call.reject(code, code)
+            } else {
                 call.resolve()
             }
         }
     }
 
-    // MARK: 16kHz S16LE Ring-Buffer Voice Methods
-
-    @objc public func voiceWarmup(_ call: CAPPluginCall) {
-        requestRecordPermission { [weak self] granted in
-            guard let self = self else { return }
-            guard granted else {
-                call.resolve(["ok": false])
-                return
-            }
-            self.audioQueue.async {
-                let ok = self.ensureEngineRunningOnQueue()
-                call.resolve(["ok": ok])
-            }
-        }
-    }
-
-    @objc public func voiceStart(_ call: CAPPluginCall) {
+    func voiceStartInternal(completion: @escaping (String?) -> Void) {
+        installLifecycleObserversIfNeeded()
         triggerHaptic(style: "light")
         requestRecordPermission { [weak self] granted in
             guard let self = self else { return }
             guard granted else {
-                call.reject("Microphone permission denied", "voice_permission_denied")
+                completion("voice_permission_denied")
                 return
             }
             self.audioQueue.async {
+                self.cancelWarmHoldTimerOnQueue()
+                let wasWarmed = (self.captureState == .warmed)
                 guard self.ensureEngineRunningOnQueue() else {
-                    call.reject("Failed to initialize audio engine", "voice_engine_failed")
+                    completion("voice_engine_failed")
                     return
                 }
-                let preRoll = self.ringBuffer.drain()
+                let preRoll = wasWarmed ? self.ringBuffer.drain() : Data()
+                self.ringBuffer.clear()
                 self.pendingStreamData = preRoll
                 self.captureState = .streaming
                 self.flushFullChunksOnQueue()
-                call.resolve()
+                completion(nil)
             }
         }
     }
 
     @objc public func voiceStop(_ call: CAPPluginCall) {
+        voiceStopInternal {
+            call.resolve()
+        }
+    }
+
+    func voiceStopInternal(completion: @escaping () -> Void) {
         triggerHaptic(style: "medium")
         audioQueue.async { [weak self] in
             guard let self = self else { return }
@@ -296,8 +770,9 @@ public final class BizHubNativePlugin: CAPPlugin, CAPBridgedPlugin {
                 }
                 self.ringBuffer.clear()
                 self.captureState = .warmed
+                self.scheduleWarmHoldExpiryOnQueue()
             }
-            call.resolve()
+            completion()
         }
     }
 
@@ -307,6 +782,24 @@ public final class BizHubNativePlugin: CAPPlugin, CAPBridgedPlugin {
     }
 
     // MARK: Audio Engine Internals
+
+    private func cancelWarmHoldTimerOnQueue() {
+        warmHoldWorkItem?.cancel()
+        warmHoldWorkItem = nil
+    }
+
+    private func scheduleWarmHoldExpiryOnQueue() {
+        cancelWarmHoldTimerOnQueue()
+        let item = DispatchWorkItem { [weak self] in
+            guard let self = self else { return }
+            self.warmHoldWorkItem = nil
+            if self.captureState != .streaming {
+                self.teardownEngineOnQueue()
+            }
+        }
+        warmHoldWorkItem = item
+        audioQueue.asyncAfter(deadline: .now() + Self.warmHoldSeconds, execute: item)
+    }
 
     private func requestRecordPermission(_ completion: @escaping (Bool) -> Void) {
         if #available(iOS 17.0, *) {
@@ -439,15 +932,18 @@ public final class BizHubNativePlugin: CAPPlugin, CAPBridgedPlugin {
             "rms": rms,
             "byteLength": chunk.count
         ])
+        directChunkSink?(base64, rms)
     }
 
-    private func releaseAudioPipelineSync() {
+    func releaseAudioPipelineSync() {
         audioQueue.sync {
+            cancelWarmHoldTimerOnQueue()
             teardownEngineOnQueue()
         }
     }
 
     private func teardownEngineOnQueue() {
+        cancelWarmHoldTimerOnQueue()
         if let engine = audioEngine {
             engine.inputNode.removeTap(onBus: 0)
             if engine.isRunning {
@@ -463,7 +959,7 @@ public final class BizHubNativePlugin: CAPPlugin, CAPBridgedPlugin {
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
     }
 
-    private func triggerHaptic(style: String) {
+    func triggerHaptic(style: String) {
         DispatchQueue.main.async {
             switch style {
             case "warning":
@@ -496,24 +992,5 @@ public final class BizHubNativePlugin: CAPPlugin, CAPBridgedPlugin {
         }
         let rms = sqrt(sumSquares / Double(sampleCount))
         return min(100, max(0, Int((rms * 320.0).rounded())))
-    }
-
-    private static func validateHttpsOrigin(_ input: String) -> String? {
-        guard input.count <= 300,
-              let components = URLComponents(string: input),
-              components.scheme?.lowercased() == "https",
-              components.user == nil,
-              components.password == nil,
-              components.query == nil,
-              components.fragment == nil,
-              let host = components.host,
-              host.contains(".") else {
-            return nil
-        }
-        var clean = URLComponents()
-        clean.scheme = "https"
-        clean.host = host.lowercased()
-        clean.port = components.port
-        return clean.string
     }
 }

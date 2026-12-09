@@ -4,7 +4,6 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 MOBILE_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 VARIANT="release"
-FRONTEND_ARGS=()
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -12,25 +11,17 @@ while [[ $# -gt 0 ]]; do
       VARIANT="debug"
       shift
       ;;
-    --frontend-dir)
-      FRONTEND_ARGS=(--frontend-dir "$2")
-      shift 2
-      ;;
     *)
-      echo "未知参数: $1 (支持 --debug, --frontend-dir <path>)" >&2
+      echo "未知参数: $1 (支持 --debug)" >&2
       exit 2
       ;;
   esac
 done
 
-echo "[1/4] 同步纯净通用前端包并更新 Capacitor Android 工程..."
-if [[ ${#FRONTEND_ARGS[@]} -gt 0 ]]; then
-  node "${SCRIPT_DIR}/sync-generic-web.mjs" "${FRONTEND_ARGS[@]}"
-else
-  node "${SCRIPT_DIR}/sync-generic-web.mjs"
-fi
+echo "[1/4] 同步纯净中立引导壳与离线商贸样板间到 Capacitor Android 工程..."
+node "${SCRIPT_DIR}/sync-generic-web.mjs"
 
-echo "[2/4] 执行公开仓库边界与零私有词门禁校验..."
+echo "[2/4] 执行公开仓库边界与零私有标识门禁校验..."
 node "${SCRIPT_DIR}/verify-mobile-boundary.mjs"
 
 SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"

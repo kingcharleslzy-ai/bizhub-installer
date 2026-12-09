@@ -26,8 +26,6 @@
 	<false/>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
-	<key>NSFaceIDUsageDescription</key>
-	<string>用于快捷解锁进入已登录的企业工作台</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>用于按住说话实时语音查询经营数据与回复工作待办</string>
 	<key>UIApplicationSceneManifest</key>

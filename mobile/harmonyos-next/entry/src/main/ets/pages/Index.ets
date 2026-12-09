@@ -8,17 +8,41 @@ struct Index {
   private readonly bridgeProxy: BizHubHarmonyBridge = BizHubHarmonyBridge.shared();
   private ports: Array<webview.WebMessagePort> = [];
 
+  aboutToDisappear(): void {
+    this.bridgeProxy.voiceRelease();
+  }
+
+  private buildAllowedScriptRules(): Array<string> {
+    const bound = this.bridgeProxy.getWorkspaceOrigin();
+    if (bound && bound.startsWith('https://')) {
+      return ['resource://rawfile', bound];
+    }
+    return ['resource://rawfile'];
+  }
+
   private buildDocumentStartBootstrap(): string {
     const escapedOrigin = JSON.stringify(this.bridgeProxy.getWorkspaceOrigin());
     return `(function () {
+      var localPrefix = "resource://rawfile/";
+      var boundOrigin = ${escapedOrigin};
+      var locHref = String((window.location && window.location.href) || "");
+      var locOrigin = String((window.location && window.location.origin) || "");
+      var isLocal = (locHref.indexOf(localPrefix) === 0);
+      var isBound = Boolean(boundOrigin) && (locOrigin === boundOrigin);
+      if (!isLocal && !isBound) {
+        return;
+      }
+
       window.__BIZHUB_NATIVE_BOOT__ = {
         platform: "harmonyos",
         appVersion: "0.1.0",
-        workspaceOrigin: ${escapedOrigin}
+        localShellOrigin: "resource://rawfile",
+        workspaceOrigin: boundOrigin
       };
       if (window.BizHubNativeBridge) return;
-      var cachedOrigin = window.__BIZHUB_NATIVE_BOOT__.workspaceOrigin || "";
+      var cachedOrigin = boundOrigin || "";
       var voiceHandler = null;
+      var switchedCallbacks = [];
       function decodeBase64(b64) {
         var bin = atob(b64);
         var bytes = new Uint8Array(bin.length);
@@ -39,34 +63,52 @@ struct Index {
           if (window.__bizhubHarmonyProxy) window.__bizhubHarmonyProxy.setWorkspaceOrigin(next);
           cachedOrigin = next;
         },
-        getAuthToken: async function () {
-          if (!window.__bizhubHarmonyProxy) return null;
-          var token = window.__bizhubHarmonyProxy.getAuthToken();
-          return (typeof token === "string" && token.length > 0) ? token : null;
+        loginWorkspace: async function (params) {
+          if (!window.__bizhubHarmonyProxy) return { ok: false, status: 0, errorCode: "native_bridge_unavailable" };
+          var raw = await window.__bizhubHarmonyProxy.loginWorkspace(
+            (params && params.origin) || "",
+            (params && params.accountId) || "",
+            (params && params.password) || ""
+          );
+          var res = (typeof raw === "string") ? JSON.parse(raw) : raw;
+          if (res && res.ok && res.origin) cachedOrigin = res.origin;
+          return res;
         },
-        setAuthToken: async function (token) {
-          if (window.__bizhubHarmonyProxy) window.__bizhubHarmonyProxy.setAuthToken(token || "");
+        reconnectWorkspace: async function () {
+          if (!window.__bizhubHarmonyProxy) return { ok: false };
+          var ok = window.__bizhubHarmonyProxy.reconnectWorkspace();
+          return { ok: Boolean(ok) };
         },
         haptic: function (style) {
           if (window.__bizhubHarmonyProxy) window.__bizhubHarmonyProxy.haptic(style || "light");
         },
         switchWorkspace: async function () {
+          voiceHandler = null;
           cachedOrigin = "";
           if (window.__bizhubHarmonyProxy) await window.__bizhubHarmonyProxy.switchWorkspace();
-          window.location.replace("resource://rawfile/www/index.html");
+          for (var i = 0; i < switchedCallbacks.length; i++) {
+            try { switchedCallbacks[i](); } catch (_) {}
+          }
+          if (!isLocal) {
+            window.location.replace("resource://rawfile/www/index.html");
+          }
+        },
+        __addWorkspaceSwitchedListener: function (fn) {
+          if (typeof fn === "function") switchedCallbacks.push(fn);
         },
         voice: {
-          warmup: async function () {
-            if (!window.__bizhubHarmonyProxy) return { ok: false };
-            var ok = await window.__bizhubHarmonyProxy.voiceWarmup();
-            return { ok: Boolean(ok) };
-          },
           start: async function (onPcmChunk, onLevel) {
+            if (typeof onPcmChunk !== "function") throw new Error("voice_on_pcm_chunk_required");
             voiceHandler = {
               onPcmChunk: onPcmChunk,
               onLevel: typeof onLevel === "function" ? onLevel : null
             };
-            await window.__bizhubHarmonyProxy.voiceStart();
+            try {
+              await window.__bizhubHarmonyProxy.voiceStart();
+            } catch (e) {
+              voiceHandler = null;
+              throw e;
+            }
           },
           stop: async function () {
             try {
@@ -81,6 +123,39 @@ struct Index {
           }
         }
       };
+
+      document.addEventListener("visibilitychange", function () {
+        if (document.visibilityState === "hidden") {
+          window.BizHubNativeBridge.voice.release().catch(function () {});
+        }
+      });
+      window.addEventListener("pagehide", function () {
+        window.BizHubNativeBridge.voice.release().catch(function () {});
+      });
+
+      if (isBound) {
+        function isLogoutEndpoint(inputUrl) {
+          try {
+            var u = new URL(String(inputUrl || ""), window.location.origin);
+            return u.origin === boundOrigin && u.pathname === "/api/method/logout";
+          } catch (_) {
+            return false;
+          }
+        }
+        var origFetch = window.fetch;
+        if (typeof origFetch === "function") {
+          window.fetch = function (input) {
+            var target = (typeof input === "string") ? input : (input && input.url);
+            var p = origFetch.apply(this, arguments);
+            if (isLogoutEndpoint(target)) {
+              Promise.resolve(p).finally(function () {
+                window.BizHubNativeBridge.switchWorkspace().catch(function () {});
+              });
+            }
+            return p;
+          };
+        }
+      }
     })();`;
   }
 
@@ -103,11 +178,10 @@ struct Index {
           methodList: [
             'getWorkspaceOrigin',
             'setWorkspaceOrigin',
-            'getAuthToken',
-            'setAuthToken',
+            'loginWorkspace',
+            'reconnectWorkspace',
             'haptic',
             'switchWorkspace',
-            'voiceWarmup',
             'voiceStart',
             'voiceStop',
             'voiceRelease'
@@ -117,20 +191,46 @@ struct Index {
         .javaScriptOnDocumentStart([
           {
             script: this.buildDocumentStartBootstrap(),
-            scriptRules: ['*']
+            scriptRules: this.buildAllowedScriptRules()
           }
         ])
+        .onControllerAttached(() => {
+          this.bridgeProxy.attachWebController(this.webController, null);
+          this.bridgeProxy.restoreSavedSessionOnBoot();
+        })
+        .onLoadIntercept((event) => {
+          return this.bridgeProxy.shouldInterceptNavigation(event.data.getRequestUrl());
+        })
+        .onPageBegin(() => {
+          this.bridgeProxy.voiceRelease();
+        })
         .onPageEnd(() => {
           try {
+            const currentOrigin = this.bridgeProxy.getWorkspaceOrigin();
+            const currentUrl = this.webController.getUrl();
+            const isLocal = currentUrl.startsWith('resource://rawfile/');
+            const isBound = currentOrigin.length > 0 && currentUrl.startsWith(currentOrigin);
+            if (!isLocal && !isBound) {
+              return;
+            }
             this.ports = this.webController.createWebMessagePorts();
             if (this.ports.length >= 2) {
               this.bridgeProxy.attachWebController(this.webController, this.ports[1]);
-              this.webController.postMessage('__bizhub_voice_port__', [this.ports[0]], '*');
+              this.webController.postMessage(
+                '__bizhub_voice_port__',
+                [this.ports[0]],
+                isBound ? currentOrigin : '*'
+              );
             } else {
               this.bridgeProxy.attachWebController(this.webController, null);
             }
           } catch (_) {
             this.bridgeProxy.attachWebController(this.webController, null);
+          }
+        })
+        .onErrorReceive((event) => {
+          if (event.request.isMainFrame()) {
+            this.bridgeProxy.handleMainFrameLoadError(event.request.getRequestUrl());
           }
         })
     }

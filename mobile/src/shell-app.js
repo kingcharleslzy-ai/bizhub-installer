@@ -1,4 +1,5 @@
 import * as ed25519 from "./vendor/noble-ed25519.js";
+import { bindHoldToTalkButton } from "./hold-to-talk.js";
 import { installBizHubNativeBridge } from "./native-bridge.js";
 import {
   hashAccountId,
@@ -7,6 +8,7 @@ import {
   resolveAccountWorkspaces,
   signerFingerprint,
 } from "./workspace-discovery.js";
+import { buildWorkspaceMobileUrl, friendlyError } from "./workspace-session.js";
 import {
   DEMO_LEDGER_ITEMS,
   DEMO_METRICS,
@@ -48,39 +50,12 @@ function bosMarkSvg() {
   </svg>`;
 }
 
-const ERROR_MESSAGES = {
-  desktop_account_id_invalid: "账号格式无效，请输入有效的企业账号、邮箱或手机号。",
-  desktop_account_directory_timeout: "寻址目录响应超时，请检查网络或手动填写企业服务器网址。",
-  desktop_account_directory_unreachable: "暂时无法连接寻址目录，可展开下方扫码或手填服务器网址。",
-  desktop_account_not_found: "未在目录中找到该账号对应的企业工作区，请核对账号或手动绑定服务器网址。",
-  mobile_workspace_url_invalid: "请输入完整的 https:// 企业服务器网址（不含账号密码或查询参数）。",
-  mobile_qr_payload_empty: "请先输入或扫描企业工作区二维码内容。",
-  mobile_qr_payload_invalid: "二维码内容格式无效。",
-  profile_signature_mismatch: "企业工作区签名校验未通过，已阻断连接。",
-  profile_expired: "该企业工作区签名信封已过期，请刷新后重试。",
-  voice_permission_denied: "麦克风权限未开启，请在系统设置中允许访问麦克风。",
-};
-
-function friendlyError(code) {
-  const key = String(code || "");
-  if (ERROR_MESSAGES[key]) return ERROR_MESSAGES[key];
-  if (key.startsWith("desktop_account_directory_http_")) {
-    return "账号寻址服务暂时繁忙，请稍后重试。";
-  }
-  return key ? "操作未能完成，请核对输入或网络后重试。" : "";
-}
-
-async function hasBundledGenericFrontend() {
-  try {
-    const res = await fetch("./app/index.html", { method: "HEAD" });
-    return res.ok;
-  } catch {
-    return false;
-  }
-}
+export { friendlyError };
 
 async function main() {
   const root = document.getElementById("app");
+  if (!root) return;
+
   const [directoryConfig, trustStore] = await Promise.all([
     loadJsonConfig("./config/account-directory.json", {
       schema_version: "bizhub.desktop-account-directory.v1",
@@ -103,10 +78,11 @@ async function main() {
   }
 
   const state = {
-    mode: "login", // 'login' | 'demo' | 'connected'
+    mode: "login", // 'login' | 'demo' | 'offline' | 'connected'
     activeTab: "today", // 'today' | 'ledger' | 'metrics' | 'profile'
     ledgerFilter: "all",
     accountInput: "",
+    workspaceAccountInput: "",
     accountSha256Preview: "",
     passwordInput: "",
     manualUrlInput: "",
@@ -119,51 +95,65 @@ async function main() {
     selectedWorkspace: null,
     erpnextUser: null,
     todoDoneIds: new Set(),
-    voiceWarmed: false,
+    voiceWarmStandby: false,
     voiceRecording: false,
     voiceRms: 0,
     voiceChunkCount: 0,
     voiceByteCount: 0,
-    voiceNotice: "16kHz 单声道 150ms 环形预录缓冲待命，按住即可开口，不吞首字。",
+    voiceNotice: "按下才启动 16kHz 单声道硬件直采；松手后保留 15 秒 150ms 预录短热待命，离页或退后台立即关麦。",
   };
+
+  let activeHoldController = null;
+  let warmStandbyBadgeTimer = null;
+
+  function clearWarmStandbyBadgeTimer() {
+    if (warmStandbyBadgeTimer !== null) {
+      clearTimeout(warmStandbyBadgeTimer);
+      warmStandbyBadgeTimer = null;
+    }
+  }
+
+  function disposeHoldController() {
+    if (activeHoldController) {
+      activeHoldController.dispose();
+      activeHoldController = null;
+    }
+  }
 
   const bridge = installBizHubNativeBridge(window, {
     appVersion: APP_VERSION,
     onWorkspaceSwitched: () => {
+      disposeHoldController();
+      clearWarmStandbyBadgeTimer();
       state.mode = "login";
       state.resolvedWorkspaces = [];
       state.selectedWorkspace = null;
+      state.erpnextUser = null;
       state.passwordInput = "";
       state.errorText = "";
+      if (window.location.search.includes("offline=1")) {
+        window.history.replaceState(null, "", window.location.pathname);
+      }
       render();
     },
   });
 
-  if (bridge.getWorkspaceOrigin?.()) {
-    const hasApp = await hasBundledGenericFrontend();
-    if (hasApp && !window.location.search.includes("stay_shell=1")) {
-      window.location.replace("./app/index.html#/mobile/today");
-      return;
-    }
-    state.mode = "connected";
-  } else if (window.location.hash === "#/demo/today") {
-    state.mode = "demo";
+  if (!bridge) {
+    return;
   }
 
-  async function enterBoundWorkspace(origin, displayName = "") {
-    await bridge.setWorkspaceOrigin(origin);
-    bridge.haptic?.("light");
-    const hasApp = await hasBundledGenericFrontend();
-    if (hasApp && !window.location.search.includes("stay_shell=1")) {
-      window.location.assign("./app/index.html#/mobile/today");
+  const existingOrigin = bridge.getWorkspaceOrigin?.() || "";
+  if (existingOrigin) {
+    if (window.location.search.includes("offline=1")) {
+      state.mode = "offline";
+    } else if (!window.location.search.includes("stay_shell=1")) {
+      window.location.replace(buildWorkspaceMobileUrl(existingOrigin));
       return;
+    } else {
+      state.mode = "connected";
     }
-    state.selectedWorkspace = {
-      origin,
-      displayName: displayName || new URL(origin).hostname,
-    };
-    state.mode = "connected";
-    render();
+  } else if (window.location.hash === "#/demo/today") {
+    state.mode = "demo";
   }
 
   async function handleAccountLookup(event) {
@@ -186,11 +176,13 @@ async function main() {
       } else {
         state.resolvedWorkspaces = res.workspaces;
         state.erpnextUser = res.erpnextUser || res.accountId;
+        state.workspaceAccountInput = state.accountInput.trim();
         state.selectedWorkspace = {
           origin: res.workspaces[0].summary.applicationOrigin,
           displayName: res.workspaces[0].summary.displayName,
           connectionId: res.workspaces[0].summary.connectionId,
           signerFingerprint: res.workspaces[0].summary.signerFingerprint,
+          badge: "Ed25519 已验签",
         };
         bridge.haptic?.("light");
       }
@@ -206,50 +198,83 @@ async function main() {
   async function handleWorkspaceLogin(event) {
     event?.preventDefault?.();
     if (!state.selectedWorkspace || state.working) return;
+
+    const loginAccount = (
+      state.erpnextUser
+      || state.workspaceAccountInput.trim()
+      || state.accountInput.trim()
+    );
+    if (!loginAccount) {
+      state.errorText = friendlyError("desktop_account_id_invalid");
+      bridge.haptic?.("warning");
+      render();
+      return;
+    }
+    if (!state.passwordInput) {
+      state.errorText = friendlyError("mobile_login_password_required");
+      bridge.haptic?.("warning");
+      render();
+      return;
+    }
+
     state.working = true;
     state.errorText = "";
     render();
     try {
       const origin = state.selectedWorkspace.origin;
-      if (state.passwordInput.trim()) {
-        try {
-          const loginRes = await fetch(`${origin}/api/method/login`, {
-            method: "POST",
-            credentials: "include",
-            headers: {
-              "Content-Type": "application/json",
-              Accept: "application/json",
-            },
-            body: JSON.stringify({
-              usr: state.erpnextUser || state.accountInput.trim(),
-              pwd: state.passwordInput,
-            }),
-          });
-          if (loginRes.status === 401 || loginRes.status === 403) {
-            state.errorText = "企业账号或密码不正确，请核对后重试。";
-            bridge.haptic?.("warning");
-            state.working = false;
-            render();
-            return;
-          }
-        } catch {
-          // Network/CORS handled inside workspace app via CapacitorHttp once origin is bound
-        }
+      const loginRes = await bridge.loginWorkspace({
+        origin,
+        accountId: loginAccount,
+        password: state.passwordInput,
+      });
+
+      if (!loginRes?.ok) {
+        state.errorText = friendlyError(loginRes?.errorCode || "mobile_login_server_unreachable");
+        bridge.haptic?.("warning");
+        return;
       }
+
       state.passwordInput = "";
-      await enterBoundWorkspace(origin, state.selectedWorkspace.displayName);
+      bridge.haptic?.("light");
+
+      if (loginRes.navigated) {
+        return;
+      }
+      if (!window.location.search.includes("stay_shell=1")) {
+        window.location.assign(loginRes.targetUrl || buildWorkspaceMobileUrl(origin));
+        return;
+      }
+      state.mode = "connected";
+    } catch (err) {
+      state.errorText = friendlyError(err?.code || err?.message || "mobile_login_server_unreachable");
+      bridge.haptic?.("warning");
     } finally {
       state.working = false;
       render();
     }
   }
 
-  async function handleManualBind(event) {
+  function selectManualOrQrWorkspace(origin, displayName, badge) {
+    state.selectedWorkspace = {
+      origin,
+      displayName: displayName || new URL(origin).hostname,
+      badge,
+    };
+    state.erpnextUser = null;
+    if (!state.workspaceAccountInput && state.accountInput.trim()) {
+      state.workspaceAccountInput = state.accountInput.trim();
+    }
+    state.manualExpanded = false;
+    bridge.haptic?.("light");
+    render();
+  }
+
+  function handleManualBind(event) {
     event?.preventDefault?.();
     state.errorText = "";
     try {
       const origin = normalizeWorkspaceOrigin(state.manualUrlInput);
-      await enterBoundWorkspace(origin, new URL(origin).hostname);
+      selectManualOrQrWorkspace(origin, new URL(origin).hostname, "HTTPS 直连待登录");
     } catch (err) {
       state.errorText = friendlyError(err?.message);
       bridge.haptic?.("warning");
@@ -265,7 +290,8 @@ async function main() {
         shellVersion: APP_VERSION,
         fallbackVerify: nobleVerifyFallback,
       });
-      await enterBoundWorkspace(parsed.origin, parsed.displayName);
+      const badge = parsed.kind === "signed-envelope" ? "二维码已验签" : "二维码直连待登录";
+      selectManualOrQrWorkspace(parsed.origin, parsed.displayName, badge);
     } catch (err) {
       state.errorText = friendlyError(err?.message);
       bridge.haptic?.("warning");
@@ -273,80 +299,134 @@ async function main() {
     }
   }
 
-  async function openDemoMode() {
+  function openDemoMode() {
+    // Do NOT open microphone on page entry: mic only activates on actual press-and-hold!
     state.errorText = "";
     state.mode = "demo";
     state.activeTab = "today";
+    state.voiceWarmStandby = false;
+    state.voiceRecording = false;
     window.history.replaceState(null, "", "#/demo/today");
     window.scrollTo(0, 0);
     bridge.haptic?.("light");
     render();
-    try {
-      const warm = await bridge.voice?.warmup?.();
-      state.voiceWarmed = Boolean(warm?.ok);
-      render();
-    } catch {}
+  }
+
+  function releaseDemoVoiceHardware() {
+    disposeHoldController();
+    clearWarmStandbyBadgeTimer();
+    state.voiceRecording = false;
+    state.voiceWarmStandby = false;
+    state.voiceRms = 0;
+    void bridge.voice?.release?.();
   }
 
   function exitDemoMode() {
-    void bridge.voice?.release?.();
-    state.voiceWarmed = false;
-    state.voiceRecording = false;
-    state.mode = "login";
-    window.history.replaceState(null, "", "#/");
+    releaseDemoVoiceHardware();
+    state.mode = bridge.getWorkspaceOrigin?.() && window.location.search.includes("offline=1")
+      ? "offline"
+      : "login";
+    window.history.replaceState(null, "", window.location.search || "#/");
     window.scrollTo(0, 0);
     render();
   }
 
-  async function startVoiceHold(event) {
-    event?.preventDefault?.();
+  /**
+   * Updates the voice assistant card DOM in-place without re-creating `#voice-hold-btn`,
+   * preserving pointer capture and element identity throughout the hold gesture.
+   */
+  function updateVoiceCardDom() {
+    const holdBtn = document.getElementById("voice-hold-btn");
+    if (holdBtn) {
+      holdBtn.classList.toggle("recording", state.voiceRecording);
+      holdBtn.textContent = state.voiceRecording
+        ? "松开结束采集 · 正在聆听…"
+        : "按住说话 · 查经营数据或批复待办";
+    }
+    const fill = document.getElementById("voice-meter-fill");
+    if (fill) {
+      fill.style.width = `${state.voiceRecording ? Math.max(8, state.voiceRms) : 0}%`;
+    }
+    const stats = document.getElementById("voice-live-stats");
+    if (stats) {
+      if (state.voiceRecording) {
+        stats.textContent = `${state.voiceChunkCount} 帧 · ${state.voiceByteCount} B`;
+      } else if (state.voiceWarmStandby) {
+        stats.textContent = "15s 连说短热待命（150ms 预录）";
+      } else {
+        stats.textContent = "麦克风已关闭 · 按下即开";
+      }
+    }
+    const notice = document.querySelector('[data-testid="voice-notice"]');
+    if (notice) {
+      notice.textContent = state.voiceNotice;
+    }
+  }
+
+  async function startVoiceHold(_event, isStillHolding) {
     if (state.voiceRecording) return;
+    clearWarmStandbyBadgeTimer();
+    const hadWarmPreRoll = state.voiceWarmStandby;
+    state.voiceChunkCount = 0;
+    state.voiceByteCount = 0;
+    state.voiceRms = 18;
+    state.voiceRecording = true;
+    state.voiceNotice = hadWarmPreRoll
+      ? "正在以 16kHz S16LE 直采（15s 连说热通道瞬开，已带出 150ms 环形预录首帧）…"
+      : "正在以 16kHz S16LE 直采…";
+    updateVoiceCardDom();
+
     try {
-      state.voiceChunkCount = 0;
-      state.voiceByteCount = 0;
-      state.voiceRms = 18;
-      state.voiceRecording = true;
-      state.voiceNotice = "正在以 16kHz S16LE 直采（已吐出 150ms 环形预录缓冲首帧）…";
-      render();
       await bridge.voice.start(
         (chunk) => {
           state.voiceChunkCount += 1;
           state.voiceByteCount += chunk.byteLength;
-          renderVoiceStatusOnly();
+          updateVoiceCardDom();
         },
         (rms) => {
           state.voiceRms = rms;
-          renderVoiceStatusOnly();
+          updateVoiceCardDom();
         },
       );
+      // If user already released finger while async start() was resolving, immediately stop
+      if (typeof isStillHolding === "function" && !isStillHolding()) {
+        await stopVoiceHold();
+      }
     } catch (err) {
       state.voiceRecording = false;
-      state.voiceNotice = friendlyError(err?.message || "voice_permission_denied");
-      render();
+      state.voiceWarmStandby = false;
+      state.voiceRms = 0;
+      state.voiceNotice = friendlyError(err?.code || err?.message || "voice_permission_denied");
+      updateVoiceCardDom();
     }
   }
 
-  async function stopVoiceHold(event) {
-    event?.preventDefault?.();
+  async function stopVoiceHold() {
     if (!state.voiceRecording) return;
     state.voiceRecording = false;
     try {
       await bridge.voice.stop();
-    } catch {}
+      state.voiceWarmStandby = true;
+      clearWarmStandbyBadgeTimer();
+      warmStandbyBadgeTimer = setTimeout(() => {
+        warmStandbyBadgeTimer = null;
+        if (!state.voiceRecording) {
+          state.voiceWarmStandby = false;
+          updateVoiceCardDom();
+        }
+      }, 15_000);
+    } catch {
+      state.voiceWarmStandby = false;
+    }
     state.voiceRms = 0;
     state.voiceNotice = `已完成采集（共 ${state.voiceChunkCount} 帧 / ${state.voiceByteCount} 字节 16kHz PCM）：样板查询「本月销售签约 ¥186,400，待确认待办 ${DEMO_TODOS.length - state.todoDoneIds.size} 项」。`;
-    render();
-  }
-
-  function renderVoiceStatusOnly() {
-    const fill = document.getElementById("voice-meter-fill");
-    const stats = document.getElementById("voice-live-stats");
-    if (fill) fill.style.width = `${Math.max(6, state.voiceRms)}%`;
-    if (stats) stats.textContent = `${state.voiceChunkCount} 帧 · ${state.voiceByteCount} B`;
+    updateVoiceCardDom();
   }
 
   function renderLoginScreen() {
+    disposeHoldController();
     const ws = state.selectedWorkspace;
+    const needsAccountFieldInBox = Boolean(ws && !state.erpnextUser);
     root.innerHTML = `
       <main class="start-screen" data-testid="neutral-login-screen">
         <header class="brand-bar">
@@ -395,10 +475,26 @@ async function main() {
             <div class="verified-box" data-testid="verified-workspace-box">
               <div class="verified-box-head">
                 <strong>${escapeHtml(ws.displayName)}</strong>
-                <span class="neutral-pill">Ed25519 已验签</span>
+                <span class="neutral-pill">${escapeHtml(ws.badge || "Ed25519 已验签")}</span>
               </div>
               <p class="verified-origin">${escapeHtml(ws.origin)}</p>
               <form class="field-group" id="workspace-login-form" style="margin-top:8px;">
+                ${needsAccountFieldInBox ? `
+                  <label class="field-label">
+                    <span>企业登录账号</span>
+                    <input
+                      id="workspace-account-input"
+                      data-testid="workspace-account-input"
+                      class="field-input"
+                      type="text"
+                      autocomplete="username"
+                      maxlength="128"
+                      placeholder="输入该企业服务器登录账号"
+                      value="${escapeHtml(state.workspaceAccountInput || state.accountInput)}"
+                      required
+                    >
+                  </label>
+                ` : ""}
                 <label class="field-label">
                   <span>登录密码</span>
                   <input
@@ -408,10 +504,11 @@ async function main() {
                     type="password"
                     autocomplete="current-password"
                     placeholder="输入该企业工作台密码"
+                    required
                   >
                 </label>
-                <button type="submit" class="btn btn-primary" ${state.working ? "disabled" : ""}>
-                  登录并进入工作台
+                <button type="submit" data-testid="workspace-login-btn" class="btn btn-primary" ${state.working ? "disabled" : ""}>
+                  ${state.working ? "正在校验登录…" : "登录并进入工作台"}
                 </button>
               </form>
             </div>
@@ -450,7 +547,7 @@ async function main() {
                     value="${escapeHtml(state.qrPayloadInput)}"
                   >
                 </label>
-                <button type="button" id="confirm-qr-btn" class="btn btn-secondary">验证二维码并绑定</button>
+                <button type="button" id="confirm-qr-btn" class="btn btn-secondary">验证二维码并选定工作区</button>
               </div>
             ` : ""}
             <form id="manual-url-form" class="field-group" style="margin-top:4px;">
@@ -468,7 +565,7 @@ async function main() {
                 >
               </label>
               <button type="submit" data-testid="bind-manual-url-btn" class="btn btn-secondary">
-                绑定企业服务器
+                选定企业服务器并登录
               </button>
             </form>
           </div>
@@ -493,7 +590,7 @@ async function main() {
         ${state.errorText ? `<div class="alert-banner" role="alert" data-testid="error-banner">${escapeHtml(state.errorText)}</div>` : ""}
 
         <footer class="start-footer">
-          BizHub BOS · 本地静态安全外壳 · 仅经 HTTPS/WSS 连接你授权的企业服务器
+          BizHub BOS · 本地静态安全引导壳 · 验证登录后同源打开你授权的企业工作台
         </footer>
       </main>
     `;
@@ -502,6 +599,9 @@ async function main() {
       state.accountInput = e.target.value;
     });
     document.getElementById("lookup-form")?.addEventListener("submit", handleAccountLookup);
+    document.getElementById("workspace-account-input")?.addEventListener("input", (e) => {
+      state.workspaceAccountInput = e.target.value;
+    });
     document.getElementById("password-input")?.addEventListener("input", (e) => {
       state.passwordInput = e.target.value;
     });
@@ -529,11 +629,16 @@ async function main() {
   function renderDemoTabContent() {
     if (state.activeTab === "today") {
       const pendingCount = DEMO_TODOS.length - state.todoDoneIds.size;
+      const statsLabel = state.voiceRecording
+        ? `${state.voiceChunkCount} 帧 · ${state.voiceByteCount} B`
+        : state.voiceWarmStandby
+          ? "15s 连说短热待命（150ms 预录）"
+          : "麦克风已关闭 · 按下即开";
       return `
         <section class="voice-card" data-testid="voice-assistant-card">
           <div class="voice-head">
-            <strong>实时语音助手（16kHz 环形缓冲）</strong>
-            <span id="voice-live-stats">${state.voiceWarmed ? "150ms 预热就绪" : "待机就绪"}</span>
+            <strong>实时语音助手（16kHz 原生直采）</strong>
+            <span id="voice-live-stats">${escapeHtml(statsLabel)}</span>
           </div>
           <button
             type="button"
@@ -653,7 +758,7 @@ async function main() {
           <div class="kv-row"><span>当前模式</span><strong>通用商贸离线样板间</strong></div>
           <div class="kv-row"><span>原生运行平台</span><strong>${escapeHtml(bridge.platform)}</strong></div>
           <div class="kv-row"><span>客户端版本</span><strong>v${escapeHtml(bridge.appVersion || APP_VERSION)}</strong></div>
-          <div class="kv-row"><span>语音直采规格</span><strong>16kHz / 1ch / S16LE / 150ms 预录</strong></div>
+          <div class="kv-row"><span>语音直采策略</span><strong>首按开麦 · 15s 连说热持 · 150ms 预录</strong></div>
           <div class="kv-row"><span>信任公钥锚点</span><strong>${escapeHtml(keyShortFp)}</strong></div>
         </div>
         <div style="margin-top:14px;">
@@ -666,6 +771,7 @@ async function main() {
   }
 
   function renderDemoScreen() {
+    disposeHoldController();
     root.innerHTML = `
       <div class="workspace-screen" data-testid="demo-workspace-screen">
         <div class="demo-top-banner">
@@ -714,9 +820,16 @@ async function main() {
 
     const holdBtn = document.getElementById("voice-hold-btn");
     if (holdBtn) {
-      holdBtn.addEventListener("pointerdown", startVoiceHold);
-      holdBtn.addEventListener("pointerup", stopVoiceHold);
-      holdBtn.addEventListener("pointercancel", stopVoiceHold);
+      activeHoldController = bindHoldToTalkButton(holdBtn, {
+        win: window,
+        doc: document,
+        onPressStart: (event, isHolding) => {
+          void startVoiceHold(event, isHolding);
+        },
+        onPressEnd: () => {
+          void stopVoiceHold();
+        },
+      });
     }
 
     for (const btn of root.querySelectorAll(".todo-action-btn")) {
@@ -742,6 +855,9 @@ async function main() {
       tabBtn.addEventListener("click", () => {
         const nextTab = tabBtn.getAttribute("data-tab");
         if (nextTab && nextTab !== state.activeTab) {
+          if (state.activeTab === "today") {
+            releaseDemoVoiceHardware();
+          }
           state.activeTab = nextTab;
           window.scrollTo(0, 0);
           bridge.haptic?.("light");
@@ -751,7 +867,59 @@ async function main() {
     }
   }
 
+  function renderOfflineFallbackScreen() {
+    disposeHoldController();
+    const origin = bridge.getWorkspaceOrigin?.() || state.selectedWorkspace?.origin || "";
+    const hostLabel = origin ? new URL(origin).hostname : "已绑定企业工作区";
+    root.innerHTML = `
+      <main class="start-screen" data-testid="offline-fallback-screen">
+        <header class="brand-bar">
+          <div class="brand-identity">
+            <div class="bos-mark">${bosMarkSvg()}</div>
+            <div class="brand-titles">
+              <strong>BizHub BOS</strong>
+              <span>网络连接暂不可用</span>
+            </div>
+          </div>
+          <span class="neutral-pill">离线保护</span>
+        </header>
+
+        <section class="shell-card">
+          <div class="card-header">
+            <h1>暂时无法连接 ${escapeHtml(hostLabel)}</h1>
+            <p>无法连接该企业服务器，请检查手机网络或服务器状态。你的安全会话仍保存在设备钥匙串中，网络恢复后可直接重连。</p>
+          </div>
+          <div class="kv-list" style="margin-top:12px;">
+            <div class="kv-row"><span>绑定地址</span><strong>${escapeHtml(origin)}</strong></div>
+            <div class="kv-row"><span>同源入口</span><strong>/app/mobile/today</strong></div>
+          </div>
+          <div class="field-group" style="margin-top:14px;">
+            <button type="button" id="retry-workspace-btn" data-testid="retry-workspace-btn" class="btn btn-primary">
+              重试连接企业工作台
+            </button>
+            <button type="button" id="offline-demo-btn" class="btn btn-secondary">
+              先看看离线样板
+            </button>
+            <button type="button" id="offline-switch-btn" data-testid="switch-workspace-btn" class="btn btn-soft">
+              切换企业工作区
+            </button>
+          </div>
+        </section>
+      </main>
+    `;
+
+    document.getElementById("retry-workspace-btn")?.addEventListener("click", () => {
+      bridge.haptic?.("light");
+      void bridge.reconnectWorkspace?.();
+    });
+    document.getElementById("offline-demo-btn")?.addEventListener("click", openDemoMode);
+    document.getElementById("offline-switch-btn")?.addEventListener("click", () => {
+      void bridge.switchWorkspace?.();
+    });
+  }
+
   function renderConnectedScreen() {
+    disposeHoldController();
     const origin = bridge.getWorkspaceOrigin?.() || state.selectedWorkspace?.origin || "";
     const title = state.selectedWorkspace?.displayName || (origin ? new URL(origin).hostname : "已连接工作区");
     root.innerHTML = `
@@ -770,14 +938,17 @@ async function main() {
         <section class="shell-card">
           <div class="card-header">
             <h1>${escapeHtml(title)}</h1>
-            <p>已通过安全存储绑定企业服务器地址，原生语音桥（16kHz S16LE）与安全请求通道已就绪。</p>
+            <p>已通过硬件钥匙串绑定企业同源会话，原生语音桥（16kHz S16LE · 15s 短热保持）已就绪。</p>
           </div>
           <div class="kv-list" style="margin-top:14px;">
             <div class="kv-row"><span>企业服务器</span><strong>${escapeHtml(origin)}</strong></div>
-            <div class="kv-row"><span>手机工作台入口</span><strong>/mobile/today</strong></div>
+            <div class="kv-row"><span>同源手机端入口</span><strong>/app/mobile/today</strong></div>
             <div class="kv-row"><span>运行平台</span><strong>${escapeHtml(bridge.platform)}</strong></div>
           </div>
-          <div class="field-group">
+          <div class="field-group" style="margin-top:14px;">
+            <button type="button" id="open-workspace-now-btn" class="btn btn-primary">
+              进入企业手机工作台
+            </button>
             <button type="button" id="switch-workspace-btn" data-testid="switch-workspace-btn" class="btn btn-secondary">
               切换企业工作区
             </button>
@@ -786,6 +957,9 @@ async function main() {
       </main>
     `;
 
+    document.getElementById("open-workspace-now-btn")?.addEventListener("click", () => {
+      void bridge.reconnectWorkspace?.();
+    });
     document.getElementById("switch-workspace-btn")?.addEventListener("click", () => {
       void bridge.switchWorkspace?.();
     });
@@ -794,6 +968,8 @@ async function main() {
   function render() {
     if (state.mode === "demo") {
       renderDemoScreen();
+    } else if (state.mode === "offline") {
+      renderOfflineFallbackScreen();
     } else if (state.mode === "connected") {
       renderConnectedScreen();
     } else {
@@ -804,4 +980,6 @@ async function main() {
   render();
 }
 
-void main();
+if (typeof document !== "undefined" && document.getElementById("app")) {
+  void main();
+}

@@ -5,7 +5,7 @@ import { createRequire } from "node:module";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import * as ed25519 from "@noble/ed25519";
+import * as ed25519 from "../www/vendor/noble-ed25519.js";
 
 import {
   DIRECTORY_CONFIG_SCHEMA,

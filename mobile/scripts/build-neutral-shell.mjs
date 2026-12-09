@@ -1,4 +1,4 @@
-import { copyFile, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, readFile, rm } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -9,7 +9,11 @@ const SRC_DIR = path.join(MOBILE_ROOT, "src");
 const WWW_DIR = path.join(MOBILE_ROOT, "www");
 
 export async function buildNeutralShell() {
-  // Preserve www/app if an external generic frontend bundle was previously synced, rebuild shell root cleanly
+  // Keep www/ purely as the lightweight customer-neutral guide shell + offline 4-tab commercial demo.
+  // Never embed cross-origin remote business frontend copies under www/app/.
+  await rm(path.join(WWW_DIR, "app"), { recursive: true, force: true });
+  await rm(path.join(WWW_DIR, "bridge-autoload.js"), { force: true });
+
   await mkdir(WWW_DIR, { recursive: true });
   await mkdir(path.join(WWW_DIR, "config"), { recursive: true });
   await mkdir(path.join(WWW_DIR, "vendor"), { recursive: true });
@@ -20,6 +24,8 @@ export async function buildNeutralShell() {
     "shell-app.js",
     "native-bridge.js",
     "workspace-discovery.js",
+    "workspace-session.js",
+    "hold-to-talk.js",
     "voice-ring-buffer.js",
     "demo-data.js",
   ];
@@ -45,17 +51,6 @@ export async function buildNeutralShell() {
   // Copy audited zero-dependency @noble/ed25519 ESM fallback for WebViews without WebCrypto Ed25519
   const noblePath = path.join(MOBILE_ROOT, "node_modules", "@noble", "ed25519", "index.js");
   await copyFile(noblePath, path.join(WWW_DIR, "vendor", "noble-ed25519.js"));
-
-  // Emit standalone early-boot bridge injector script for synced generic frontend pages (/app/index.html)
-  const bootInjector = `import { installBizHubNativeBridge } from "../native-bridge.js";
-installBizHubNativeBridge(window, {
-  appVersion: "0.1.0",
-  onWorkspaceSwitched: () => {
-    window.location.replace("../index.html");
-  },
-});
-`;
-  await writeFile(path.join(WWW_DIR, "bridge-autoload.js"), bootInjector, "utf8");
 
   const trustRaw = await readFile(path.join(WWW_DIR, "config", "trusted-connection-keys.json"), "utf8");
   const trustJson = JSON.parse(trustRaw);

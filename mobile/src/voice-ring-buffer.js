@@ -3,6 +3,7 @@ export const VOICE_CHANNELS = 1;
 export const VOICE_BYTES_PER_SAMPLE = 2; // 16-bit S16LE
 export const PRE_ROLL_MS = 150;
 export const CHUNK_MS = 100;
+export const WARM_HOLD_MS = 15_000; // 15s post-release rapid follow-up warm hold window
 
 export const PRE_ROLL_SAMPLES = (VOICE_SAMPLE_RATE * PRE_ROLL_MS) / 1000; // 2,400 samples
 export const PRE_ROLL_BYTES = PRE_ROLL_SAMPLES * VOICE_BYTES_PER_SAMPLE; // 4,800 bytes
@@ -11,8 +12,8 @@ export const CHUNK_BYTES = CHUNK_SAMPLES * VOICE_BYTES_PER_SAMPLE; // 3,200 byte
 
 /**
  * Fixed-capacity circular byte buffer aligned to 16-bit S16LE PCM samples.
- * Continuously retains the most recent `capacityBytes` (default 4,800 bytes = 150ms @ 16kHz)
- * so pressing hold-to-talk never clips the opening consonant or syllable.
+ * Retains the most recent `capacityBytes` (default 4,800 bytes = 150ms @ 16kHz)
+ * during the 15-second rapid follow-up warm window so quick re-presses never clip the first syllable.
  */
 export class PcmRingBuffer {
   constructor(capacityBytes = PRE_ROLL_BYTES) {
@@ -136,47 +137,73 @@ export function downsampleFloat32ToInt16Pcm(inputSamples, inputSampleRate, targe
 }
 
 /**
- * Stateful 16kHz voice capture controller implementing the exact native bridge lifecycle:
- * - warmup(): continuously rolls the latest 150ms (4,800B) in PcmRingBuffer
- * - start(onPcmChunk, onLevel): flushes pre-roll first, then emits 100ms (3,200B) ArrayBuffer chunks
- * - stop(): flushes residual tail bytes and returns to warmed pre-roll standby
- * - release(): tears down buffers and returns to idle (also invoked on app backgrounding)
+ * Stateful 16kHz voice capture controller implementing the first-press + 15s short warm-hold lifecycle:
+ * - Never opens mic on page mount (`idle` until first `start()`);
+ * - `start(onPcmChunk, onLevel)`: cancels any 15s idle timer, triggers light haptic, drains 150ms pre-roll
+ *   (when re-pressed within the 15s warm window), and emits 100ms (3,200B) ArrayBuffer chunks in strict order;
+ * - `stop()`: flushes residual tail bytes, enters 15s `warmed` standby rolling 150ms pre-roll in memory,
+ *   and schedules automatic `release()` + `onAutoRelease()` after `warmHoldMs` (15,000ms);
+ * - `release()`: immediately cancels timers, clears buffers, and returns to `idle` (invoked on 15s timeout,
+ *   drawer close / component unmount, page switch, or app backgrounding).
  */
 export class VoiceStreamSession {
   constructor({
     preRollBytes = PRE_ROLL_BYTES,
     chunkBytes = CHUNK_BYTES,
+    warmHoldMs = WARM_HOLD_MS,
     onHaptic,
+    onAutoRelease,
+    setTimer = (fn, ms) => setTimeout(fn, ms),
+    clearTimer = (id) => clearTimeout(id),
   } = {}) {
     this.ringBuffer = new PcmRingBuffer(preRollBytes);
     this.chunkBytes = chunkBytes;
+    this.warmHoldMs = warmHoldMs;
     this.onHaptic = typeof onHaptic === "function" ? onHaptic : () => {};
+    this.onAutoRelease = typeof onAutoRelease === "function" ? onAutoRelease : null;
+    this.setTimer = setTimer;
+    this.clearTimer = clearTimer;
     this.state = "idle"; // 'idle' | 'warmed' | 'streaming'
     this.pendingBuffer = new Uint8Array(0);
     this.onPcmChunk = null;
     this.onLevel = null;
+    this.warmHoldTimer = null;
   }
 
-  warmup() {
-    if (this.state === "idle") {
-      this.ringBuffer.clear();
-      this.pendingBuffer = new Uint8Array(0);
-      this.state = "warmed";
+  #cancelWarmHoldTimer() {
+    if (this.warmHoldTimer !== null) {
+      this.clearTimer(this.warmHoldTimer);
+      this.warmHoldTimer = null;
     }
-    return { ok: true };
+  }
+
+  #scheduleWarmHoldExpiry() {
+    this.#cancelWarmHoldTimer();
+    if (!(this.warmHoldMs > 0)) {
+      this.release();
+      this.onAutoRelease?.();
+      return;
+    }
+    this.warmHoldTimer = this.setTimer(() => {
+      this.warmHoldTimer = null;
+      if (this.state !== "streaming") {
+        this.release();
+        this.onAutoRelease?.();
+      }
+    }, this.warmHoldMs);
+    this.warmHoldTimer?.unref?.();
   }
 
   start(onPcmChunk, onLevel) {
     if (typeof onPcmChunk !== "function") {
       throw new Error("voice_on_pcm_chunk_required");
     }
-    if (this.state === "idle") {
-      this.warmup();
-    }
+    this.#cancelWarmHoldTimer();
     this.onHaptic("light");
     this.onPcmChunk = onPcmChunk;
     this.onLevel = typeof onLevel === "function" ? onLevel : null;
-    const preRoll = this.ringBuffer.drain();
+    const preRoll = this.state === "warmed" ? this.ringBuffer.drain() : new Uint8Array(0);
+    this.ringBuffer.clear();
     this.pendingBuffer = preRoll;
     this.state = "streaming";
     this.#emitFullChunks();
@@ -218,9 +245,11 @@ export class VoiceStreamSession {
     this.onLevel = null;
     this.ringBuffer.clear();
     this.state = "warmed";
+    this.#scheduleWarmHoldExpiry();
   }
 
   release() {
+    this.#cancelWarmHoldTimer();
     this.pendingBuffer = new Uint8Array(0);
     this.ringBuffer.clear();
     this.onPcmChunk = null;
