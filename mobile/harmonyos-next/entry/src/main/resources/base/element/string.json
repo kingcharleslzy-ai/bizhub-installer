@@ -1,0 +1,20 @@
+{
+  "string": [
+    {
+      "name": "app_name",
+      "value": "BizHub BOS"
+    },
+    {
+      "name": "EntryAbility_desc",
+      "value": "BizHub BOS 通用企业手机工作台"
+    },
+    {
+      "name": "EntryAbility_label",
+      "value": "BizHub BOS"
+    },
+    {
+      "name": "mic_permission_reason",
+      "value": "用于按住说话实时语音查询经营数据与回复工作待办"
+    }
+  ]
+}
