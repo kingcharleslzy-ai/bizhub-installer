@@ -4,7 +4,6 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { DEMO_LEDGER_ITEMS, DEMO_METRICS, DEMO_TODOS, DEMO_WORKSPACE_META } from "../src/demo-data.js";
 import {
   applyResolvedWorkspaces,
   renderSelectedWorkspaceSectionHtml,
@@ -15,7 +14,7 @@ const TEST_DIR = path.dirname(fileURLToPath(import.meta.url));
 const MOBILE_ROOT = path.resolve(TEST_DIR, "..");
 const WWW_DIR = path.join(MOBILE_ROOT, "www");
 
-test("built neutral mobile shell stays pure lightweight guide + 4-tab demo without cross-origin www/app bundle", async () => {
+test("built neutral mobile shell stays pure lightweight cloud guide without cross-origin www/app bundle", async () => {
   assert.equal(existsSync(path.join(WWW_DIR, "app")), false);
   assert.equal(existsSync(path.join(WWW_DIR, "bridge-autoload.js")), false);
   assert.equal(existsSync(path.join(WWW_DIR, "workspace-session.js")), true);
@@ -39,10 +38,6 @@ test("built neutral mobile shell stays pure lightweight guide + 4-tab demo witho
     "manual-url-details",
     "scan-qr-btn",
     "manual-url-input",
-    "enter-demo-btn",
-    "demo-workspace-screen",
-    "demo-tab-bar",
-    "voice-hold-btn",
     "offline-fallback-screen",
     "retry-workspace-btn",
   ]) {
@@ -50,12 +45,6 @@ test("built neutral mobile shell stays pure lightweight guide + 4-tab demo witho
   }
 
   assert.ok(stylesCss.includes("overflow-x: hidden"));
-  assert.ok(stylesCss.includes("grid-template-columns: repeat(4, minmax(0, 1fr))"));
-
-  assert.equal(DEMO_WORKSPACE_META.tabCount, 4);
-  assert.ok(DEMO_TODOS.length >= 3);
-  assert.ok(DEMO_LEDGER_ITEMS.length >= 4);
-  assert.equal(DEMO_METRICS.length, 4);
 });
 
 test("single resolved workspace auto-selects directly while 2..8 workspaces render selectable BOS radio list and switch target workspace", () => {

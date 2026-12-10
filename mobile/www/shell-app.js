@@ -1,5 +1,4 @@
 import * as ed25519 from "./vendor/noble-ed25519.js";
-import { bindHoldToTalkButton } from "./hold-to-talk.js";
 import { installBizHubNativeBridge } from "./native-bridge.js";
 import { canScanWithCamera, decodeQrFromImageFile, startQrCamera } from "./qr-camera.js";
 import {
@@ -9,20 +8,8 @@ import {
   resolveAccountWorkspaces,
 } from "./workspace-discovery.js";
 import { buildWorkspaceMobileUrl, friendlyError } from "./workspace-session.js";
-import {
-  DEMO_ACTIVITY,
-  DEMO_ASK_SUGGESTIONS,
-  DEMO_LEDGER_ITEMS,
-  DEMO_METRICS,
-  DEMO_STOCK_BARS,
-  DEMO_TODOS,
-  DEMO_WORKSPACE_META,
-} from "./demo-data.js";
 
 const APP_VERSION = "0.1.0";
-const DEMO_TABS = ["today", "todo", "ask", "business"];
-const VOICE_CANCEL_SLIDE_PX = 64;
-const VOICE_WAVE_BARS = 9;
 
 async function loadJsonConfig(url, fallback) {
   try {
@@ -56,35 +43,14 @@ function bosMarkSvg() {
 }
 
 const ICON_PATHS = {
-  today: '<path d="M3 10.5 12 4l9 6.5V20a1 1 0 0 1-1 1h-5v-6h-6v6H4a1 1 0 0 1-1-1z"/>',
-  todo: '<rect x="4" y="3.5" width="16" height="17" rx="2.5"/><path d="m8.5 12 2.5 2.5 4.5-5"/>',
-  ask: '<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21"/>',
-  business: '<path d="M4 20V10M10 20V4M16 20v-7M21 20H3"/>',
-  chevron: '<path d="m9 6 6 6-6 6"/>',
   chevronDown: '<path d="m6 9 6 6 6-6"/>',
   qr: '<path d="M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h2v2h-2zM18 18h2v2h-2zM14 18h2M18 14h2"/>',
   check: '<path d="m5 12.5 4.5 4.5L19 7.5"/>',
   cloudOff: '<path d="M3 3l18 18M8.5 6.4A6 6 0 0 1 17.7 10H18a4 4 0 0 1 2.4 7.2M16 18H7a5 5 0 0 1-1.7-9.7"/>',
-  mic: '<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21"/>',
-  arrowUp: '<path d="M12 19V5M6 11l6-6 6 6"/>',
 };
 
 function icon(name, className = "icon") {
   return `<svg class="${className}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICON_PATHS[name] || ""}</svg>`;
-}
-
-function formatTodayLabel(date = new Date()) {
-  try {
-    return new Intl.DateTimeFormat("zh-CN", { month: "long", day: "numeric", weekday: "short" }).format(date);
-  } catch {
-    return "";
-  }
-}
-
-function demoTabFromHash(hash) {
-  const match = /^#\/demo\/([a-z]+)$/.exec(String(hash || ""));
-  if (!match) return null;
-  return DEMO_TABS.includes(match[1]) ? match[1] : "today";
 }
 
 export { friendlyError };
@@ -383,9 +349,7 @@ async function main() {
   ]);
 
   const state = {
-    mode: "login", // 'login' | 'demo' | 'offline' | 'connected'
-    activeTab: "today", // 'today' | 'todo' | 'ask' | 'business'
-    ledgerFilter: "all",
+    mode: "login", // 'login' | 'offline' | 'connected'
     accountInput: "",
     accountSha256Preview: "",
     manualUrlInput: "",
@@ -397,47 +361,11 @@ async function main() {
     errorText: "",
     resolvedWorkspaces: [],
     selectedWorkspace: null,
-    todoDoneIds: new Set(),
-    sheetTodoId: null,
-    askHistory: [],
-    voiceWarmStandby: false,
-    voiceRecording: false,
-    voiceCancelArmed: false,
-    voiceStartY: null,
-    voiceRms: 0,
-    voiceChunkCount: 0,
-    voiceByteCount: 0,
-    voiceNotice: "",
   };
-
-  let activeHoldController = null;
-  let sheetKeyHandler = null;
-
-  function disposeHoldController() {
-    if (activeHoldController) {
-      activeHoldController.dispose();
-      activeHoldController = null;
-    }
-  }
-
-  function detachSheetKeyHandler() {
-    if (sheetKeyHandler) {
-      document.removeEventListener("keydown", sheetKeyHandler);
-      sheetKeyHandler = null;
-    }
-  }
-
-  function pendingTodoCount() {
-    return DEMO_TODOS.filter((todo) => !state.todoDoneIds.has(todo.id)).length;
-  }
-
-  let voiceHoldActions = null;
 
   const bridge = installBizHubNativeBridge(window, {
     appVersion: APP_VERSION,
     onWorkspaceSwitched: () => {
-      disposeHoldController();
-      voiceHoldActions?.releaseVoiceHardware();
       state.mode = "login";
       state.resolvedWorkspaces = [];
       state.selectedWorkspace = null;
@@ -465,20 +393,15 @@ async function main() {
   }
 
   const existingOrigin = bridge.getWorkspaceOrigin?.() || "";
-  const hashTab = demoTabFromHash(window.location.hash);
   if (existingOrigin) {
     if (window.location.search.includes("offline=1")) {
-      state.mode = hashTab ? "demo" : "offline";
-      if (hashTab) state.activeTab = hashTab;
+      state.mode = "offline";
     } else if (!window.location.search.includes("stay_shell=1")) {
       window.location.replace(buildWorkspaceMobileUrl(existingOrigin));
       return;
     } else {
       state.mode = "connected";
     }
-  } else if (hashTab) {
-    state.mode = "demo";
-    state.activeTab = hashTab;
   }
 
   async function enterWorkspace(origin) {
@@ -665,137 +588,6 @@ async function main() {
     void handleQrBind();
   }
 
-  function setDemoHash(tab) {
-    window.history.replaceState(null, "", `${window.location.search}#/demo/${tab}`);
-  }
-
-  function openDemoMode() {
-    // Do NOT open microphone on page entry: mic only activates on actual press-and-hold!
-    state.errorText = "";
-    state.mode = "demo";
-    state.activeTab = "today";
-    state.sheetTodoId = null;
-    state.voiceWarmStandby = false;
-    state.voiceRecording = false;
-    setDemoHash("today");
-    window.scrollTo(0, 0);
-    bridge.haptic?.("light");
-    render();
-  }
-
-  function releaseDemoVoiceHardware() {
-    disposeHoldController();
-    voiceHoldActions?.releaseVoiceHardware();
-  }
-
-  function exitDemoMode() {
-    releaseDemoVoiceHardware();
-    detachSheetKeyHandler();
-    state.sheetTodoId = null;
-    state.todoDoneIds = new Set();
-    state.askHistory = [];
-    state.voiceNotice = "";
-    state.mode = bridge.getWorkspaceOrigin?.() && window.location.search.includes("offline=1")
-      ? "offline"
-      : "login";
-    window.history.replaceState(null, "", window.location.search || "#/");
-    window.scrollTo(0, 0);
-    render();
-  }
-
-  function voiceWaveHeights() {
-    const level = state.voiceRecording ? Math.max(10, Math.min(100, state.voiceRms)) : 0;
-    const shape = [0.35, 0.55, 0.8, 0.95, 1, 0.95, 0.8, 0.55, 0.35];
-    return shape.slice(0, VOICE_WAVE_BARS).map((factor, index) => {
-      const jitter = state.voiceRecording ? ((state.voiceChunkCount + index * 3) % 5) * 0.06 : 0;
-      return Math.round(Math.max(12, Math.min(100, level * (factor + jitter))));
-    });
-  }
-
-  function voiceStatusText() {
-    if (state.voiceRecording) return "";
-    if (state.voiceWarmStandby) return "可以接着说";
-    return "";
-  }
-
-  /**
-   * Updates the voice dock and recording overlay in place without re-creating `#voice-hold-btn`,
-   * preserving pointer capture and element identity throughout the hold gesture.
-   */
-  function updateVoiceDom() {
-    const holdBtn = document.getElementById("voice-hold-btn");
-    if (holdBtn) {
-      holdBtn.classList.toggle("recording", state.voiceRecording);
-      holdBtn.classList.toggle("cancel", state.voiceRecording && state.voiceCancelArmed);
-      const label = holdBtn.querySelector(".voice-hold-label");
-      if (label) {
-        label.textContent = state.voiceRecording
-          ? (state.voiceCancelArmed ? "松开 取消" : "松开 发送")
-          : "按住 说话";
-      }
-    }
-    const overlay = document.getElementById("voice-overlay");
-    if (overlay) {
-      overlay.classList.toggle("show", state.voiceRecording);
-      overlay.classList.toggle("cancel", state.voiceRecording && state.voiceCancelArmed);
-      overlay.setAttribute("aria-hidden", state.voiceRecording ? "false" : "true");
-      const title = overlay.querySelector(".voice-overlay-title");
-      if (title) {
-        title.textContent = state.voiceCancelArmed ? "松开手指，取消发送" : "正在听…";
-      }
-      const hint = overlay.querySelector(".voice-overlay-hint");
-      if (hint) {
-        hint.textContent = state.voiceCancelArmed ? "下滑回来可继续说" : "松开发送 · 上滑取消";
-      }
-      const heights = voiceWaveHeights();
-      overlay.querySelectorAll(".voice-wave i").forEach((bar, index) => {
-        bar.style.height = `${heights[index] ?? 12}%`;
-      });
-    }
-    const stats = document.getElementById("voice-live-stats");
-    if (stats) {
-      stats.textContent = voiceStatusText();
-    }
-    const notice = document.querySelector('[data-testid="voice-notice"]');
-    if (notice) {
-      notice.textContent = state.voiceNotice;
-    }
-  }
-
-  function handleVoiceMove(event) {
-    if (!state.voiceRecording || state.voiceStartY === null) return;
-    const clientY = typeof event?.clientY === "number" ? event.clientY : state.voiceStartY;
-    const armed = state.voiceStartY - clientY > VOICE_CANCEL_SLIDE_PX;
-    if (armed !== state.voiceCancelArmed) {
-      state.voiceCancelArmed = armed;
-      if (armed) bridge.haptic?.("warning");
-      updateVoiceDom();
-    }
-  }
-
-  function appendAskAnswer(question, answer) {
-    state.askHistory.push({ question, answer });
-    if (state.askHistory.length > 6) state.askHistory.shift();
-  }
-
-  function sampleTodoAnswer() {
-    const pending = pendingTodoCount();
-    return pending > 0
-      ? `还有 ${pending} 件等你处理，最早的是「${DEMO_TODOS.find((t) => !state.todoDoneIds.has(t.id))?.title ?? ""}」。本月销售 ¥186,400。`
-      : "待办都处理完了。本月销售 ¥186,400，待收货款 ¥38,000。";
-  }
-
-  voiceHoldActions = createVoiceHoldActions({
-    state,
-    bridge,
-    onUpdateVoiceDom: updateVoiceDom,
-    onVoiceCompleted: (seconds) => {
-      appendAskAnswer(`语音 ${seconds} 秒`, sampleTodoAnswer());
-      renderAskConversationOnly();
-    },
-  });
-  const { startVoiceHold, stopVoiceHold } = voiceHoldActions;
-
   /* ---------- Start (login) screen ---------- */
 
   function renderManualSection() {
@@ -857,8 +649,6 @@ async function main() {
   }
 
   function renderLoginScreen() {
-    disposeHoldController();
-    detachSheetKeyHandler();
     const hasMultiChoices = state.resolvedWorkspaces.length > 1 && Boolean(state.selectedWorkspace);
     const heroSubtitle = hasMultiChoices
       ? `找到 ${state.resolvedWorkspaces.length} 家企业，选好后直接前往该企业登录页`
@@ -921,15 +711,6 @@ async function main() {
 
         <div class="alt-entries">
           ${renderManualSection()}
-          <button
-            type="button"
-            id="enter-demo-btn"
-            data-testid="enter-demo-btn"
-            class="btn btn-outline"
-          >
-            先看看样板
-          </button>
-          <p class="alt-note">没有账号也能看：用示例商贸公司的数据体验今天、待办、问、经营。</p>
         </div>
 
         <footer class="start-footer">仅保存企业网址，账号和密码在企业自己的页面输入</footer>
@@ -976,438 +757,6 @@ async function main() {
       state.manualUrlInput = e.target.value;
     });
     document.getElementById("manual-url-form")?.addEventListener("submit", handleManualBind);
-    document.getElementById("enter-demo-btn")?.addEventListener("click", openDemoMode);
-  }
-
-  /* ---------- Demo workspace (4 tabs) ---------- */
-
-  function renderPageHead(title, meta) {
-    return `
-      <div class="page-head">
-        <h1>${escapeHtml(title)}</h1>
-        ${meta ? `<span>${escapeHtml(meta)}</span>` : ""}
-      </div>
-    `;
-  }
-
-  function renderTodoRow(todo) {
-    const isDone = state.todoDoneIds.has(todo.id);
-    return `
-      <li>
-        <button type="button" class="list-row todo-row ${isDone ? "is-done" : ""}" data-open-todo="${escapeHtml(todo.id)}" data-testid="todo-card-${escapeHtml(todo.id)}">
-          <span class="row-main">
-            <span class="row-kicker tone-${isDone ? "done" : escapeHtml(todo.tagTone)}">${escapeHtml(isDone ? todo.doneLabel : todo.tag)}</span>
-            <strong class="row-title">${escapeHtml(todo.title)}</strong>
-            <span class="row-sub">${escapeHtml(todo.party)} · ${escapeHtml(todo.when)}</span>
-          </span>
-          ${icon("chevron", "icon row-chevron")}
-        </button>
-      </li>
-    `;
-  }
-
-  function renderTodayTab() {
-    const pending = pendingTodoCount();
-    const pendingTodos = DEMO_TODOS.filter((todo) => !state.todoDoneIds.has(todo.id));
-    const sales = DEMO_METRICS[0];
-    const receivable = DEMO_METRICS[3];
-    return `
-      ${renderPageHead("今天", formatTodayLabel())}
-      <section class="summary-strip" aria-label="今日概况">
-        <button type="button" class="summary-cell" data-goto-tab="todo">
-          <span>要你处理</span>
-          <strong class="num">${pending}<small>项</small></strong>
-        </button>
-        <button type="button" class="summary-cell" data-goto-tab="business">
-          <span>${escapeHtml(sales.label)}</span>
-          <strong class="num">${escapeHtml(sales.value)}</strong>
-        </button>
-        <button type="button" class="summary-cell" data-goto-tab="business">
-          <span>${escapeHtml(receivable.label)}</span>
-          <strong class="num">${escapeHtml(receivable.value)}</strong>
-        </button>
-      </section>
-
-      <section class="list-section" aria-labelledby="today-todo-heading">
-        <div class="section-head">
-          <h2 id="today-todo-heading">要你处理</h2>
-          ${pending > 0 ? `<button type="button" class="link-btn" data-goto-tab="todo">全部 ${pending} 项</button>` : ""}
-        </div>
-        ${pendingTodos.length > 0 ? `
-          <ul class="list">${pendingTodos.slice(0, 2).map(renderTodoRow).join("")}</ul>
-        ` : `<p class="empty-note">都处理完了</p>`}
-      </section>
-
-      <section class="list-section" aria-labelledby="today-activity-heading">
-        <div class="section-head">
-          <h2 id="today-activity-heading">今日动态</h2>
-        </div>
-        <ul class="list">
-          ${DEMO_ACTIVITY.map((entry) => `
-            <li class="list-row static-row">
-              <span class="activity-time num">${escapeHtml(entry.time)}</span>
-              <span class="activity-text">${escapeHtml(entry.text)}</span>
-            </li>
-          `).join("")}
-        </ul>
-      </section>
-    `;
-  }
-
-  function renderTodoTab() {
-    const pending = pendingTodoCount();
-    const pendingTodos = DEMO_TODOS.filter((todo) => !state.todoDoneIds.has(todo.id));
-    const doneTodos = DEMO_TODOS.filter((todo) => state.todoDoneIds.has(todo.id));
-    return `
-      ${renderPageHead("待办", pending > 0 ? `还有 ${pending} 项` : "都处理完了")}
-      <section class="list-section">
-        ${pendingTodos.length > 0 ? `<ul class="list">${pendingTodos.map(renderTodoRow).join("")}</ul>` : `<p class="empty-note">没有要你处理的事</p>`}
-      </section>
-      ${doneTodos.length > 0 ? `
-        <section class="list-section" aria-labelledby="todo-done-heading">
-          <div class="section-head"><h2 id="todo-done-heading">今天已处理</h2></div>
-          <ul class="list">${doneTodos.map(renderTodoRow).join("")}</ul>
-        </section>
-      ` : ""}
-    `;
-  }
-
-  function renderAskConversation() {
-    if (state.askHistory.length === 0) {
-      return `
-        <section class="list-section ask-suggest" aria-labelledby="ask-suggest-heading">
-          <div class="section-head"><h2 id="ask-suggest-heading">可以这样问</h2></div>
-          <ul class="list">
-            ${DEMO_ASK_SUGGESTIONS.map((item) => `
-              <li>
-                <button type="button" class="list-row suggest-row" data-ask-id="${escapeHtml(item.id)}">
-                  <span class="row-title">${escapeHtml(item.question)}</span>
-                  ${icon("chevron", "icon row-chevron")}
-                </button>
-              </li>
-            `).join("")}
-          </ul>
-        </section>
-      `;
-    }
-    return `
-      <section class="chat" aria-live="polite">
-        ${state.askHistory.map((entry) => `
-          <div class="chat-q"><span>${escapeHtml(entry.question)}</span></div>
-          <div class="chat-a"><p>${escapeHtml(entry.answer)}</p></div>
-        `).join("")}
-      </section>
-      <div class="chip-row" aria-label="接着问">
-        ${DEMO_ASK_SUGGESTIONS.map((item) => `
-          <button type="button" class="chip" data-ask-id="${escapeHtml(item.id)}">${escapeHtml(item.question)}</button>
-        `).join("")}
-      </div>
-    `;
-  }
-
-  function renderAskTab() {
-    return `
-      ${renderPageHead("问", "按住说话，查经营数据或批复待办")}
-      <div id="ask-conversation">${renderAskConversation()}</div>
-    `;
-  }
-
-  function renderVoiceDock() {
-    const heights = voiceWaveHeights();
-    return `
-      <div class="voice-overlay ${state.voiceRecording ? "show" : ""}" id="voice-overlay" aria-hidden="${state.voiceRecording ? "false" : "true"}" role="status">
-        <div class="voice-overlay-card">
-          <div class="voice-wave" aria-hidden="true">
-            ${heights.map((h) => `<i style="height:${h}%"></i>`).join("")}
-          </div>
-          <strong class="voice-overlay-title">正在听…</strong>
-          <span class="voice-overlay-hint">松开发送 · 上滑取消</span>
-          <span class="voice-cancel-cue" aria-hidden="true">${icon("arrowUp", "icon icon-xs")}</span>
-        </div>
-      </div>
-      <section class="voice-dock" data-testid="voice-assistant-card" aria-label="按住说话">
-        <p class="voice-notice" data-testid="voice-notice">${escapeHtml(state.voiceNotice)}</p>
-        <span class="voice-status" id="voice-live-stats">${escapeHtml(voiceStatusText())}</span>
-        <button
-          type="button"
-          id="voice-hold-btn"
-          data-testid="voice-hold-btn"
-          class="voice-hold-btn ${state.voiceRecording ? "recording" : ""}"
-          aria-label="按住说话，查经营数据或批复待办"
-        >
-          ${icon("mic", "icon")}
-          <span class="voice-hold-label">${state.voiceRecording ? "松开 发送" : "按住 说话"}</span>
-        </button>
-      </section>
-    `;
-  }
-
-  function renderBusinessTab() {
-    const items = DEMO_LEDGER_ITEMS.filter(
-      (item) => state.ledgerFilter === "all" || item.kind === state.ledgerFilter,
-    );
-    const filters = [
-      ["all", "全部"],
-      ["sales", "销售"],
-      ["procurement", "采购"],
-    ];
-    return `
-      ${renderPageHead("经营", "本月")}
-      <section class="metric-grid" aria-label="本月经营">
-        ${DEMO_METRICS.map((m) => `
-          <div class="metric-cell">
-            <span>${escapeHtml(m.label)}</span>
-            <strong class="num">${escapeHtml(m.value)}</strong>
-            <small>${escapeHtml(m.trend)}</small>
-          </div>
-        `).join("")}
-      </section>
-
-      <section class="list-section" aria-labelledby="ledger-heading">
-        <div class="section-head">
-          <h2 id="ledger-heading">最近单据</h2>
-          <div class="segmented" role="group" aria-label="单据类型">
-            ${filters.map(([key, label]) => `
-              <button type="button" class="seg-btn ${state.ledgerFilter === key ? "active" : ""}" data-filter="${key}" aria-pressed="${state.ledgerFilter === key ? "true" : "false"}">${label}</button>
-            `).join("")}
-          </div>
-        </div>
-        <ul class="list">
-          ${items.map((item) => `
-            <li class="list-row ledger-row">
-              <span class="row-main">
-                <strong class="row-title">${escapeHtml(item.party)}</strong>
-                <span class="row-sub">${escapeHtml(item.itemSummary)}</span>
-                <span class="row-meta">${escapeHtml(item.kindLabel)} · ${escapeHtml(item.date)} · ${escapeHtml(item.id)}</span>
-              </span>
-              <span class="row-side">
-                <strong class="num">${escapeHtml(item.amount)}</strong>
-                <span>${escapeHtml(item.status)}</span>
-              </span>
-            </li>
-          `).join("")}
-        </ul>
-      </section>
-
-      <section class="list-section" aria-labelledby="stock-heading">
-        <div class="section-head"><h2 id="stock-heading">重点库存</h2></div>
-        <ul class="list">
-          ${DEMO_STOCK_BARS.map((bar) => `
-            <li class="list-row stock-row">
-              <span class="stock-line">
-                <span class="row-title">${escapeHtml(bar.name)}<small> · ${escapeHtml(bar.location)}</small></span>
-                <strong class="num">${escapeHtml(bar.qty)}</strong>
-              </span>
-              <span class="stock-track" aria-hidden="true"><i style="width:${Number(bar.percent)}%"></i></span>
-            </li>
-          `).join("")}
-        </ul>
-      </section>
-    `;
-  }
-
-  function renderTodoSheet() {
-    const todo = DEMO_TODOS.find((t) => t.id === state.sheetTodoId);
-    if (!todo) return "";
-    const isDone = state.todoDoneIds.has(todo.id);
-    return `
-      <div class="sheet-scrim" id="sheet-scrim" data-testid="todo-sheet-scrim"></div>
-      <section class="sheet" role="dialog" aria-modal="true" aria-labelledby="sheet-title" data-testid="todo-sheet">
-        <span class="sheet-grabber" aria-hidden="true"></span>
-        <span class="row-kicker tone-${isDone ? "done" : escapeHtml(todo.tagTone)}">${escapeHtml(isDone ? todo.doneLabel : todo.tag)}</span>
-        <h2 id="sheet-title">${escapeHtml(todo.title)}</h2>
-        <p class="sheet-party">${escapeHtml(todo.party)} · ${escapeHtml(todo.when)}</p>
-        <p class="sheet-detail">${escapeHtml(todo.detail)}</p>
-        <dl class="fact-list">
-          ${todo.facts.map((fact) => `
-            <div class="fact-row"><dt>${escapeHtml(fact.label)}</dt><dd class="num">${escapeHtml(fact.value)}</dd></div>
-          `).join("")}
-        </dl>
-        <p class="sheet-doc">${escapeHtml(todo.docLabel)}</p>
-        <div class="sheet-actions">
-          <button
-            type="button"
-            class="btn ${isDone ? "btn-outline" : "btn-primary"} todo-action-btn"
-            data-todo-id="${escapeHtml(todo.id)}"
-            id="sheet-primary-btn"
-          >
-            ${escapeHtml(isDone ? "撤销处理" : todo.actionLabel)}
-          </button>
-          <button type="button" class="btn btn-ghost" id="sheet-close-btn">稍后再说</button>
-        </div>
-      </section>
-    `;
-  }
-
-  function renderDemoTabContent() {
-    if (state.activeTab === "todo") return renderTodoTab();
-    if (state.activeTab === "ask") return renderAskTab();
-    if (state.activeTab === "business") return renderBusinessTab();
-    return renderTodayTab();
-  }
-
-  function renderTabBar() {
-    const tabs = [
-      ["today", "今天"],
-      ["todo", "待办"],
-      ["ask", "问"],
-      ["business", "经营"],
-    ];
-    const pending = pendingTodoCount();
-    return `
-      <nav class="tab-bar" data-testid="demo-tab-bar" aria-label="主导航">
-        ${tabs.map(([key, label]) => `
-          <button
-            type="button"
-            class="tab-btn ${state.activeTab === key ? "active" : ""}"
-            data-tab="${key}"
-            ${state.activeTab === key ? 'aria-current="page"' : ""}
-          >
-            <span class="tab-pill">
-              ${icon(key, "icon tab-icon")}
-              ${key === "todo" && pending > 0 ? `<i class="tab-badge num" aria-label="${pending} 项待办">${pending}</i>` : ""}
-            </span>
-            <span class="tab-label">${label}</span>
-          </button>
-        `).join("")}
-      </nav>
-    `;
-  }
-
-  function bindAskSuggestionButtons() {
-    for (const btn of root.querySelectorAll("[data-ask-id]")) {
-      btn.addEventListener("click", () => {
-        const item = DEMO_ASK_SUGGESTIONS.find((s) => s.id === btn.getAttribute("data-ask-id"));
-        if (!item) return;
-        const answer = item.id === "todo" ? sampleTodoAnswer() : item.answer;
-        appendAskAnswer(item.question, answer);
-        bridge.haptic?.("light");
-        renderAskConversationOnly();
-      });
-    }
-  }
-
-  function renderAskConversationOnly() {
-    const holder = document.getElementById("ask-conversation");
-    if (!holder) return;
-    holder.innerHTML = renderAskConversation();
-    bindAskSuggestionButtons();
-    const last = holder.querySelector(".chat-a:last-of-type");
-    last?.scrollIntoView?.({ block: "nearest" });
-  }
-
-  function openTodoSheet(id) {
-    state.sheetTodoId = id;
-    bridge.haptic?.("light");
-    render();
-    document.getElementById("sheet-primary-btn")?.focus();
-  }
-
-  function closeTodoSheet() {
-    const lastId = state.sheetTodoId;
-    state.sheetTodoId = null;
-    render();
-    if (lastId) root.querySelector(`[data-open-todo="${CSS.escape(lastId)}"]`)?.focus();
-  }
-
-  function renderDemoScreen() {
-    disposeHoldController();
-    detachSheetKeyHandler();
-    const sheetOpen = Boolean(state.sheetTodoId);
-    root.innerHTML = `
-      <div class="workspace-screen tab-${state.activeTab}" data-testid="demo-workspace-screen" data-active-tab="${state.activeTab}">
-        <header class="ws-header">
-          <div class="ws-header-left">
-            <strong>${escapeHtml(DEMO_WORKSPACE_META.companyName)}</strong>
-            <span><i class="sample-dot" aria-hidden="true"></i>${escapeHtml(DEMO_WORKSPACE_META.subtitle)}</span>
-          </div>
-          <button type="button" id="banner-exit-demo" data-testid="exit-demo-btn" class="btn-ghost-sm">退出样板</button>
-        </header>
-
-        <main class="ws-main" ${sheetOpen ? 'aria-hidden="true"' : ""}>
-          ${renderDemoTabContent()}
-        </main>
-
-        ${state.activeTab === "ask" ? renderVoiceDock() : ""}
-        ${renderTabBar()}
-        ${renderTodoSheet()}
-      </div>
-    `;
-
-    document.getElementById("banner-exit-demo")?.addEventListener("click", exitDemoMode);
-
-    const holdBtn = document.getElementById("voice-hold-btn");
-    if (holdBtn) {
-      activeHoldController = bindHoldToTalkButton(holdBtn, {
-        win: window,
-        doc: document,
-        onPressStart: (event, isHolding) => {
-          void startVoiceHold(event, isHolding);
-        },
-        onPressMove: handleVoiceMove,
-        onPressEnd: () => {
-          void stopVoiceHold();
-        },
-      });
-      holdBtn.addEventListener("contextmenu", (e) => e.preventDefault());
-    }
-
-    bindAskSuggestionButtons();
-
-    for (const row of root.querySelectorAll("[data-open-todo]")) {
-      row.addEventListener("click", () => {
-        const id = row.getAttribute("data-open-todo");
-        if (id) openTodoSheet(id);
-      });
-    }
-
-    for (const btn of root.querySelectorAll(".todo-action-btn")) {
-      btn.addEventListener("click", () => {
-        const id = btn.getAttribute("data-todo-id");
-        if (!id) return;
-        if (state.todoDoneIds.has(id)) state.todoDoneIds.delete(id);
-        else state.todoDoneIds.add(id);
-        bridge.haptic?.("light");
-        closeTodoSheet();
-      });
-    }
-
-    document.getElementById("sheet-close-btn")?.addEventListener("click", closeTodoSheet);
-    document.getElementById("sheet-scrim")?.addEventListener("click", closeTodoSheet);
-    if (sheetOpen) {
-      sheetKeyHandler = (event) => {
-        if (event.key === "Escape") closeTodoSheet();
-      };
-      document.addEventListener("keydown", sheetKeyHandler);
-    }
-
-    for (const chip of root.querySelectorAll("[data-filter]")) {
-      chip.addEventListener("click", () => {
-        state.ledgerFilter = chip.getAttribute("data-filter") || "all";
-        bridge.haptic?.("light");
-        render();
-      });
-    }
-
-    const switchTab = (nextTab) => {
-      if (!nextTab || nextTab === state.activeTab || !DEMO_TABS.includes(nextTab)) return;
-      if (state.activeTab === "ask") {
-        releaseDemoVoiceHardware();
-      }
-      state.activeTab = nextTab;
-      state.sheetTodoId = null;
-      setDemoHash(nextTab);
-      window.scrollTo(0, 0);
-      bridge.haptic?.("light");
-      render();
-    };
-
-    for (const tabBtn of root.querySelectorAll("[data-tab]")) {
-      tabBtn.addEventListener("click", () => switchTab(tabBtn.getAttribute("data-tab")));
-    }
-    for (const gotoBtn of root.querySelectorAll("[data-goto-tab]")) {
-      gotoBtn.addEventListener("click", () => switchTab(gotoBtn.getAttribute("data-goto-tab")));
-    }
   }
 
   /* ---------- Offline / connected status screens ---------- */
@@ -1421,8 +770,6 @@ async function main() {
   }
 
   function renderOfflineFallbackScreen() {
-    disposeHoldController();
-    detachSheetKeyHandler();
     const origin = bridge.getWorkspaceOrigin?.() || state.selectedWorkspace?.origin || "";
     const hostLabel = workspaceHostLabel(origin);
     root.innerHTML = `
@@ -1443,11 +790,7 @@ async function main() {
           <button type="button" id="retry-workspace-btn" data-testid="retry-workspace-btn" class="btn btn-primary" ${state.reconnecting ? "disabled" : ""}>
             ${state.reconnecting ? "正在连接…" : "重新连接"}
           </button>
-          <div class="ghost-pair">
-            <button type="button" id="offline-demo-btn" class="btn btn-ghost">先看样板</button>
-            <span class="ghost-sep" aria-hidden="true"></span>
-            <button type="button" id="offline-switch-btn" data-testid="switch-workspace-btn" class="btn btn-ghost">切换其他企业</button>
-          </div>
+          <button type="button" id="offline-switch-btn" data-testid="switch-workspace-btn" class="btn btn-ghost">切换其他企业</button>
         </div>
       </main>
     `;
@@ -1466,15 +809,12 @@ async function main() {
         }, 1500);
       }
     });
-    document.getElementById("offline-demo-btn")?.addEventListener("click", openDemoMode);
     document.getElementById("offline-switch-btn")?.addEventListener("click", () => {
       void bridge.switchWorkspace?.();
     });
   }
 
   function renderConnectedScreen() {
-    disposeHoldController();
-    detachSheetKeyHandler();
     const origin = bridge.getWorkspaceOrigin?.() || state.selectedWorkspace?.origin || "";
     const title = state.selectedWorkspace?.displayName || workspaceHostLabel(origin) || "企业工作台";
     root.innerHTML = `
@@ -1507,9 +847,7 @@ async function main() {
   }
 
   function render() {
-    if (state.mode === "demo") {
-      renderDemoScreen();
-    } else if (state.mode === "offline") {
+    if (state.mode === "offline") {
       renderOfflineFallbackScreen();
     } else if (state.mode === "connected") {
       renderConnectedScreen();

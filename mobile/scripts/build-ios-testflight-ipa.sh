@@ -55,7 +55,7 @@ if [[ ! "${VERSION}" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)([-.].*)?$ ]]; then
 fi
 BUILD_NUMBER="$(( 10#${BASH_REMATCH[1]} * 10000 + 10#${BASH_REMATCH[2]} * 100 + 10#${BASH_REMATCH[3]} ))"
 
-echo "[1/4] 同步纯净中立引导壳与离线商贸样板间到 Capacitor iOS 工程..."
+echo "[1/4] 同步纯净中立引导壳到 Capacitor iOS 工程..."
 node "${SCRIPT_DIR}/sync-generic-web.mjs"
 
 echo "[2/4] 执行公开仓库边界与零私有标识门禁校验..."

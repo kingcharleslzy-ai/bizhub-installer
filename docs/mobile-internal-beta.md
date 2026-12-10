@@ -14,9 +14,9 @@
 
 - **未登录本地中立引导壳 ＋ 已登录同源加载企业手机端（零写死远程 `server.url`、彻底关闭 `CapacitorHttp` / `CapacitorCookies`）**：
   - `mobile/capacitor.config.json` 不写死任何远程 `server.url`，且显式关闭 `CapacitorHttp` 与 `CapacitorCookies`（确保企业页面上的 `window.fetch` 与 `XMLHttpRequest` 100% 保持系统原生 WebView 流式实现，SSE 流式回答“边想边出字”、`AbortController.abort()` 中途停下及 WebView `sid` Cookie 携带零劫持）；未绑定企业工作区时冷启动离线瞬开本地 `www/index.html` 中立引导壳；
-  - 引导壳提供三路入口：① 输入企业账号由本地引导壳专用的 `resolveAccountDirectory` 原生 10s HTTPS POST 转发（锁定内置 `account-directory.json` `resolve_url`，无原生桥的浏览器环境自动回退 `fetch`），返回后在前端执行完整 SHA-256 摘要与内置 Ed25519 公钥（`bizhub-workspace-2026-08`）验签，匹配 1 家企业直接绑定并跳转 `https://<企业域名>/app/mobile`，匹配 2～8 家企业展示 BOS 单选列表供点选后跳转；② 相机/相册扫码（登录码直接跳企业扫码确认页，企业地址码或手填 HTTPS 网址绑定后直跳 `/app/mobile`）；③ 免登录离线瞬开的 4 栏「先看看样板」通用商贸演示（满足 Apple App Review Guideline 2.1 & 2.5.2）；
+  - 引导壳提供两路入口：① 输入企业账号由本地引导壳专用的 `resolveAccountDirectory` 原生 10s HTTPS POST 转发（锁定内置 `account-directory.json` `resolve_url`，无原生桥的浏览器环境自动回退 `fetch`），返回后在前端执行完整 SHA-256 摘要与内置 Ed25519 公钥（`bizhub-workspace-2026-08`）验签，匹配 1 家企业直接绑定并跳转 `https://<企业域名>/app/mobile`，匹配 2～8 家企业展示 BOS 单选列表供点选后跳转；② 相机/相册扫码（登录码直接跳企业扫码确认页，企业地址码或手填 HTTPS 网址绑定后直跳 `/app/mobile`）；
   - 本地引导壳不收集账号密码，也不保存会话凭证；三端原生层仅用轻量本地偏好（iOS `UserDefaults` / Android `SharedPreferences` / 纯血鸿蒙 `Preferences`）保存唯一公开的企业 HTTPS `origin`。登录认证完全交给企业同源页面与系统 WebView 原生持久化 Cookie（安卓在 `MainActivity.onPause` 立即调用 `CookieManager.getInstance().flush()` 落盘），与扫码登录共用 100% 同一条免登录会话链路；
-  - 下次冷启动原生自动加载已绑定的 `https://<企业域名>/app/mobile`；无网离线时自动回退至本地离线保护页（支持一键重试重连、切回离线样板或切换企业工作区，不裸露系统报错白屏）。
+  - 下次冷启动原生自动加载已绑定的 `https://<企业域名>/app/mobile`；无网离线时自动回退至本地离线保护页（支持一键重试重连或切换企业工作区，不裸露系统报错白屏）。
 - **严格单源白名单注入 `window.BizHubNativeBridge`、苹果端三道 Capacitor 隔离与第三方外链拦截**：
   - 三端原生控制器在 WebView 导航拦截、DocumentStart 脚本注入、原生消息通道三道边界严格核验当前页面 `origin`：**仅当页面处于本地内置引导壳源，或精确等于当前唯一绑定的企业 HTTPS `origin` 时**，才注入并响应 `window.BizHubNativeBridge`；三端 `setWorkspaceOrigin` 均在主线程同步刷新白名单与导航守卫后再返回给网页，杜绝快速跳转丢桥竞态（安卓保持启动时只登记一次 `WebMessageListener`，并保留 `onPageStarted` 幂等兜底）；
   - 苹果端 `BizHubBridgeViewController` 对 Capacitor 自身的 `capacitorCoreUserScripts` 逐条包裹 `capacitor://localhost` 主源守卫（`forMainFrameOnly: true`），并用 `BizHubLocalOnlyScriptMessageProxy` 接管 `"bridge"` `WKScriptMessageHandler`：进入企业页面 `https://<企业域名>/app/mobile` 后 `window.Capacitor` 为 `undefined`，企业页面或任何子框架调用 `webkit.messageHandlers.bridge.postMessage` 一律当场静默丢弃；
@@ -51,7 +51,7 @@
 ## 四、常用开发与自检命令
 
 ```bash
-# 1. 同步纯净中立引导壳与离线商贸样板间到 www / ios / android / harmonyos-next
+# 1. 同步纯净中立引导壳到 www / ios / android / harmonyos-next
 npm --prefix mobile run sync:web
 
 # 2. 运行全部单元测试（单源白名单与外链隔离、同步白名单与瘦身契约、15s 短热保持与 150ms 预录顺序、按住移出按钮松手停录、Ed25519 验签）
