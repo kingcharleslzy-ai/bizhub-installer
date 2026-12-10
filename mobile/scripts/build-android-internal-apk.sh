@@ -18,7 +18,7 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-echo "[1/4] 同步纯净中立引导壳与离线商贸样板间到 Capacitor Android 工程..."
+echo "[1/4] 同步纯净中立引导壳到 Capacitor Android 工程..."
 node "${SCRIPT_DIR}/sync-generic-web.mjs"
 
 echo "[2/4] 执行公开仓库边界与零私有标识门禁校验..."

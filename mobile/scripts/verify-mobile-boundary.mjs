@@ -170,7 +170,7 @@ assert.deepEqual(markerFindings, [], `Private markers detected: ${markerFindings
 assert.deepEqual(secretFindings, [], `Secret patterns detected: ${secretFindings.join(", ")}`);
 assert.deepEqual(hardcodedTeamIdFindings, [], `Hardcoded Apple teamID in plist: ${hardcodedTeamIdFindings.join(", ")}`);
 
-// 2. Ensure www/ stays pure lightweight neutral shell + offline demo (no redundant cross-origin www/app bundle)
+// 2. Ensure www/ stays pure lightweight neutral cloud guide shell (no cross-origin www/app bundle)
 assert.equal(existsSync(path.join(MOBILE_ROOT, "www", "app")), false, "Prohibited cross-origin www/app bundle present");
 assert.equal(existsSync(path.join(MOBILE_ROOT, "www", "bridge-autoload.js")), false, "Obsolete bridge-autoload.js present");
 assert.equal(existsSync(path.join(MOBILE_ROOT, "ios", "ExportOptions-TestFlight.plist")), false, "ExportOptions plist must be generated dynamically at build time");

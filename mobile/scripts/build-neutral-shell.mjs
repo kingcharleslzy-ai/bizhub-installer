@@ -9,10 +9,11 @@ const SRC_DIR = path.join(MOBILE_ROOT, "src");
 const WWW_DIR = path.join(MOBILE_ROOT, "www");
 
 export async function buildNeutralShell() {
-  // Keep www/ purely as the lightweight customer-neutral guide shell + offline 4-tab commercial demo.
+  // Keep www/ purely as the lightweight customer-neutral cloud guide shell.
   // Never embed cross-origin remote business frontend copies under www/app/.
   await rm(path.join(WWW_DIR, "app"), { recursive: true, force: true });
   await rm(path.join(WWW_DIR, "bridge-autoload.js"), { force: true });
+  await rm(path.join(WWW_DIR, "demo-data.js"), { force: true });
 
   await mkdir(WWW_DIR, { recursive: true });
   await mkdir(path.join(WWW_DIR, "config"), { recursive: true });
@@ -27,7 +28,6 @@ export async function buildNeutralShell() {
     "workspace-session.js",
     "hold-to-talk.js",
     "voice-ring-buffer.js",
-    "demo-data.js",
     "qr-camera.js",
   ];
 
