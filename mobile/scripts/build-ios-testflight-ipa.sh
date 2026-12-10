@@ -47,6 +47,14 @@ if ! xcodebuild -version >/dev/null 2>&1; then
   exit 1
 fi
 
+# 版本号与安卓 build.gradle 共用 mobile/package.json 唯一来源：0.1.3 -> 版本 0.1.3、构建号 103
+VERSION="$(node -e 'const fs = require("node:fs"); console.log(JSON.parse(fs.readFileSync(process.argv[1], "utf8")).version || "");' "${MOBILE_ROOT}/package.json")"
+if [[ ! "${VERSION}" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)([-.].*)?$ ]]; then
+  echo "mobile/package.json 中的版本号格式无效: ${VERSION}" >&2
+  exit 1
+fi
+BUILD_NUMBER="$(( 10#${BASH_REMATCH[1]} * 10000 + 10#${BASH_REMATCH[2]} * 100 + 10#${BASH_REMATCH[3]} ))"
+
 echo "[1/4] 同步纯净中立引导壳与离线商贸样板间到 Capacitor iOS 工程..."
 node "${SCRIPT_DIR}/sync-generic-web.mjs"
 
@@ -103,7 +111,7 @@ EOF
 # Xcode 导出要用系统自带的 rsync，Homebrew 的 rsync 排在前面会让导出报“Copy failed”。
 export PATH="/usr/bin:/bin:/usr/sbin:/sbin:${PATH}"
 
-echo "[3/4] 调用 xcodebuild archive 归档工程（不签名）..."
+echo "[3/4] 调用 xcodebuild archive 归档工程（不签名，版本 ${VERSION} / 构建号 ${BUILD_NUMBER}）..."
 xcodebuild \
   -project "${MOBILE_ROOT}/ios/App/App.xcodeproj" \
   -scheme App \
@@ -112,6 +120,8 @@ xcodebuild \
   -archivePath "${ARCHIVE_PATH}" \
   BIZHUB_APPLE_TEAM_ID="${TEAM_ID}" \
   DEVELOPMENT_TEAM="${TEAM_ID}" \
+  MARKETING_VERSION="${VERSION}" \
+  CURRENT_PROJECT_VERSION="${BUILD_NUMBER}" \
   CODE_SIGNING_ALLOWED=NO \
   archive
 
