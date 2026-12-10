@@ -209,7 +209,7 @@ ff50b4c110a7434312f9af54171f9e8523b015836f707c9b387b76d4c38a97f8  mobile/android
 be6394f2bcde838073b28a895c7b6756911672370c77e52d08e731cb5d7810b7  mobile/android/app/src/main/AndroidManifest.xml
 078a22d76e6fa8d7916c57af43dc2efbcb5d439f23ba013c36d9ba88deedd1a1  mobile/android/app/src/main/java/com/bizhub/bos/mobile/AndroidSelfUpdater.kt
 eb248ae6f26629fa9f8070abb488e548ec34e18e5d1aab1bb5e71cf120cd0d54  mobile/android/app/src/main/java/com/bizhub/bos/mobile/BizHubNativePlugin.kt
-eaf4e56b4b614ea3ca87ad480ee01c4f1f0458e3caf493b5d3fa0aa4f4a01868  mobile/android/app/src/main/java/com/bizhub/bos/mobile/MainActivity.kt
+4ec6b7352a24f60a486aa983807e66ad4e648e884ef6ab0a88342d48abe2ffbc  mobile/android/app/src/main/java/com/bizhub/bos/mobile/MainActivity.kt
 08cc34ad7713fe7ed58bceaa37b2387b670c53cd60264b4bd6442db3098e75dc  mobile/android/app/src/main/res/drawable-land-hdpi/splash.png
 5cf98b4451bd99b20df26f9e608a46946118be6b0ae90762f9ca1786a30c76ff  mobile/android/app/src/main/res/drawable-land-mdpi/splash.png
 22f87e1e3bc89aa01a7dbc39c9a4db058cd0bf4ad3fe9f55712bf69eb997f4bf  mobile/android/app/src/main/res/drawable-land-xhdpi/splash.png
@@ -297,8 +297,8 @@ ea936ebe7b4f77c44855ff03f29607c330ed5bafde1caca4aa3db11246dc179c  mobile/ios/App
 42c535861f4a866e35f85764ed6af1ea046d6a409bf9852ecb00e5d292a1626e  mobile/ios/App/CapApp-SPM/README.md
 70bf9dafddc35e3877dfb133a996f5be7ccd1e132897a98fdbf4869ff605ece9  mobile/ios/App/CapApp-SPM/Sources/CapApp-SPM/CapApp-SPM.swift
 f4bc8df6941f8c3a413e428f66af0c559040a5ed32d7e6eb49d303d857233e76  mobile/ios/debug.xcconfig
-f08e98a3acd3cb3bb3dcb18904845f5e4845625a64c849194636dc9532f91315  mobile/package-lock.json
-23c852ab3c786a3516d5d44682a873c6b2fa18fd86180b1e412d13eeec8b65fb  mobile/package.json
+eb72ebafff727d5d5a38a0cc0c9c5671b8430f1a81ab438af11d701679d90892  mobile/package-lock.json
+a1ae4da9b968af0d63b2ea1994caab1a010b7b31e586e425996a4164a240fde5  mobile/package.json
 894d493f609e5d7d8f277615150780a759f0ea299502bdfa3940fc849385a712  mobile/scripts/build-android-internal-apk.sh
 3d8bac79aab4db0ed709e87efbfbac6684804fe81750fcc2cad01cdc04f5862b  mobile/scripts/build-ios-testflight-ipa.sh
 15e78b5a8dc5d6a04557c43a1380ebf703efd44eb16df3ee88db973e89feff0f  mobile/scripts/build-neutral-shell.mjs

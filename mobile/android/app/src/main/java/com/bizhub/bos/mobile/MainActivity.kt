@@ -189,27 +189,24 @@ class MainActivity : BridgeActivity() {
     }
 
     /**
-     * Re-registers `WebViewCompat.addWebMessageListener` and `addDocumentStartJavaScript`
-     * with the exact 1-or-2 origin allowlist (`{"https://localhost"}` + bound enterprise HTTPS origin).
+     * 原生通道（网页调原生的 `__bizhubAndroidBridge`）只在 App 启动时登记一次，之后换绑企业不再拆装；
+     * 能不能调由每条消息自己核来源（handleIncomingBridgeMessage 里只认本地引导页和已绑定企业，主框架以外一律不理），
+     * 主框架只能停在这两处（installSingleOriginWebViewGuard 把别的网址交给系统浏览器）。
+     * 为什么不再按企业拆装：12-10 小米平板（安卓 16、WebView 143）实测，页面开着时 remove/add 这条通道，
+     * 之后当前页一跳走系统 WebView 内核就空指针闪退（扫码登录换绑企业必走这里）；不拆装则不崩。
+     * 首屏注入脚本仍按 1～2 个来源重新登记（实测拆装它不崩），只给这两处页面注入。
      */
     fun refreshAllowedBridgeBindings() {
         val webView = bridge?.webView ?: return
         val allowedOrigins = BizHubAndroidOriginPolicy.allowedOriginRules(this)
         val bootstrapJs = buildBootstrapScript()
 
-        if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
-            if (webMessageListenerInstalled) {
-                try {
-                    WebViewCompat.removeWebMessageListener(webView, BRIDGE_OBJECT_NAME)
-                } catch (_: Exception) {
-                }
-                webMessageListenerInstalled = false
-            }
+        if (!webMessageListenerInstalled && WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
             try {
                 WebViewCompat.addWebMessageListener(
                     webView,
                     BRIDGE_OBJECT_NAME,
-                    allowedOrigins
+                    setOf("*")
                 ) { _, message, sourceOrigin, isMainFrame, _ ->
                     if (!isMainFrame) return@addWebMessageListener
                     handleIncomingBridgeMessage(message.data ?: "", sourceOrigin)
