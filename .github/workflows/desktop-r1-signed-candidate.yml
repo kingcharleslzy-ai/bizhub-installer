@@ -59,7 +59,6 @@ jobs:
           node scripts/release-preflight.mjs
           npm test -- --ci-slot-child
           npm run verify:boundary
-          npm run verify:runtime-archive
           npm run audit:runtime
           npm audit --audit-level=moderate
       - name: Configure approved macOS publisher
@@ -105,11 +104,6 @@ jobs:
           echo "BIZHUB_APPLE_API_KEY_ID=$API_KEY_ID" >> "$GITHUB_ENV"
           echo "BIZHUB_APPLE_API_ISSUER=$API_ISSUER" >> "$GITHUB_ENV"
           echo "BIZHUB_MACOS_TEMP_CERTIFICATE=$certificate" >> "$GITHUB_ENV"
-      - name: Prepare, sign, and rebind Runtime
-        shell: bash -c "exec ~/.local/bin/ci-slot --test-workers 4 --test-min-workers 1 -- bash --noprofile --norc -eo pipefail \"$1\"" -- {0}
-        run: |
-          npm run prepare:runtime
-          node scripts/prepare-signed-macos-runtime.mjs
       - name: Build notarized old and current products
         shell: bash -c "exec ~/.local/bin/ci-slot --test-workers 4 --test-min-workers 1 -- bash --noprofile --norc -eo pipefail \"$1\"" -- {0}
         run: |
@@ -134,10 +128,9 @@ jobs:
           product="out/BizHub Desktop-darwin-arm64"
           app="$product/BizHub Desktop.app"
           resources="$app/Contents/Resources"
-          npm run verify:artifact -- "$product" --expected-runtime-trust runtime-dist/generic-runtime-trust.json
-          node scripts/verify-macos-release.mjs --app "$app" --expected-runtime-trust runtime-dist/generic-runtime-trust.json --mode production --team-id "$BIZHUB_MACOS_TEAM_ID"
+          npm run verify:artifact -- "$product"
+          node scripts/verify-macos-release.mjs --app "$app" --mode production --team-id "$BIZHUB_MACOS_TEAM_ID"
           node scripts/account-flow-smoke.mjs --packaged-executable "$app/Contents/MacOS/BizHub Desktop" --packaged-trust-store "$resources/trusted-connection-keys.json" --packaged-account-directory "$resources/account-directory.json"
-          node scripts/local-shell-smoke.mjs --packaged-executable "$app/Contents/MacOS/BizHub Desktop" --packaged-resources "$resources"
           node scripts/make-macos-release-containers.mjs
           node scripts/verify-macos-release-containers.mjs
           mkdir -p out/candidate-macos
@@ -145,10 +138,9 @@ jobs:
           cp out/release/BizHub-Desktop-*-macOS-arm64.dmg out/candidate-macos/
           cp out/release/desktop-r1-macos-containers.json out/candidate-macos/
           cp out/desktop-r1-macos-release-identity.json out/candidate-macos/
-          cp out/desktop-r1-macos-runtime-identity.json out/candidate-macos/
           cp out/desktop-r1-macos-upgrade-rollback.json out/candidate-macos/
           sleep 2
-          ! pgrep -fl 'bizhub-runtime|BizHub Desktop.app/Contents/MacOS/BizHub Desktop'
+          ! pgrep -fl 'BizHub Desktop.app/Contents/MacOS/BizHub Desktop'
       - name: Preserve fixed macOS signed candidate locally
         id: store
         shell: bash
@@ -217,7 +209,6 @@ jobs:
           node scripts/release-preflight.mjs
           npm test
           npm run verify:boundary
-          npm run verify:runtime-archive
           npm run audit:runtime
           npm audit --audit-level=moderate
       - name: Require existing approved Windows publisher
@@ -233,13 +224,6 @@ jobs:
           "BIZHUB_WINDOWS_CERTIFICATE_SHA1=$thumbprint" | Out-File $env:GITHUB_ENV -Encoding utf8 -Append
           "BIZHUB_WINDOWS_EXPECTED_THUMBPRINT=$thumbprint" | Out-File $env:GITHUB_ENV -Encoding utf8 -Append
           "BIZHUB_REQUIRE_WINDOWS_SIGNING=1" | Out-File $env:GITHUB_ENV -Encoding utf8 -Append
-      - name: Prepare, sign, and rebind Runtime
-        shell: pwsh
-        run: |
-          $PSNativeCommandUseErrorActionPreference = $true
-          npm run prepare:runtime
-          node scripts/prepare-signed-windows-runtime.mjs
-          ./scripts/verify-windows-runtime-signatures.ps1 -RuntimeRoot runtime-dist/bizhub-runtime -PreparationIdentity out/desktop-r1-windows-runtime-preparation.json -ExpectedThumbprint $env:BIZHUB_WINDOWS_EXPECTED_THUMBPRINT -Output out/desktop-r1-windows-runtime-identity.json -SigningMode production
       - name: Build old and current signed installers
         shell: pwsh
         run: |
@@ -256,7 +240,7 @@ jobs:
           Remove-Item "out/make" -Recurse -Force
           Remove-Item "out/BizHub Desktop-win32-x64" -Recurse -Force
           npm run make:windows-release
-          ./scripts/windows-upgrade-rollback-smoke.ps1 -OldSetup "$env:RUNNER_TEMP/BizHub-Desktop-Setup-old.exe" -NewSetup "out/make/squirrel.windows/x64/BizHub-Desktop-Setup-x64.exe" -OldVersion $oldVersion -NewVersion $currentVersion -ExpectedThumbprint $env:BIZHUB_WINDOWS_EXPECTED_THUMBPRINT -RuntimePreparationIdentity out/desktop-r1-windows-runtime-preparation.json -Output out/desktop-r1-windows-upgrade-rollback.json -SigningMode production
+          ./scripts/windows-upgrade-rollback-smoke.ps1 -OldSetup "$env:RUNNER_TEMP/BizHub-Desktop-Setup-old.exe" -NewSetup "out/make/squirrel.windows/x64/BizHub-Desktop-Setup-x64.exe" -OldVersion $oldVersion -NewVersion $currentVersion -ExpectedThumbprint $env:BIZHUB_WINDOWS_EXPECTED_THUMBPRINT -Output out/desktop-r1-windows-upgrade-rollback.json -SigningMode production
           git diff --exit-code -- package.json package-lock.json
       - name: Verify signed current product and record identity
         shell: pwsh
@@ -264,10 +248,9 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $true
           $product = "out/BizHub Desktop-win32-x64"
           $resources = "$product/resources"
-          npm run verify:artifact -- $product --expected-runtime-trust runtime-dist/generic-runtime-trust.json
+          npm run verify:artifact -- $product
           node scripts/account-flow-smoke.mjs --packaged-executable "$product/BizHub Desktop.exe" --packaged-trust-store "$resources/trusted-connection-keys.json" --packaged-account-directory "$resources/account-directory.json"
-          node scripts/local-shell-smoke.mjs --packaged-executable "$product/BizHub Desktop.exe" --packaged-resources $resources
-          ./scripts/windows-installer-smoke.ps1 -SetupExe "out/make/squirrel.windows/x64/BizHub-Desktop-Setup-x64.exe" -PackagedDirectory $product -ExpectedThumbprint $env:BIZHUB_WINDOWS_EXPECTED_THUMBPRINT -SigningMode production -RuntimePreparationIdentity out/desktop-r1-windows-runtime-preparation.json -RuntimeIdentityOutput out/desktop-r1-windows-runtime-identity.json
+          ./scripts/windows-installer-smoke.ps1 -SetupExe "out/make/squirrel.windows/x64/BizHub-Desktop-Setup-x64.exe" -PackagedDirectory $product -ExpectedThumbprint $env:BIZHUB_WINDOWS_EXPECTED_THUMBPRINT -SigningMode production
           $output = "out/make/squirrel.windows/x64"
           $setup = Get-Item "$output/BizHub-Desktop-Setup-x64.exe"
           $nupkgs = @(Get-ChildItem $output -Filter "*-full.nupkg")
@@ -288,7 +271,6 @@ jobs:
           Copy-Item $nupkgs[0].FullName out/candidate-windows/
           Copy-Item "$output/RELEASES" out/candidate-windows/
           Copy-Item out/desktop-r1-windows-x64-identity.json out/candidate-windows/
-          Copy-Item out/desktop-r1-windows-runtime-identity.json out/candidate-windows/
           Copy-Item out/desktop-r1-windows-upgrade-rollback.json out/candidate-windows/
       - name: Preserve fixed Windows signed candidate locally
         id: store

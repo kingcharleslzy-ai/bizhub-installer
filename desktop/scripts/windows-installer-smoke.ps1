@@ -10,11 +10,7 @@ param(
     [string]$ExpectedThumbprint,
 
     [ValidateSet("synthetic-ci", "production")]
-    [string]$SigningMode = "synthetic-ci",
-
-    [string]$RuntimePreparationIdentity = "",
-
-    [string]$RuntimeIdentityOutput = ""
+    [string]$SigningMode = "synthetic-ci"
 )
 
 $ErrorActionPreference = "Stop"
@@ -123,19 +119,17 @@ if (Test-Path -LiteralPath $unexpectedLocalInstance) {
 
 $installedSignature = Assert-AuthenticodeSignature -Path $installedExecutable -Expected $ExpectedThumbprint
 $installedResources = Join-Path (Split-Path -Parent $installedExecutable) "resources"
-& node scripts/local-shell-smoke.mjs `
-    --packaged-executable $installedExecutable `
-    --packaged-resources $installedResources `
-    --user-data-root $syntheticUserData `
-    --keep-user-data
-if ($LASTEXITCODE -ne 0) {
-    throw "desktop_windows_installed_local_smoke_failed:$LASTEXITCODE"
+foreach ($rootToCheck in @($packagedResources, $installedResources)) {
+    foreach ($legacyName in @("bizhub-runtime", "generic-runtime-trust.json")) {
+        if (Test-Path -LiteralPath (Join-Path $rootToCheck $legacyName)) {
+            throw "desktop_windows_legacy_runtime_present:$rootToCheck\$legacyName"
+        }
+    }
 }
 
-$formalDatabase = Join-Path $syntheticUserData "local-instance\data\bizhub.sqlite"
-if (-not (Test-Path -LiteralPath $formalDatabase -PathType Leaf)) {
-    throw "desktop_windows_formal_database_missing"
-}
+New-Item -ItemType Directory -Path $syntheticUserData -Force | Out-Null
+$preferencesMarker = Join-Path $syntheticUserData "preferences.v1.json"
+Set-Content -LiteralPath $preferencesMarker -Value '{"schema_version":"bizhub.desktop-preferences.v1"}' -NoNewline -Encoding utf8
 
 $updateExecutable = Join-Path $installRoot "Update.exe"
 $uninstallProcess = Start-Process -FilePath $updateExecutable -ArgumentList "--uninstall", "--silent" -PassThru -Wait
@@ -143,35 +137,20 @@ if ($uninstallProcess.ExitCode -ne 0) {
     throw "desktop_windows_uninstall_failed:$($uninstallProcess.ExitCode)"
 }
 Wait-PathState -Path $installedExecutable -Present $false
-if (-not (Test-Path -LiteralPath $formalDatabase -PathType Leaf)) {
-    throw "desktop_windows_uninstall_removed_formal_data"
+if (-not (Test-Path -LiteralPath $preferencesMarker -PathType Leaf)) {
+    throw "desktop_windows_uninstall_removed_user_data"
 }
 
-$sidecarExecutable = Join-Path $packagedResources "bizhub-runtime\bizhub-runtime.exe"
-$sidecarSignature = Get-AuthenticodeSignature -LiteralPath $sidecarExecutable
-if ($RuntimePreparationIdentity -or $RuntimeIdentityOutput) {
-    if (-not $RuntimePreparationIdentity -or -not $RuntimeIdentityOutput) {
-        throw "desktop_windows_runtime_identity_arguments_incomplete"
-    }
-    & "$PSScriptRoot/verify-windows-runtime-signatures.ps1" `
-        -RuntimeRoot (Join-Path $packagedResources "bizhub-runtime") `
-        -PreparationIdentity $RuntimePreparationIdentity `
-        -ExpectedThumbprint $ExpectedThumbprint `
-        -Output $RuntimeIdentityOutput `
-        -SigningMode $SigningMode | Out-Null
-    if ($LASTEXITCODE -ne 0) { throw "desktop_windows_runtime_signature_verification_failed" }
-}
 $result = [ordered]@{
     status = "ok"
     signing_mode = $SigningMode
     setup_signature = $setupSignature
     packaged_signature = $packagedSignature
     installed_signature = $installedSignature
-    sidecar_signature_status = $sidecarSignature.Status.ToString()
+    legacy_runtime_absent = $true
     install_root_removed = -not (Test-Path -LiteralPath $installedExecutable)
     install_created_database = $false
-    owner_local_smoke = "passed"
-    uninstall_preserved_formal_data = $true
+    uninstall_preserved_user_data = $true
 }
 $result | ConvertTo-Json -Depth 5 -Compress
 

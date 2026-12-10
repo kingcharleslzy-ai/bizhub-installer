@@ -8,7 +8,6 @@ const appPath = path.resolve(
   process.env.BIZHUB_MACOS_PACKAGED_APP
     || path.join(ROOT, "out", "BizHub Desktop-darwin-arm64", "BizHub Desktop.app"),
 );
-const runtimeRoot = path.join(appPath, "Contents", "Resources", "bizhub-runtime");
 const entitlements = {
   default: path.join(ROOT, "config", "entitlements.macos.synthetic-app.plist"),
   plugin: path.join(ROOT, "config", "entitlements.macos.plugin.plist"),
@@ -30,16 +29,10 @@ function run(command, args) {
   return output;
 }
 
-function isInside(parent, target) {
-  const relative = path.relative(parent, target);
-  return relative === "" || (!relative.startsWith("..") && !path.isAbsolute(relative));
-}
-
 async function entriesUnder(directory) {
   const output = [];
   for (const entry of await readdir(directory, { withFileTypes: true })) {
     const target = path.join(directory, entry.name);
-    if (isInside(runtimeRoot, target)) continue;
     if (entry.isDirectory()) {
       output.push({ path: target, type: "directory" });
       output.push(...await entriesUnder(target));
@@ -80,9 +73,6 @@ if (process.env.BIZHUB_MACOS_SIGNING_MODE !== "synthetic-ci") {
 }
 if (!(await lstat(appPath)).isDirectory() || !appPath.endsWith(".app")) {
   fail("desktop_macos_synthetic_sign_app_invalid");
-}
-if (!(await lstat(runtimeRoot)).isDirectory()) {
-  fail("desktop_macos_synthetic_sign_runtime_missing");
 }
 
 const entries = await entriesUnder(appPath);

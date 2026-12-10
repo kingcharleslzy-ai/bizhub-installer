@@ -48,7 +48,7 @@ test("production store identity uses exact native SignTool selection without exp
   assert.throws(() => options({ BIZHUB_WINDOWS_SIGNING_MODE: "production", BIZHUB_WINDOWS_CERTIFICATE_SHA1: "bad /a" }), /identity_invalid/);
 });
 
-test("Windows packaging signs the shell and preserves the already rebound Runtime Pack bytes", async () => {
+test("Windows packaging signs the shell and Squirrel installer with sha256", () => {
   const config = loadForgeConfig({
     BIZHUB_REQUIRE_WINDOWS_SIGNING: "1",
     BIZHUB_WINDOWS_CERTIFICATE_FILE: "synthetic.pfx",
@@ -67,48 +67,26 @@ test("Windows packaging signs the shell and preserves the already rebound Runtim
     config.packagerConfig.ignore.some((pattern) => pattern.test("/electron-windows-sign.log")),
     true,
   );
-
-  const signWindowsFile = require(config.packagerConfig.windowsSign.hookModulePath);
-  const fixedRuntimeExecutable = path.join(
-    "C:",
-    "review",
-    "resources",
-    "bizhub-runtime",
-    "bizhub-runtime.exe",
-  );
-  assert.equal(signWindowsFile.preservesFixedRuntime(fixedRuntimeExecutable), true);
-  await signWindowsFile(fixedRuntimeExecutable);
-  assert.equal(
-    signWindowsFile.preservesFixedRuntime(path.join("C:", "review", "BizHub Desktop.exe")),
-    false,
-  );
 });
 
-test("R1 requires explicit Runtime PE signing, verification, and release-specific trust", () => {
+test("R1 signed candidate packages Windows through make:windows-release without legacy local runtime", () => {
   const workflow = readFileSync(
     new URL("../../.github/workflows/desktop-r1-signed-candidate.yml", import.meta.url),
     "utf8",
   );
-  assert.match(workflow, /prepare-signed-windows-runtime\.mjs/);
-  assert.match(workflow, /verify-windows-runtime-signatures\.ps1/);
-  assert.match(workflow, /--expected-runtime-trust runtime-dist\/generic-runtime-trust\.json/);
   assert.match(workflow, /make:windows-release/);
   assert.doesNotMatch(workflow, /npm run make:windows(?:\s|$)/m);
-  const runtimePreparation = readFileSync(
-    new URL("../scripts/prepare-signed-windows-runtime.mjs", import.meta.url),
-    "utf8",
-  );
-  assert.match(runtimePreparation, /runtimeTarget\(\)/);
-  assert.match(runtimePreparation, /path\.join\(ROOT, "config", target\.trustName\)/);
+  assert.doesNotMatch(workflow, /prepare-signed-windows-runtime|generic-runtime-trust/);
 });
 
-test("Windows install smoke checks only the formal BizHub instance boundary", () => {
+test("Windows install smoke checks that installation leaves no local-instance or legacy runtime", () => {
   const source = readFileSync(
     new URL("../scripts/windows-installer-smoke.ps1", import.meta.url),
     "utf8",
   );
   assert.match(source, /Join-Path \$defaultUserData "local-instance"/);
   assert.match(source, /desktop_windows_install_created_local_instance/);
+  assert.match(source, /desktop_windows_legacy_runtime_present/);
   assert.doesNotMatch(source, /Where-Object \{ \$_\.Extension -in/);
 });
 

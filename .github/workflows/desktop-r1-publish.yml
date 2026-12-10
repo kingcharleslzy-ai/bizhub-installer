@@ -120,10 +120,8 @@ jobs:
             approved/windows/RELEASES \
             approved/macos/desktop-r1-macos-containers.json \
             approved/macos/desktop-r1-macos-release-identity.json \
-            approved/macos/desktop-r1-macos-runtime-identity.json \
             approved/macos/desktop-r1-macos-upgrade-rollback.json \
             approved/windows/desktop-r1-windows-x64-identity.json \
-            approved/windows/desktop-r1-windows-runtime-identity.json \
             approved/windows/desktop-r1-windows-upgrade-rollback.json \
             approved/plan/desktop-r1-release-plan.json \
             approved/plan/desktop-r1-release-plan.sha256

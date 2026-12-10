@@ -90,10 +90,8 @@ async function verifyInnerArtifacts(plan, macRoot, windowsRoot) {
   const evidence = [
     [macRoot, plan.platforms.macos_arm64.evidence.containers],
     [macRoot, plan.platforms.macos_arm64.evidence.release],
-    [macRoot, plan.platforms.macos_arm64.evidence.runtime],
     [macRoot, plan.platforms.macos_arm64.evidence.upgrade_rollback],
     [windowsRoot, plan.platforms.windows_x64.evidence.release],
-    [windowsRoot, plan.platforms.windows_x64.evidence.runtime],
     [windowsRoot, plan.platforms.windows_x64.evidence.upgrade_rollback],
   ];
   for (const [root, expected] of evidence) {
@@ -116,13 +114,11 @@ async function build(options) {
   const windowsRoot = path.resolve(options.windows_root);
   const containers = await readJson(path.join(macRoot, "desktop-r1-macos-containers.json"));
   const macRelease = await readJson(path.join(macRoot, "desktop-r1-macos-release-identity.json"));
-  const macRuntime = await readJson(path.join(macRoot, "desktop-r1-macos-runtime-identity.json"));
   const macUpgrade = await readJson(path.join(macRoot, "desktop-r1-macos-upgrade-rollback.json"));
   const windowsRelease = await readJson(path.join(windowsRoot, "desktop-r1-windows-x64-identity.json"));
-  const windowsRuntime = await readJson(path.join(windowsRoot, "desktop-r1-windows-runtime-identity.json"));
   const windowsUpgrade = await readJson(path.join(windowsRoot, "desktop-r1-windows-upgrade-rollback.json"));
 
-  for (const identity of [containers, macRelease, macRuntime, windowsRelease, windowsRuntime]) {
+  for (const identity of [containers, macRelease, windowsRelease]) {
     if (identity.signing_mode !== "production") fail("desktop_release_plan_requires_production_identity");
   }
   for (const identity of [macUpgrade, windowsUpgrade]) {
@@ -134,15 +130,6 @@ async function build(options) {
   if (containers.package_version !== packageJson.version) fail("desktop_release_plan_version_mismatch");
   const releaseTagPattern = new RegExp(`^desktop-v${packageJson.version.replaceAll(".", "\\.")}(?:-preview\\.[1-9]\\d*)?$`);
   if (!releaseTagPattern.test(options.tag)) fail("desktop_release_plan_tag_version_mismatch");
-  const commonManifest = await readJson(path.join(ROOT, "..", "app", "vendor", "bizhub-common-manifest.json"));
-  const commonArtifactDigest = commonManifest.core_artifact_digest;
-  if (commonArtifactDigest !== `sha256:${commonManifest.artifact_sha256}`
-    || !/^[0-9a-f]{40}$/.test(commonManifest.source_commit || "")) {
-    fail("desktop_release_plan_common_manifest_invalid");
-  }
-  if (macRuntime.core_artifact_digest !== commonArtifactDigest || windowsRuntime.core_artifact_digest !== commonArtifactDigest) {
-    fail("desktop_release_plan_common_artifact_mismatch");
-  }
 
   const plan = {
     schema_version: "bizhub.desktop-release-plan.v3",
@@ -159,10 +146,6 @@ async function build(options) {
       account_directory_sha256: (await fileIdentity(path.join(ROOT, "config", "account-directory.json"))).sha256,
       workspace_trust_sha256: (await fileIdentity(path.join(ROOT, "config", "trusted-connection-keys.json"))).sha256,
     },
-    common_core: {
-      artifact_digest: commonArtifactDigest,
-      source_commit: commonManifest.source_commit,
-    },
     platforms: {
       macos_arm64: {
         local_record: await localRecord(macRoot, options, "mac"),
@@ -175,16 +158,10 @@ async function build(options) {
           app_notarized_and_stapled: macRelease.notary_staple_readback === true,
           dmg_notarized_and_stapled: containers.dmg.notary_staple_readback === true,
         },
-        runtime: {
-          manifest_sha256: macRuntime.signed_manifest_sha256,
-          pack_tree_digest: macRuntime.signed_pack_tree_digest,
-          trust_sha256: macRuntime.signed_runtime_trust_sha256,
-        },
         upgrade_rollback: macUpgrade,
         evidence: {
           containers: await fileIdentity(path.join(macRoot, "desktop-r1-macos-containers.json")),
           release: await fileIdentity(path.join(macRoot, "desktop-r1-macos-release-identity.json")),
-          runtime: await fileIdentity(path.join(macRoot, "desktop-r1-macos-runtime-identity.json")),
           upgrade_rollback: await fileIdentity(path.join(macRoot, "desktop-r1-macos-upgrade-rollback.json")),
         },
       },
@@ -200,20 +177,9 @@ async function build(options) {
           thumbprint: windowsRelease.signer_thumbprint,
           timestamp_subject: windowsRelease.timestamp_subject,
         },
-        runtime: {
-          all_pe_signatures_valid: windowsRuntime.all_pe_signatures_valid,
-          main_signer_subject: windowsRuntime.main_signer_subject,
-          main_signer_thumbprint: windowsRuntime.main_signer_thumbprint,
-          manifest_sha256: windowsRuntime.signed_manifest_sha256,
-          pack_tree_digest: windowsRuntime.signed_pack_tree_digest,
-          pe_file_count: windowsRuntime.pe_file_count,
-          publisher_signed_file_count: windowsRuntime.publisher_signed_file_count,
-          trust_sha256: windowsRuntime.signed_runtime_trust_sha256,
-        },
         upgrade_rollback: windowsUpgrade,
         evidence: {
           release: await fileIdentity(path.join(windowsRoot, "desktop-r1-windows-x64-identity.json")),
-          runtime: await fileIdentity(path.join(windowsRoot, "desktop-r1-windows-runtime-identity.json")),
           upgrade_rollback: await fileIdentity(path.join(windowsRoot, "desktop-r1-windows-upgrade-rollback.json")),
         },
       },
@@ -221,8 +187,7 @@ async function build(options) {
   };
   if (!plan.platforms.macos_arm64.publisher.app_notarized_and_stapled
     || !plan.platforms.macos_arm64.publisher.dmg_notarized_and_stapled
-    || !plan.platforms.windows_x64.publisher.timestamp_subject
-    || !plan.platforms.windows_x64.runtime.all_pe_signatures_valid) {
+    || !plan.platforms.windows_x64.publisher.timestamp_subject) {
     fail("desktop_release_plan_publisher_readback_invalid");
   }
   await verifyInnerArtifacts(plan, macRoot, windowsRoot);
@@ -243,11 +208,6 @@ async function verify(options) {
   }
   const plan = await readJson(planPath);
   if (plan.schema_version !== "bizhub.desktop-release-plan.v3") fail("desktop_release_plan_schema_invalid");
-  const commonManifest = await readJson(path.join(ROOT, "..", "app", "vendor", "bizhub-common-manifest.json"));
-  if (plan.common_core?.artifact_digest !== commonManifest.core_artifact_digest
-    || plan.common_core?.source_commit !== commonManifest.source_commit) {
-    fail("desktop_release_plan_common_identity_mismatch");
-  }
   if (
     plan.source_run.id !== Number(options.source_run_id)
     || plan.source_run.commit !== options.commit

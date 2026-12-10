@@ -20,46 +20,24 @@ function remoteRequestAllowed(value, allowedOrigins) {
   return origin === "data:" || (origin !== null && allowedOrigins.includes(origin));
 }
 
-function normalizeLocalOrigin(value) {
-  let parsed;
-  try {
-    parsed = new URL(value);
-  } catch {
-    return null;
-  }
-  if (
-    parsed.protocol !== "http:"
-    || parsed.hostname !== "127.0.0.1"
-    || !parsed.port
-    || parsed.username
-    || parsed.password
-  ) {
-    return null;
-  }
-  return parsed.origin;
-}
+// 官方客户端下载页与苹果 TestFlight 链接：仅限精确域名、HTTPS、标准端口且无凭据。
+const OFFICIAL_EXTERNAL_HOSTS = new Set([
+  "qilinshuzhi.com",
+  "www.qilinshuzhi.com",
+  "testflight.apple.com",
+]);
 
-function localRequestAllowed(value, localOrigin) {
-  let parsed;
-  try {
-    parsed = new URL(value);
-  } catch {
-    return false;
-  }
-  if (parsed.protocol === "data:") return true;
-  if (parsed.protocol === "blob:") return parsed.origin === localOrigin;
-  return normalizeLocalOrigin(value) === localOrigin;
-}
-
-// 工作区页面里点了要“新开窗口”的链接（比如“到后台办”“打开 ERPNext 后台”）：客户端自己不开新窗口，
-// 只把本工作区自己网站的 https 地址交给系统浏览器——工作区签名档案里的网址，以及它们的子域名
-// （比如工作区是 tenant.example.com，就放行 tenant.example.com 和 erp.tenant.example.com）。别的网址、非 https、
-// 带账号密码的地址一律不开（所有者 11-29：“只放开咱们自己的两个网站”）。返回可以交给系统浏览器的地址，不行就回 null。
+// 工作区页面里点了要“新开窗口”的链接（比如“到后台办”“打开 ERPNext 后台”、设置页下载链接）：
+// 客户端自己不开新窗口，只把本工作区自己网站的 https 地址（工作区签名档案里的网址及其子域名）
+// 以及官方客户端下载页/TestFlight 交给系统浏览器。别的网址、非 https、带账号密码的地址一律不开。
 function ownSiteExternalUrl(value, allowedOrigins) {
   if (typeof value !== "string" || !Array.isArray(allowedOrigins)) return null;
   try {
     const url = new URL(value);
     if (url.protocol !== "https:" || url.username || url.password) return null;
+    if (url.port === "" && OFFICIAL_EXTERNAL_HOSTS.has(url.hostname.toLowerCase())) {
+      return url.href;
+    }
     const own = allowedOrigins.some((origin) => {
       const base = new URL(origin);
       return base.protocol === "https:" && (url.hostname === base.hostname || url.hostname.endsWith(`.${base.hostname}`));
@@ -71,9 +49,7 @@ function ownSiteExternalUrl(value, allowedOrigins) {
 }
 
 module.exports = {
-  localRequestAllowed,
   ownSiteExternalUrl,
-  normalizeLocalOrigin,
   originForRemoteRequest,
   remoteRequestAllowed,
 };

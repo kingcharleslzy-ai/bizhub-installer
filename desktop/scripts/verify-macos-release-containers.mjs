@@ -1,7 +1,6 @@
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import {
-  lstat,
   mkdtemp,
   readFile,
   readdir,
@@ -63,10 +62,6 @@ async function singleApp(directory, code) {
 const outputRoot = path.resolve(
   process.env.BIZHUB_MACOS_RELEASE_OUTPUT || path.join(ROOT, "out", "release"),
 );
-const expectedRuntimeTrustPath = path.resolve(
-  process.env.BIZHUB_MACOS_SIGNED_RUNTIME_TRUST
-    || path.join(ROOT, "runtime-dist", "generic-runtime-trust.json"),
-);
 const mode = process.env.BIZHUB_MACOS_SIGNING_MODE || "";
 const expectedTeamId = process.env.BIZHUB_MACOS_TEAM_ID || "";
 if (process.platform !== "darwin" || process.arch !== "arm64") {
@@ -77,9 +72,6 @@ if (!new Set(["synthetic-ci", "production"]).has(mode)) {
 }
 if (mode === "production" && !/^[A-Z0-9]{10}$/.test(expectedTeamId)) {
   fail("desktop_macos_container_verify_team_id_invalid");
-}
-if (!(await lstat(expectedRuntimeTrustPath)).isFile()) {
-  fail("desktop_macos_container_verify_trust_invalid");
 }
 
 const packageJson = JSON.parse(await readFile(path.join(ROOT, "package.json"), "utf8"));
@@ -117,7 +109,6 @@ try {
   const verifierArguments = [
     path.join(ROOT, "scripts", "verify-macos-release.mjs"),
     "--app", zipApp,
-    "--expected-runtime-trust", expectedRuntimeTrustPath,
     "--mode", mode,
   ];
   if (mode === "production") verifierArguments.push("--team-id", expectedTeamId);
@@ -136,7 +127,6 @@ try {
   const dmgVerifierArguments = [
     path.join(ROOT, "scripts", "verify-macos-release.mjs"),
     "--app", dmgApp,
-    "--expected-runtime-trust", expectedRuntimeTrustPath,
     "--mode", mode,
   ];
   if (mode === "production") dmgVerifierArguments.push("--team-id", expectedTeamId);

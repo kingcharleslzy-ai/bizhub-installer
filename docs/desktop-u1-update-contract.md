@@ -25,9 +25,9 @@ versioned GitHub Release + attached desktop-update.json
 -> GitHub artifact download; after a failure or 30 seconds without progress,
    retry identical bytes if a fallback mirror is configured
 -> exact byte count + SHA-256
+-> platform signature verification (macOS TeamIdentifier / Windows Authenticode)
 -> user chooses restart
--> Generic Local verified backup (when present)
--> stop local Runtime
+-> close active Workspace view
 -> native installation handoff
 -> relaunch
 ```
@@ -78,7 +78,7 @@ The advanced R1 production signing workflows remain frozen and are not called
 by U1.
 
 The internal macOS job runs in the `desktop-internal-signing` environment: it
-signs the Runtime and app with the Developer ID Application certificate,
+signs the app with the Developer ID Application certificate,
 notarizes with an Apple ID app-specific password, and publishes the stapled
 ZIP (the in-app update payload) plus a stapled DMG for first installation.
 Windows internal artifacts remain without stable Authenticode.

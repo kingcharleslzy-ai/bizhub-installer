@@ -4,16 +4,23 @@ import test from "node:test";
 
 const require = createRequire(import.meta.url);
 const {
-  localRequestAllowed,
-  normalizeLocalOrigin,
   ownSiteExternalUrl,
   remoteRequestAllowed,
 } = require("../electron/network-policy.cjs");
 
-test("new-window links open in the system browser only for the workspace's own sites", () => {
+test("new-window links open in the system browser only for the workspace's own sites and official download links", () => {
   const own = ["https://tenant.example.com"];
   assert.equal(ownSiteExternalUrl("https://tenant.example.com/app/growth", own), "https://tenant.example.com/app/growth");
   assert.equal(ownSiteExternalUrl("https://bos.tenant.example.com/app/sales-invoice/X", own), "https://bos.tenant.example.com/app/sales-invoice/X");
+  assert.equal(ownSiteExternalUrl("https://qilinshuzhi.com/download", own), "https://qilinshuzhi.com/download");
+  assert.equal(ownSiteExternalUrl("https://www.qilinshuzhi.com/download", own), "https://www.qilinshuzhi.com/download");
+  assert.equal(ownSiteExternalUrl("https://testflight.apple.com/join/example", own), "https://testflight.apple.com/join/example");
+  assert.equal(ownSiteExternalUrl("http://qilinshuzhi.com/download", own), null);
+  assert.equal(ownSiteExternalUrl("https://qilinshuzhi.com:8443/download", own), null);
+  assert.equal(ownSiteExternalUrl("https://qilinshuzhi.com.evil.example/download", own), null);
+  assert.equal(ownSiteExternalUrl("https://evil.qilinshuzhi.com/download", own), null);
+  assert.equal(ownSiteExternalUrl("https://testflight.apple.com.evil.example/join/x", own), null);
+  assert.equal(ownSiteExternalUrl("https://user:pass@qilinshuzhi.com/download", own), null);
   assert.equal(ownSiteExternalUrl("https://evil.example/app", own), null);
   assert.equal(ownSiteExternalUrl("https://tenant.example.com.evil.example/", own), null);
   assert.equal(ownSiteExternalUrl("https://nottenant.example.com/", own), null);
@@ -43,22 +50,4 @@ test("allows inert data URLs and bounded blob URLs but rejects privileged scheme
   assert.equal(remoteRequestAllowed("file:///tmp/private", allowed), false);
   assert.equal(remoteRequestAllowed("javascript:alert(1)", allowed), false);
   assert.equal(remoteRequestAllowed("not a url", allowed), false);
-});
-
-test("allows only the exact random 127.0.0.1 Runtime origin", () => {
-  const origin = "http://127.0.0.1:43123";
-  assert.equal(normalizeLocalOrigin(`${origin}/api/health`), origin);
-  assert.equal(localRequestAllowed(`${origin}/api/health`, origin), true);
-  assert.equal(localRequestAllowed(`${origin}/assets/app.js`, origin), true);
-  assert.equal(localRequestAllowed(`blob:${origin}/asset`, origin), true);
-  for (const rejected of [
-    "http://127.0.0.1:43124/api/health",
-    "http://localhost:43123/api/health",
-    "http://0.0.0.0:43123/api/health",
-    "https://127.0.0.1:43123/api/health",
-    "file:///tmp/bizhub.sqlite",
-    "javascript:alert(1)",
-  ]) {
-    assert.equal(localRequestAllowed(rejected, origin), false, rejected);
-  }
 });

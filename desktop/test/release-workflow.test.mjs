@@ -31,9 +31,8 @@ test("production signing is isolated from exact-plan publication", async () => {
   const publish = await workflow("desktop-r1-publish.yml");
   assert.match(candidate, /^name: Desktop R1 Signed Candidate$/m);
   assert.equal((candidate.match(/environment: desktop-production-signing/g) || []).length, 2);
-  assert.match(candidate, /node scripts\/prepare-signed-windows-runtime\.mjs/);
   assert.match(candidate, /desktop-r1-release-plan\.sha256/);
-  assert.doesNotMatch(candidate, /gh release create|contents: write/);
+  assert.doesNotMatch(candidate, /gh release create|contents: write|prepare-runtime|prepare-signed-macos-runtime|prepare-signed-windows-runtime/);
 
   assert.match(publish, /environment: desktop-production-publish/);
   for (const input of ["source_run_id", "release_plan_sha256", "release_commit", "release_tag"]) {
@@ -53,18 +52,6 @@ test("cross-version fixtures always produce a distinct older semantic version", 
   assert.throws(() => previousFixtureVersion("1.2"), /desktop_fixture_current_version_invalid/);
 });
 
-test("cross-version Owner readback enters once and preserves the onboarding gate", async () => {
-  const source = await readFile(path.join(ROOT, "scripts", "versioned-owner-readback.mjs"), "utf8");
-  const state = source.indexOf('fetchRuntime(runtime, "/api/workspace-onboarding/state")');
-  const enter = source.indexOf('mutation(runtime, "/api/workspace-onboarding/enter"');
-  const preview = source.indexOf('mutation(runtime, "/api/master-data/catalog/preview"');
-  assert.ok(state >= 0 && enter > state && preview > enter);
-  assert.match(source, /assert\.equal\(onboardingStage, "workspace_ready"\)/);
-  assert.match(source, /assert\.equal\(onboardingStage, "enterprise_context_ready"\)/);
-  assert.match(source, /idempotency_key: "desktop-upgrade-enter-v1"/);
-  assert.match(source, /onboarding_stage: onboardingStage/);
-});
-
 test("the configured W2 temporary directory remains an intentional production blocker", async () => {
   const directory = JSON.parse(await readFile(path.join(ROOT, "config", "account-directory.json"), "utf8"));
   assert.throws(() => validateProductionDirectory(directory), /desktop_release_directory_/);
@@ -73,8 +60,6 @@ test("the configured W2 temporary directory remains an intentional production bl
 test("production entitlements never inherit the synthetic ad-hoc library exception", async () => {
   const production = await readFile(path.join(ROOT, "config", "entitlements.macos.plist"), "utf8");
   const syntheticApp = await readFile(path.join(ROOT, "config", "entitlements.macos.synthetic-app.plist"), "utf8");
-  const syntheticRuntime = await readFile(path.join(ROOT, "config", "entitlements.macos.synthetic-runtime.plist"), "utf8");
   assert.doesNotMatch(production, /disable-library-validation/);
   assert.match(syntheticApp, /disable-library-validation/);
-  assert.match(syntheticRuntime, /disable-library-validation/);
 });

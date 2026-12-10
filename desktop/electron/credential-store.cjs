@@ -26,54 +26,6 @@ function exactKeys(value, expected, code) {
   if (JSON.stringify(actual) !== JSON.stringify(wanted)) fail(code);
 }
 
-function validateStringList(value, code) {
-  if (
-    !Array.isArray(value)
-    || value.length > 128
-    || value.some((item) => typeof item !== "string" || !item || item.length > 128)
-  ) {
-    fail(code);
-  }
-  return [...value];
-}
-
-function localTokenPayload(token) {
-  if (
-    typeof token !== "string"
-    || token.length < 40
-    || token.length > 8192
-    || !/^[A-Za-z0-9_-]+\.[0-9a-f]{64}$/.test(token)
-  ) {
-    fail("desktop_local_remembered_session_invalid");
-  }
-  try {
-    const payload = JSON.parse(Buffer.from(token.split(".")[0], "base64url").toString("utf8"));
-    exactKeys(
-      payload,
-      ["auth_version", "expires_at", "purpose", "username"],
-      "desktop_local_remembered_session_invalid",
-    );
-    if (
-      payload.purpose !== "remember"
-      || typeof payload.username !== "string"
-      || !payload.username
-      || payload.username.length > 80
-      || !Number.isSafeInteger(payload.auth_version)
-      || payload.auth_version < 1
-      || !Number.isSafeInteger(payload.expires_at)
-      || payload.expires_at < 1
-    ) {
-      fail("desktop_local_remembered_session_invalid");
-    }
-    return payload;
-  } catch (error) {
-    if (error instanceof Error && error.message === "desktop_local_remembered_session_invalid") {
-      throw error;
-    }
-    fail("desktop_local_remembered_session_invalid");
-  }
-}
-
 // 云端工作区的登录凭证就是 ERPNext 的会话凭证（网址上的 sid，会过期、可在 ERPNext 里撤销）。格式不对整份不认。
 function validateErpnextSession(value) {
   exactKeys(value, ["expiresAt", "sid"], "desktop_remembered_session_invalid");
@@ -101,31 +53,6 @@ function validateCloudSession(value, { now = Date.now() } = {}) {
   return { accountName, erpnext };
 }
 
-function validateLocalSession(value, { now = Date.now(), allowExpired = false } = {}) {
-  exactKeys(
-    value,
-    ["authVersion", "expiresAt", "token", "username"],
-    "desktop_local_remembered_session_invalid",
-  );
-  const payload = localTokenPayload(String(value.token || ""));
-  const username = String(value.username || "").trim();
-  const expiresAt = Number(value.expiresAt);
-  const authVersion = Number(value.authVersion);
-  if (
-    username !== payload.username
-    || expiresAt !== payload.expires_at * 1000
-    || authVersion !== payload.auth_version
-    || (!allowExpired && expiresAt <= now + 30_000)
-  ) {
-    fail(
-      !allowExpired && expiresAt <= now + 30_000
-        ? "desktop_local_remembered_session_expired"
-        : "desktop_local_remembered_session_invalid",
-    );
-  }
-  return { authVersion, expiresAt, token: String(value.token), username };
-}
-
 function validateRememberedSession(value, { now = Date.now() } = {}) {
   exactKeys(value, ["accountId", "session"], "desktop_remembered_session_invalid");
   return {
@@ -144,7 +71,7 @@ function validateSavedAccount(value, { now = Date.now() } = {}) {
   const displayName = String(value.displayName || "").trim();
   const savedAt = String(value.savedAt || "");
   if (
-    !["cloud", "local"].includes(value.mode)
+    value.mode !== "cloud"
     || !displayName
     || displayName.length > 128
     || !Number.isFinite(Date.parse(savedAt))
@@ -154,16 +81,11 @@ function validateSavedAccount(value, { now = Date.now() } = {}) {
   let session = null;
   if (value.session !== null) {
     try {
-      session = value.mode === "cloud"
-        ? validateCloudSession(value.session, { now })
-        : validateLocalSession(value.session, { now });
+      session = validateCloudSession(value.session, { now });
     } catch (error) {
       if (
         error instanceof Error
-        && [
-          "desktop_remembered_session_expired",
-          "desktop_local_remembered_session_expired",
-        ].includes(error.message)
+        && error.message === "desktop_remembered_session_expired"
       ) {
         session = null;
       } else {
@@ -171,7 +93,7 @@ function validateSavedAccount(value, { now = Date.now() } = {}) {
       }
     }
   }
-  return { accountId, displayName, mode: value.mode, savedAt, session };
+  return { accountId, displayName, mode: "cloud", savedAt, session };
 }
 
 function emptySavedAccounts() {
@@ -239,7 +161,7 @@ function encryptSavedSession(session, safeStorage) {
   };
 }
 
-function decryptSavedSession(value, mode, safeStorage, now) {
+function decryptSavedSession(value, safeStorage, now) {
   if (value === null) return { session: null, preservedEncryptedSession: null };
   const ciphertext = validateEncryptedSession(value);
   const encryptedEnvelope = {
@@ -258,9 +180,7 @@ function decryptSavedSession(value, mode, safeStorage, now) {
   try {
     const session = JSON.parse(plaintext);
     return {
-      session: mode === "cloud"
-        ? validateCloudSession(session, { now })
-        : validateLocalSession(session, { now }),
+      session: validateCloudSession(session, { now }),
       preservedEncryptedSession: null,
     };
   } catch {
@@ -310,34 +230,43 @@ function deserializeSavedAccountsWithEncrypted(envelope, { safeStorage, now = Da
     fail("desktop_saved_accounts_file_invalid");
   }
   const preservedByAccountId = new Map();
-  const accounts = envelope.accounts.map((account) => {
+  const droppedLocalIds = new Set();
+  const accounts = [];
+  for (const account of envelope.accounts) {
     exactKeys(
       account,
       ["accountId", "displayName", "mode", "savedAt", "session"],
       "desktop_saved_account_invalid",
     );
+    if (account.mode === "local") {
+      droppedLocalIds.add(normalizeAccountId(account.accountId));
+      continue;
+    }
     const metadata = validateSavedAccount({ ...account, session: null }, { now });
     const { session, preservedEncryptedSession } = decryptSavedSession(
       account.session,
-      metadata.mode,
       safeStorage,
       now,
     );
     if (preservedEncryptedSession) {
       preservedByAccountId.set(metadata.accountId, preservedEncryptedSession);
     }
-    return {
+    accounts.push({
       ...metadata,
       session,
-    };
-  });
+    });
+  }
   const ids = accounts.map((account) => account.accountId);
   if (new Set(ids).size !== ids.length) fail("desktop_saved_accounts_invalid");
-  const activeAccountId = envelope.activeAccountId === null
+  let activeAccountId = envelope.activeAccountId === null
     ? null
     : normalizeAccountId(envelope.activeAccountId);
   if (activeAccountId !== null && !ids.includes(activeAccountId)) {
-    fail("desktop_saved_accounts_invalid");
+    if (droppedLocalIds.has(activeAccountId)) {
+      activeAccountId = accounts[0]?.accountId || null;
+    } else {
+      fail("desktop_saved_accounts_invalid");
+    }
   }
   return { saved: { activeAccountId, accounts }, preservedByAccountId };
 }
@@ -483,9 +412,22 @@ async function loadSavedAccountsUnlocked({ safeStorage, userDataRoot, now = Date
     if (legacyEnvelope.schema_version !== LEGACY_SAVED_ACCOUNTS_SCHEMA) {
       fail("desktop_saved_accounts_file_invalid");
     }
+    const cloudAccounts = Array.isArray(legacyEnvelope.accounts)
+      ? legacyEnvelope.accounts.filter((item) => item?.mode !== "local")
+      : legacyEnvelope.accounts;
+    const legacyActiveId = legacyEnvelope.activeAccountId === null
+      ? null
+      : normalizeAccountId(legacyEnvelope.activeAccountId);
+    const activeAccountId = legacyActiveId !== null
+      && Array.isArray(cloudAccounts)
+      && !cloudAccounts.some((item) => item && typeof item.accountId === "string" && normalizeAccountId(item.accountId) === legacyActiveId)
+      && Array.isArray(legacyEnvelope.accounts)
+      && legacyEnvelope.accounts.some((item) => item?.mode === "local" && typeof item.accountId === "string" && normalizeAccountId(item.accountId) === legacyActiveId)
+      ? (cloudAccounts[0]?.accountId ? normalizeAccountId(cloudAccounts[0].accountId) : null)
+      : legacyEnvelope.activeAccountId;
     const migrated = validateSavedAccounts({
-      activeAccountId: legacyEnvelope.activeAccountId,
-      accounts: legacyEnvelope.accounts,
+      activeAccountId,
+      accounts: cloudAccounts,
     }, { now });
     const persisted = await persistSavedAccounts({
       saved: migrated,
@@ -652,14 +594,12 @@ module.exports = {
   legacySavedAccountsFilePath,
   loadRememberedSession,
   loadSavedAccounts,
-  localTokenPayload,
   rememberedSessionFilePath,
   saveAccount,
   saveRememberedSession,
   savedAccountsFilePath,
   setActiveAccount,
   validateCloudSession,
-  validateLocalSession,
   validateRememberedSession,
   validateSavedAccount,
   validateSavedAccounts,
