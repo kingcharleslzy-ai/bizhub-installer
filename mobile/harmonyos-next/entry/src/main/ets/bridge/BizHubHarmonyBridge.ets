@@ -228,7 +228,7 @@ export class BizHubHarmonyBridge {
     this.cachedOrigin = validated;
     this.writeAssetSync(ASSET_ALIAS_ORIGIN, validated);
     // 和安卓同样：网页自己绑定企业（扫码登录）时清掉以前原生登录留下的旧凭证，免得下次打开被种回去盖掉新登录。
-    // 原生账号密码登录不走这里，自己写保险箱（biz-data-hub #4004）。
+    // 原生账号密码登录不走这里，自己写保险箱。
     this.removeAssetSync(ASSET_ALIAS_SID);
     this.notifyBoundOriginChangedSync(validated);
   }

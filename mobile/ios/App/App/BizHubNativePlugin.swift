@@ -715,7 +715,7 @@ public final class BizHubNativePlugin: CAPPlugin, CAPBridgedPlugin {
         }
         BizHubKeychainStore.writeString(validated, account: BizHubKeychainStore.originAccount)
         // 和安卓同样：网页自己绑定企业（扫码登录）时，登录凭证由企业网页种在 WebView 里；钥匙串里若留着以前原生登录的旧凭证，
-        // 下次打开 App 会被种回去、盖掉新登录，所以一并清掉。原生账号密码登录不走这里，自己写钥匙串（biz-data-hub #4004）。
+        // 下次打开 App 会被种回去、盖掉新登录，所以一并清掉。原生账号密码登录不走这里，自己写钥匙串。
         BizHubKeychainStore.writeString(nil, account: BizHubKeychainStore.sessionSidAccount)
         DispatchQueue.main.async { [weak self] in
             self?.hostController?.refreshNativeBridgeUserScripts()

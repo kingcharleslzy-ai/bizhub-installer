@@ -1,7 +1,7 @@
 {
   "name": "bizhub-mobile",
   "productName": "BizHub BOS",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Customer-neutral BizHub BOS mobile shell for iOS, Android, and HarmonyOS NEXT",
   "author": "kingcharleslzy-ai",
   "license": "SEE LICENSE IN ../LICENSE",
@@ -11,6 +11,7 @@
     "build": "node scripts/build-neutral-shell.mjs",
     "sync:web": "node scripts/sync-generic-web.mjs",
     "build:android:apk": "bash scripts/build-android-internal-apk.sh",
+    "publish:android": "bash scripts/publish-android-internal-release.sh",
     "build:ios:ipa": "bash scripts/build-ios-testflight-ipa.sh",
     "verify:boundary": "node scripts/verify-mobile-boundary.mjs",
     "test": "node scripts/run-tests.mjs"
