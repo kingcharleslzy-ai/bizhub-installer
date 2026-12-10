@@ -6,7 +6,6 @@ import { BizHubHarmonyBridge } from '../bridge/BizHubHarmonyBridge';
 struct Index {
   private webController: webview.WebviewController = new webview.WebviewController();
   private readonly bridgeProxy: BizHubHarmonyBridge = BizHubHarmonyBridge.shared();
-  private ports: Array<webview.WebMessagePort> = [];
   @State private boundWorkspaceOrigin: string = '';
   @State private documentStartScripts: Array<ScriptItem> = [];
 
@@ -80,19 +79,8 @@ struct Index {
         getWorkspaceOrigin: function () { return cachedOrigin; },
         setWorkspaceOrigin: async function (origin) {
           var next = origin ? String(origin).trim() : "";
-          if (window.__bizhubHarmonyProxy) window.__bizhubHarmonyProxy.setWorkspaceOrigin(next);
+          if (window.__bizhubHarmonyProxy) await window.__bizhubHarmonyProxy.setWorkspaceOrigin(next);
           cachedOrigin = next;
-        },
-        loginWorkspace: async function (params) {
-          if (!window.__bizhubHarmonyProxy) return { ok: false, status: 0, errorCode: "native_bridge_unavailable" };
-          var raw = await window.__bizhubHarmonyProxy.loginWorkspace(
-            (params && params.origin) || "",
-            (params && params.accountId) || "",
-            (params && params.password) || ""
-          );
-          var res = (typeof raw === "string") ? JSON.parse(raw) : raw;
-          if (res && res.ok && res.origin) cachedOrigin = res.origin;
-          return res;
         },
         reconnectWorkspace: async function () {
           if (!window.__bizhubHarmonyProxy) return { ok: false };
@@ -173,30 +161,6 @@ struct Index {
       window.addEventListener("pagehide", function () {
         window.BizHubNativeBridge.voice.release().catch(function () {});
       });
-
-      if (isBound) {
-        function isLogoutEndpoint(inputUrl) {
-          try {
-            var u = new URL(String(inputUrl || ""), window.location.origin);
-            return u.origin === boundOrigin && u.pathname === "/api/method/logout";
-          } catch (_) {
-            return false;
-          }
-        }
-        var origFetch = window.fetch;
-        if (typeof origFetch === "function") {
-          window.fetch = function (input) {
-            var target = (typeof input === "string") ? input : (input && input.url);
-            var p = origFetch.apply(this, arguments);
-            if (isLogoutEndpoint(target)) {
-              Promise.resolve(p).finally(function () {
-                window.BizHubNativeBridge.switchWorkspace().catch(function () {});
-              });
-            }
-            return p;
-          };
-        }
-      }
     })();`;
   }
 
@@ -222,7 +186,6 @@ struct Index {
             'getWorkspaceOrigin',
             'setWorkspaceOrigin',
             'resolveAccountDirectory',
-            'loginWorkspace',
             'reconnectWorkspace',
             'haptic',
             'switchWorkspace',
@@ -234,8 +197,8 @@ struct Index {
         })
         .javaScriptOnDocumentStart(this.documentStartScripts)
         .onControllerAttached(() => {
-          this.bridgeProxy.attachWebController(this.webController, null);
-          this.bridgeProxy.restoreSavedSessionOnBoot();
+          this.bridgeProxy.attachWebController(this.webController);
+          this.bridgeProxy.restoreSavedWorkspaceOnBoot();
         })
         .onLoadIntercept((event) => {
           return this.bridgeProxy.shouldInterceptNavigation(event.data.getRequestUrl());
@@ -251,30 +214,6 @@ struct Index {
               this.webController.runJavaScript(this.buildDocumentStartBootstrap(currentOrigin));
             }
           } catch (_) {
-          }
-        })
-        .onPageEnd(() => {
-          try {
-            const currentOrigin = this.bridgeProxy.getBoundOriginForHost();
-            const currentUrl = this.webController.getUrl();
-            const isLocal = currentUrl.startsWith('resource://rawfile/');
-            const isBound = currentOrigin.length > 0 && currentUrl.startsWith(currentOrigin);
-            if (!isLocal && !isBound) {
-              return;
-            }
-            this.ports = this.webController.createWebMessagePorts();
-            if (this.ports.length >= 2) {
-              this.bridgeProxy.attachWebController(this.webController, this.ports[1]);
-              this.webController.postMessage(
-                '__bizhub_voice_port__',
-                [this.ports[0]],
-                isBound ? currentOrigin : '*'
-              );
-            } else {
-              this.bridgeProxy.attachWebController(this.webController, null);
-            }
-          } catch (_) {
-            this.bridgeProxy.attachWebController(this.webController, null);
           }
         })
         .onErrorReceive((event) => {

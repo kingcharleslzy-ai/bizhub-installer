@@ -100,10 +100,8 @@ export function toWorkspaceOption(entry) {
   };
 }
 
-export function applyResolvedWorkspaces(state, lookupResult, rawAccountInput = state.accountInput) {
+export function applyResolvedWorkspaces(state, lookupResult) {
   state.resolvedWorkspaces = Array.isArray(lookupResult?.workspaces) ? lookupResult.workspaces : [];
-  state.erpnextUser = lookupResult?.erpnextUser || lookupResult?.accountId || null;
-  state.workspaceAccountInput = String(rawAccountInput || "").trim();
   state.selectedWorkspace = state.resolvedWorkspaces.length > 0
     ? toWorkspaceOption(state.resolvedWorkspaces[0])
     : null;
@@ -115,14 +113,8 @@ export function selectResolvedWorkspaceAt(state, index) {
   if (!Array.isArray(state?.resolvedWorkspaces) || !Number.isInteger(idx) || idx < 0 || idx >= state.resolvedWorkspaces.length) {
     return false;
   }
-  const next = toWorkspaceOption(state.resolvedWorkspaces[idx]);
-  const changed = state.selectedWorkspace?.connectionId !== next.connectionId
-    || state.selectedWorkspace?.origin !== next.origin;
-  state.selectedWorkspace = next;
+  state.selectedWorkspace = toWorkspaceOption(state.resolvedWorkspaces[idx]);
   state.errorText = "";
-  if (changed) {
-    state.passwordInput = "";
-  }
   return true;
 }
 
@@ -395,9 +387,7 @@ async function main() {
     activeTab: "today", // 'today' | 'todo' | 'ask' | 'business'
     ledgerFilter: "all",
     accountInput: "",
-    workspaceAccountInput: "",
     accountSha256Preview: "",
-    passwordInput: "",
     manualUrlInput: "",
     qrInputVisible: false,
     qrPayloadInput: "",
@@ -407,7 +397,6 @@ async function main() {
     errorText: "",
     resolvedWorkspaces: [],
     selectedWorkspace: null,
-    erpnextUser: null,
     todoDoneIds: new Set(),
     sheetTodoId: null,
     askHistory: [],
@@ -452,8 +441,6 @@ async function main() {
       state.mode = "login";
       state.resolvedWorkspaces = [];
       state.selectedWorkspace = null;
-      state.erpnextUser = null;
-      state.passwordInput = "";
       state.errorText = "";
       if (window.location.search.includes("offline=1")) {
         window.history.replaceState(null, "", window.location.pathname);
@@ -494,12 +481,35 @@ async function main() {
     state.activeTab = hashTab;
   }
 
+  async function enterWorkspace(origin) {
+    const cleanOrigin = normalizeWorkspaceOrigin(origin);
+    state.working = true;
+    state.errorText = "";
+    render();
+    try {
+      await bridge.setWorkspaceOrigin(cleanOrigin);
+      bridge.haptic?.("light");
+      if (!window.location.search.includes("stay_shell=1")) {
+        window.location.assign(buildWorkspaceMobileUrl(cleanOrigin));
+        return;
+      }
+      state.mode = "connected";
+    } catch (err) {
+      state.errorText = friendlyError(err?.code || err?.message);
+      bridge.haptic?.("warning");
+    } finally {
+      state.working = false;
+      render();
+    }
+  }
+
   async function handleAccountLookup(event) {
     event?.preventDefault?.();
     if (state.working) return;
     state.errorText = "";
     state.working = true;
     render();
+    let singleOrigin = "";
     try {
       state.accountSha256Preview = await hashAccountId(state.accountInput);
       const res = await resolveAccountWorkspaces(state.accountInput, {
@@ -515,148 +525,91 @@ async function main() {
         state.errorText = friendlyError("desktop_account_not_found");
         bridge.haptic?.("warning");
       } else {
-        applyResolvedWorkspaces(state, res, state.accountInput);
-        bridge.haptic?.("light");
+        const selected = applyResolvedWorkspaces(state, res);
+        if (state.resolvedWorkspaces.length === 1 && selected?.origin) {
+          singleOrigin = selected.origin;
+        } else {
+          bridge.haptic?.("light");
+        }
       }
     } catch (err) {
       state.errorText = friendlyError(err?.message || "lookup_failed");
       bridge.haptic?.("warning");
     } finally {
       state.working = false;
-      render();
-      if (state.selectedWorkspace) {
-        document.getElementById(state.erpnextUser ? "password-input" : "workspace-account-input")?.focus();
+      if (!singleOrigin) {
+        render();
       }
+    }
+    if (singleOrigin) {
+      await enterWorkspace(singleOrigin);
     }
   }
 
-  async function handleWorkspaceLogin(event) {
+  async function handleEnterSelectedWorkspace(event) {
     event?.preventDefault?.();
-    if (!state.selectedWorkspace || state.working) return;
-
-    const loginAccount = (
-      state.erpnextUser
-      || state.workspaceAccountInput.trim()
-      || state.accountInput.trim()
-    );
-    if (!loginAccount) {
-      state.errorText = friendlyError("desktop_account_id_invalid");
-      bridge.haptic?.("warning");
-      render();
-      return;
-    }
-    if (!state.passwordInput) {
-      state.errorText = friendlyError("mobile_login_password_required");
-      bridge.haptic?.("warning");
-      render();
-      return;
-    }
-
-    state.working = true;
-    state.errorText = "";
-    render();
-    try {
-      const origin = state.selectedWorkspace.origin;
-      const loginRes = await bridge.loginWorkspace({
-        origin,
-        accountId: loginAccount,
-        password: state.passwordInput,
-      });
-
-      if (!loginRes?.ok) {
-        state.errorText = friendlyError(loginRes?.errorCode || "mobile_login_server_unreachable");
-        bridge.haptic?.("warning");
-        return;
-      }
-
-      state.passwordInput = "";
-      bridge.haptic?.("light");
-
-      if (loginRes.navigated) {
-        return;
-      }
-      if (!window.location.search.includes("stay_shell=1")) {
-        window.location.assign(loginRes.targetUrl || buildWorkspaceMobileUrl(origin));
-        return;
-      }
-      state.mode = "connected";
-    } catch (err) {
-      state.errorText = friendlyError(err?.code || err?.message || "mobile_login_server_unreachable");
-      bridge.haptic?.("warning");
-    } finally {
-      state.working = false;
-      render();
-    }
+    if (!state.selectedWorkspace?.origin || state.working) return;
+    await enterWorkspace(state.selectedWorkspace.origin);
   }
 
   function resetWorkspaceChoice() {
     state.resolvedWorkspaces = [];
     state.selectedWorkspace = null;
-    state.erpnextUser = null;
-    state.workspaceAccountInput = "";
-    state.passwordInput = "";
     state.errorText = "";
     render();
     document.getElementById("account-input")?.focus();
   }
 
-  function selectManualOrQrWorkspace(origin, displayName, badge) {
-    state.resolvedWorkspaces = [];
-    state.selectedWorkspace = {
-      origin,
-      displayName: displayName || new URL(origin).hostname,
-      badge,
-    };
-    state.erpnextUser = null;
-    if (!state.workspaceAccountInput && state.accountInput.trim()) {
-      state.workspaceAccountInput = state.accountInput.trim();
-    }
-    state.manualExpanded = false;
-    bridge.haptic?.("light");
-    render();
-    document.getElementById("workspace-account-input")?.focus();
-  }
-
-  function handleManualBind(event) {
+  async function handleManualBind(event) {
     event?.preventDefault?.();
+    if (state.working) return;
     state.errorText = "";
+    let origin;
     try {
-      const origin = normalizeWorkspaceOrigin(state.manualUrlInput);
-      selectManualOrQrWorkspace(origin, new URL(origin).hostname, "手动填写");
+      origin = normalizeWorkspaceOrigin(state.manualUrlInput);
     } catch (err) {
       state.errorText = friendlyError(err?.message);
       bridge.haptic?.("warning");
       render();
+      return;
     }
+    state.manualExpanded = false;
+    await enterWorkspace(origin);
   }
 
   async function handleQrBind() {
     if (state.working) return;
     state.errorText = "";
+    let parsed;
     try {
-      const parsed = await parseWorkspaceQrPayload(state.qrPayloadInput, {
+      parsed = await parseWorkspaceQrPayload(state.qrPayloadInput, {
         trustStore,
         shellVersion: APP_VERSION,
         fallbackVerify: nobleVerifyFallback,
       });
-      if (parsed.kind === "device-login") {
-        // 已登录手机出示的一次性登录码：先绑定这家企业（之后每次打开 App 直接进它），再在 App 里打开扫码登录确认页，
-        // 点“确认登录”后服务器在 App 网页里种下登录凭证（按站点会话有效期记住），以后打开就是登录着的。
-        state.working = true;
-        render();
-        await bridge.setWorkspaceOrigin(parsed.origin);
-        bridge.haptic?.("light");
-        window.location.assign(parsed.loginUrl);
-        return;
-      }
-      const badge = parsed.kind === "signed-envelope" ? "已核验" : "扫码填写";
-      selectManualOrQrWorkspace(parsed.origin, parsed.displayName, badge);
     } catch (err) {
-      state.working = false;
       state.errorText = friendlyError(err?.message);
       bridge.haptic?.("warning");
       render();
+      return;
     }
+    if (parsed.kind === "device-login") {
+      // 已登录手机出示的一次性登录码：先同步绑定这家企业，再在 App 里打开扫码登录确认页。
+      state.working = true;
+      render();
+      try {
+        await bridge.setWorkspaceOrigin(parsed.origin);
+        bridge.haptic?.("light");
+        window.location.assign(parsed.loginUrl);
+      } catch (err) {
+        state.working = false;
+        state.errorText = friendlyError(err?.code || err?.message);
+        bridge.haptic?.("warning");
+        render();
+      }
+      return;
+    }
+    await enterWorkspace(parsed.origin);
   }
 
   // 相机扫码：浮层挂在页面最外层，不随 render() 重画；认到码就关相机、按粘贴同一条路处理，相机打不开就退回粘贴框。
@@ -895,7 +848,7 @@ async function main() {
               >
             </label>
             <button type="submit" data-testid="bind-manual-url-btn" class="btn btn-outline">
-              连接这个网址
+              前往这个网址
             </button>
           </form>
         </div>
@@ -906,12 +859,10 @@ async function main() {
   function renderLoginScreen() {
     disposeHoldController();
     detachSheetKeyHandler();
-    const ws = state.selectedWorkspace;
-    const needsAccountField = Boolean(ws && !state.erpnextUser);
-    const hasMultiChoices = state.resolvedWorkspaces.length > 1;
-    const heroSubtitle = ws
-      ? (hasMultiChoices ? `找到 ${state.resolvedWorkspaces.length} 家企业，点选要进入的工作台` : "已找到你所在的企业")
-      : "输入企业账号自动连接所属工作台";
+    const hasMultiChoices = state.resolvedWorkspaces.length > 1 && Boolean(state.selectedWorkspace);
+    const heroSubtitle = hasMultiChoices
+      ? `找到 ${state.resolvedWorkspaces.length} 家企业，选好后直接前往该企业登录页`
+      : "找到企业后直接前往该企业登录页";
 
     root.innerHTML = `
       <main class="start-screen" data-testid="neutral-login-screen">
@@ -921,55 +872,20 @@ async function main() {
         </header>
 
         <section class="hero">
-          <h1 id="login-heading">${ws ? "输入密码登录" : "登录企业工作台"}</h1>
+          <h1 id="login-heading">${hasMultiChoices ? "选择要进入的企业" : "登录企业工作台"}</h1>
           <p>${heroSubtitle}</p>
         </section>
 
-        ${ws ? `
+        ${hasMultiChoices ? `
           ${renderSelectedWorkspaceSectionHtml(state)}
 
-          <form class="form-stack" id="workspace-login-form" novalidate>
-            ${needsAccountField ? `
-              <label class="field">
-                <span class="field-label">企业账号</span>
-                <input
-                  id="workspace-account-input"
-                  data-testid="workspace-account-input"
-                  class="field-input"
-                  type="text"
-                  autocomplete="username"
-                  autocapitalize="off"
-                  spellcheck="false"
-                  maxlength="128"
-                  placeholder="这家企业给你的登录账号"
-                  value="${escapeHtml(state.workspaceAccountInput || state.accountInput)}"
-                  required
-                >
-              </label>
-            ` : `
-              <div class="field-readonly">
-                <span class="field-label">企业账号</span>
-                <strong>${escapeHtml(state.workspaceAccountInput || state.erpnextUser)}</strong>
-              </div>
-            `}
-            <label class="field">
-              <span class="field-label">密码</span>
-              <input
-                id="password-input"
-                data-testid="password-input"
-                class="field-input"
-                type="password"
-                autocomplete="current-password"
-                placeholder="输入登录密码"
-                required
-              >
-            </label>
+          <form class="form-stack" id="workspace-enter-form" novalidate>
             ${state.errorText ? `<p class="form-error" role="alert" data-testid="error-banner">${escapeHtml(state.errorText)}</p>` : ""}
-            <button type="submit" data-testid="workspace-login-btn" class="btn btn-primary" ${state.working ? "disabled" : ""}>
-              ${state.working ? "正在登录…" : "登录"}
+            <button type="submit" data-testid="enter-workspace-btn" class="btn btn-primary" ${state.working ? "disabled" : ""}>
+              ${state.working ? "正在前往…" : "前往企业登录页"}
             </button>
           </form>
-          <button type="button" id="change-account-btn" class="btn btn-ghost">换个账号或企业</button>
+          <button type="button" id="change-account-btn" class="btn btn-ghost">换个账号</button>
         ` : `
           <form class="form-stack" id="lookup-form" novalidate>
             <label class="field">
@@ -1016,7 +932,7 @@ async function main() {
           <p class="alt-note">没有账号也能看：用示例商贸公司的数据体验今天、待办、问、经营。</p>
         </div>
 
-        <footer class="start-footer">账号和密码只用于登录你所在企业的工作台</footer>
+        <footer class="start-footer">仅保存企业网址，账号和密码在企业自己的页面输入</footer>
       </main>
     `;
 
@@ -1024,13 +940,7 @@ async function main() {
       state.accountInput = e.target.value;
     });
     document.getElementById("lookup-form")?.addEventListener("submit", handleAccountLookup);
-    document.getElementById("workspace-account-input")?.addEventListener("input", (e) => {
-      state.workspaceAccountInput = e.target.value;
-    });
-    document.getElementById("password-input")?.addEventListener("input", (e) => {
-      state.passwordInput = e.target.value;
-    });
-    document.getElementById("workspace-login-form")?.addEventListener("submit", handleWorkspaceLogin);
+    document.getElementById("workspace-enter-form")?.addEventListener("submit", handleEnterSelectedWorkspace);
     document.getElementById("change-account-btn")?.addEventListener("click", resetWorkspaceChoice);
     for (const choiceBtn of root.querySelectorAll("[data-workspace-index]")) {
       choiceBtn.addEventListener("click", () => {
@@ -1038,7 +948,6 @@ async function main() {
         if (selectResolvedWorkspaceAt(state, idx)) {
           bridge.haptic?.("light");
           render();
-          document.getElementById(state.erpnextUser ? "password-input" : "workspace-account-input")?.focus();
         }
       });
     }
@@ -1578,7 +1487,7 @@ async function main() {
         <section class="status-hero">
           <span class="status-icon is-ok">${icon("check", "icon")}</span>
           <h1>${escapeHtml(title)}</h1>
-          <p>已登录，可以进入工作台。</p>
+          <p>已绑定企业，可以进入工作台。</p>
           ${origin ? `<p class="status-host">${escapeHtml(workspaceHostLabel(origin))}</p>` : ""}
         </section>
 

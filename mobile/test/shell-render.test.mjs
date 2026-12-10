@@ -28,11 +28,14 @@ test("built neutral mobile shell stays pure lightweight guide + 4-tab demo witho
   assert.ok(indexHtml.includes("viewport-fit=cover"));
   assert.ok(indexHtml.includes("<title>BizHub BOS</title>"));
   assert.ok(!shellJs.includes("warmup("), "shell-app.js must not invoke mount-time voice warmup");
+  assert.ok(!shellJs.includes('type="password"'), "local guide shell must delegate password entry to enterprise same-origin login page");
+  assert.ok(!shellJs.includes("loginWorkspace"), "local guide shell must not invoke removed native loginWorkspace");
 
   for (const testId of [
     "neutral-login-screen",
     "account-input",
     "resolve-workspace-btn",
+    "enter-workspace-btn",
     "manual-url-details",
     "scan-qr-btn",
     "manual-url-input",
@@ -56,19 +59,16 @@ test("built neutral mobile shell stays pure lightweight guide + 4-tab demo witho
 });
 
 test("single resolved workspace auto-selects directly while 2..8 workspaces render selectable BOS radio list and switch target workspace", () => {
+  // Single resolved workspace selects directly (shell navigates straight to /app/mobile)
   const singleState = {
     accountInput: "owner@company.example",
-    workspaceAccountInput: "",
-    passwordInput: "",
     errorText: "",
     resolvedWorkspaces: [],
     selectedWorkspace: null,
-    erpnextUser: null,
   };
 
   applyResolvedWorkspaces(singleState, {
     accountId: "owner@company.example",
-    erpnextUser: "owner@company.example",
     workspaces: [
       {
         summary: {
@@ -90,17 +90,13 @@ test("single resolved workspace auto-selects directly while 2..8 workspaces rend
   // Multi-workspace (3 enterprises)
   const multiState = {
     accountInput: "group-admin@company.example",
-    workspaceAccountInput: "",
-    passwordInput: "temp-pass",
     errorText: "旧错误",
     resolvedWorkspaces: [],
     selectedWorkspace: null,
-    erpnextUser: null,
   };
 
   applyResolvedWorkspaces(multiState, {
     accountId: "group-admin@company.example",
-    erpnextUser: "group-admin@company.example",
     workspaces: [
       {
         summary: {
@@ -147,7 +143,6 @@ test("single resolved workspace auto-selects directly while 2..8 workspaces rend
   assert.equal(multiState.selectedWorkspace.origin, "https://two.enterprise.example");
   assert.equal(multiState.selectedWorkspace.displayName, "二号制造公司");
   assert.equal(multiState.selectedWorkspace.connectionId, "conn-two");
-  assert.equal(multiState.passwordInput, "", "Switching to another enterprise clears typed password");
   assert.equal(multiState.errorText, "");
 
   const updatedMultiHtml = renderSelectedWorkspaceSectionHtml(multiState);

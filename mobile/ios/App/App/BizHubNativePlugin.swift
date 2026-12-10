@@ -5,56 +5,62 @@ import Security
 import UIKit
 import WebKit
 
-// MARK: - Keychain Secure Storage (Device-Only)
+// MARK: - Lightweight Bound Origin Storage (UserDefaults + One-Time Legacy Keychain Migration)
 
-enum BizHubKeychainStore {
-    private static let service = "com.bizhub.bos.mobile"
-    static let originAccount = "workspace_origin"
-    static let sessionSidAccount = "workspace_sid"
-    private static let legacyAuthTokenAccount = "auth_token"
+enum BizHubWorkspaceStore {
+    private static let defaultsOriginKey = "bizhub.mobile.workspace_origin"
+    private static let legacyKeychainService = "com.bizhub.bos.mobile"
+    private static let legacyAccounts = ["workspace_origin", "workspace_sid", "auth_token"]
 
-    static func readString(account: String) -> String? {
+    private static func readLegacyKeychainOrigin() -> String? {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: account,
+            kSecAttrService as String: legacyKeychainService,
+            kSecAttrAccount as String: "workspace_origin",
             kSecReturnData as String: true,
             kSecMatchLimit as String: kSecMatchLimitOne
         ]
         var item: CFTypeRef?
         let status = SecItemCopyMatching(query as CFDictionary, &item)
-        guard status == errSecSuccess, let data = item as? Data else {
-            return nil
-        }
+        guard status == errSecSuccess, let data = item as? Data else { return nil }
         return String(data: data, encoding: .utf8)
     }
 
-    @discardableResult
-    static func writeString(_ value: String?, account: String) -> Bool {
-        let deleteQuery: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: account
-        ]
-        SecItemDelete(deleteQuery as CFDictionary)
-
-        guard let value = value, !value.isEmpty, let data = value.data(using: .utf8) else {
-            return true
+    private static func clearLegacyKeychain() {
+        for account in legacyAccounts {
+            let query: [String: Any] = [
+                kSecClass as String: kSecClassGenericPassword,
+                kSecAttrService as String: legacyKeychainService,
+                kSecAttrAccount as String: account
+            ]
+            SecItemDelete(query as CFDictionary)
         }
-        let addQuery: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: account,
-            kSecValueData as String: data,
-            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-        ]
-        return SecItemAdd(addQuery as CFDictionary, nil) == errSecSuccess
     }
 
-    static func clearWorkspaceCredentials() {
-        writeString(nil, account: sessionSidAccount)
-        writeString(nil, account: originAccount)
-        writeString(nil, account: legacyAuthTokenAccount)
+    static func readOrigin() -> String? {
+        if let saved = UserDefaults.standard.string(forKey: defaultsOriginKey), !saved.isEmpty {
+            return saved
+        }
+        guard let legacy = readLegacyKeychainOrigin(),
+              let validated = BizHubOriginPolicy.validateHttpsOrigin(legacy) else {
+            return nil
+        }
+        UserDefaults.standard.set(validated, forKey: defaultsOriginKey)
+        clearLegacyKeychain()
+        return validated
+    }
+
+    static func writeOrigin(_ value: String?) {
+        if let value = value, !value.isEmpty {
+            UserDefaults.standard.set(value, forKey: defaultsOriginKey)
+        } else {
+            UserDefaults.standard.removeObject(forKey: defaultsOriginKey)
+        }
+    }
+
+    static func clear() {
+        UserDefaults.standard.removeObject(forKey: defaultsOriginKey)
+        clearLegacyKeychain()
     }
 }
 
@@ -65,8 +71,6 @@ enum BizHubOriginPolicy {
     static let localShellUrl = "capacitor://localhost/index.html"
     static let localOfflineUrl = "capacitor://localhost/index.html?offline=1"
     static let mobileEntryPath = "/app/mobile"
-    static let loginPath = "/api/method/login"
-    static let probePath = "/api/method/bizhub_erp.api.desktop_boot"
     static let logoutPath = "/api/method/logout"
 
     static func validateHttpsOrigin(_ input: String) -> String? {
@@ -91,7 +95,7 @@ enum BizHubOriginPolicy {
     }
 
     static func currentBoundOrigin() -> String {
-        guard let saved = BizHubKeychainStore.readString(account: BizHubKeychainStore.originAccount) else {
+        guard let saved = BizHubWorkspaceStore.readOrigin() else {
             return ""
         }
         return validateHttpsOrigin(saved) ?? ""
@@ -195,7 +199,7 @@ struct BizHubDirectoryRelayError: Error {
     let code: String
 }
 
-// MARK: - Native ERPNext Login + desktop_boot Validator & Cookie Seeder
+// MARK: - Native Account-Directory HTTPS Relay
 
 final class BizHubNoRedirectSessionDelegate: NSObject, URLSessionTaskDelegate {
     func urlSession(
@@ -209,219 +213,7 @@ final class BizHubNoRedirectSessionDelegate: NSObject, URLSessionTaskDelegate {
     }
 }
 
-enum BizHubWorkspaceAuthenticator {
-    private static func classifyStatus(_ status: Int) -> String {
-        if status == 401 || status == 403 {
-            return "mobile_login_invalid_credentials"
-        }
-        if status == 429 {
-            return "mobile_login_rate_limited"
-        }
-        return "mobile_login_server_unreachable"
-    }
-
-    static func extractSid(from response: HTTPURLResponse, url: URL) -> String? {
-        var stringHeaders: [String: String] = [:]
-        for (key, value) in response.allHeaderFields {
-            if let k = key as? String, let v = value as? String {
-                stringHeaders[k] = v
-            }
-        }
-        let cookies = HTTPCookie.cookies(withResponseHeaderFields: stringHeaders, for: url)
-        for cookie in cookies where cookie.name.lowercased() == "sid" {
-            let val = cookie.value.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !val.isEmpty && val.lowercased() != "guest" && val.lowercased() != "deleted" {
-                return val
-            }
-        }
-        for (key, value) in response.allHeaderFields {
-            guard let k = (key as? String)?.lowercased(), k == "set-cookie",
-                  let raw = value as? String else { continue }
-            if raw.lowercased().contains("max-age=0") { continue }
-            let pattern = "(?:^|[\\r\\n]|,\\s*(?=[A-Za-z0-9_-]+=))sid=([^;\\r\\n,\\s]+)"
-            if let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) {
-                let nsRange = NSRange(raw.startIndex..<raw.endIndex, in: raw)
-                let matches = regex.matches(in: raw, options: [], range: nsRange)
-                for match in matches.reversed() where match.numberOfRanges > 1 {
-                    if let valRange = Range(match.range(at: 1), in: raw) {
-                        let candidate = String(raw[valRange]).trimmingCharacters(in: .whitespacesAndNewlines)
-                        if !candidate.isEmpty && candidate.lowercased() != "guest" && candidate.lowercased() != "deleted" {
-                            return candidate
-                        }
-                    }
-                }
-            }
-        }
-        return nil
-    }
-
-    static func authenticate(
-        origin: String,
-        accountId: String,
-        password: String,
-        completion: @escaping ([String: Any], String?) -> Void
-    ) {
-        guard let cleanOrigin = BizHubOriginPolicy.validateHttpsOrigin(origin),
-              let loginUrl = URL(string: "\(cleanOrigin)\(BizHubOriginPolicy.loginPath)"),
-              let probeUrl = URL(string: "\(cleanOrigin)\(BizHubOriginPolicy.probePath)") else {
-            completion(["ok": false, "status": 0, "errorCode": "mobile_workspace_url_invalid"], nil)
-            return
-        }
-        let trimmedUser = accountId.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedUser.isEmpty, trimmedUser.count <= 256 else {
-            completion(["ok": false, "status": 0, "errorCode": "desktop_account_id_invalid"], nil)
-            return
-        }
-        guard !password.isEmpty, password.count <= 1024 else {
-            completion(["ok": false, "status": 0, "errorCode": "mobile_login_password_required"], nil)
-            return
-        }
-
-        let config = URLSessionConfiguration.ephemeral
-        config.timeoutIntervalForRequest = 15.0
-        config.timeoutIntervalForResource = 15.0
-        config.httpShouldSetCookies = false
-        let delegate = BizHubNoRedirectSessionDelegate()
-        let session = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
-
-        var loginReq = URLRequest(url: loginUrl)
-        loginReq.httpMethod = "POST"
-        loginReq.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        loginReq.setValue("application/json", forHTTPHeaderField: "Accept")
-        loginReq.httpBody = try? JSONSerialization.data(withJSONObject: [
-            "usr": trimmedUser,
-            "pwd": password
-        ])
-
-        session.dataTask(with: loginReq) { data, response, error in
-            guard error == nil, let httpResp = response as? HTTPURLResponse else {
-                session.finishTasksAndInvalidate()
-                completion(["ok": false, "status": 0, "errorCode": "mobile_login_server_unreachable"], nil)
-                return
-            }
-            let status = httpResp.statusCode
-            guard (200..<300).contains(status) else {
-                session.finishTasksAndInvalidate()
-                completion(["ok": false, "status": status, "errorCode": classifyStatus(status)], nil)
-                return
-            }
-            guard let bodyData = data,
-                  let loginJson = (try? JSONSerialization.jsonObject(with: bodyData)) as? [String: Any] else {
-                session.finishTasksAndInvalidate()
-                completion(["ok": false, "status": status, "errorCode": "mobile_login_server_unreachable"], nil)
-                return
-            }
-            guard let sid = extractSid(from: httpResp, url: loginUrl) else {
-                session.finishTasksAndInvalidate()
-                completion(["ok": false, "status": 401, "errorCode": "mobile_login_invalid_credentials"], nil)
-                return
-            }
-
-            let fullName = (loginJson["full_name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-
-            var probeReq = URLRequest(url: probeUrl)
-            probeReq.httpMethod = "GET"
-            probeReq.cachePolicy = .reloadIgnoringLocalCacheData
-            probeReq.setValue("application/json", forHTTPHeaderField: "Accept")
-            probeReq.setValue("sid=\(sid)", forHTTPHeaderField: "Cookie")
-
-            session.dataTask(with: probeReq) { probeData, probeResponse, probeError in
-                session.finishTasksAndInvalidate()
-                guard probeError == nil, let probeHttp = probeResponse as? HTTPURLResponse else {
-                    completion(["ok": false, "status": 0, "errorCode": "mobile_login_server_unreachable"], nil)
-                    return
-                }
-                let probeStatus = probeHttp.statusCode
-                guard probeStatus == 200 else {
-                    completion(["ok": false, "status": probeStatus, "errorCode": classifyStatus(probeStatus)], nil)
-                    return
-                }
-                guard let pData = probeData,
-                      let probeJson = (try? JSONSerialization.jsonObject(with: pData)) as? [String: Any],
-                      let messageObj = probeJson["message"] as? [String: Any],
-                      let rawUser = messageObj["user"] as? String else {
-                    completion(["ok": false, "status": probeStatus, "errorCode": "mobile_login_server_unreachable"], nil)
-                    return
-                }
-                let verifiedUser = rawUser.trimmingCharacters(in: .whitespacesAndNewlines)
-                if verifiedUser == "Guest" {
-                    completion(["ok": false, "status": 401, "errorCode": "mobile_login_invalid_credentials"], nil)
-                    return
-                }
-                guard !verifiedUser.isEmpty else {
-                    completion(["ok": false, "status": probeStatus, "errorCode": "mobile_login_server_unreachable"], nil)
-                    return
-                }
-
-                let accountName = String((fullName.isEmpty ? verifiedUser : fullName).prefix(128))
-                completion([
-                    "ok": true,
-                    "status": 200,
-                    "origin": cleanOrigin,
-                    "targetUrl": "\(cleanOrigin)\(BizHubOriginPolicy.mobileEntryPath)",
-                    "user": verifiedUser,
-                    "accountName": accountName,
-                    "navigated": true
-                ], sid)
-            }.resume()
-        }.resume()
-    }
-
-    static func seedSessionCookie(
-        origin: String,
-        sid: String,
-        webView: WKWebView?,
-        completion: @escaping () -> Void
-    ) {
-        guard let cleanOrigin = BizHubOriginPolicy.validateHttpsOrigin(origin),
-              let components = URLComponents(string: cleanOrigin),
-              let host = components.host?.lowercased(),
-              !sid.isEmpty else {
-            DispatchQueue.main.async(execute: completion)
-            return
-        }
-        let props: [HTTPCookiePropertyKey: Any] = [
-            .name: "sid",
-            .value: sid,
-            .domain: host,
-            .path: "/",
-            .secure: "TRUE",
-            HTTPCookiePropertyKey("HttpOnly"): "TRUE"
-        ]
-        guard let cookie = HTTPCookie(properties: props) else {
-            DispatchQueue.main.async(execute: completion)
-            return
-        }
-        DispatchQueue.main.async {
-            let store = webView?.configuration.websiteDataStore.httpCookieStore
-                ?? WKWebsiteDataStore.default().httpCookieStore
-            store.setCookie(cookie) {
-                completion()
-            }
-        }
-    }
-
-    static func sendBestEffortLogout(origin: String, sid: String?) {
-        guard let cleanOrigin = BizHubOriginPolicy.validateHttpsOrigin(origin),
-              let logoutUrl = URL(string: "\(cleanOrigin)\(BizHubOriginPolicy.logoutPath)") else {
-            return
-        }
-        let config = URLSessionConfiguration.ephemeral
-        config.timeoutIntervalForRequest = 4.0
-        config.timeoutIntervalForResource = 4.0
-        config.httpShouldSetCookies = false
-        let session = URLSession(configuration: config)
-        var req = URLRequest(url: logoutUrl)
-        req.httpMethod = "POST"
-        req.setValue("application/json", forHTTPHeaderField: "Accept")
-        if let sid = sid, !sid.isEmpty {
-            req.setValue("sid=\(sid)", forHTTPHeaderField: "Cookie")
-        }
-        session.dataTask(with: req) { _, _, _ in
-            session.finishTasksAndInvalidate()
-        }.resume()
-    }
-
+enum BizHubDirectoryRelay {
     static func resolveAccountDirectory(
         requestedUrl: String,
         bodyText: String,
@@ -564,18 +356,7 @@ final class BizHubPcmRingBuffer {
 public final class BizHubNativePlugin: CAPPlugin, CAPBridgedPlugin {
     public let identifier = "BizHubNativePlugin"
     public let jsName = "BizHubNative"
-    public let pluginMethods: [CAPPluginMethod] = [
-        CAPPluginMethod(name: "getWorkspaceOrigin", returnType: CAPPluginReturnPromise),
-        CAPPluginMethod(name: "setWorkspaceOrigin", returnType: CAPPluginReturnPromise),
-        CAPPluginMethod(name: "resolveAccountDirectory", returnType: CAPPluginReturnPromise),
-        CAPPluginMethod(name: "loginWorkspace", returnType: CAPPluginReturnPromise),
-        CAPPluginMethod(name: "reconnectWorkspace", returnType: CAPPluginReturnPromise),
-        CAPPluginMethod(name: "haptic", returnType: CAPPluginReturnPromise),
-        CAPPluginMethod(name: "switchWorkspace", returnType: CAPPluginReturnPromise),
-        CAPPluginMethod(name: "voiceStart", returnType: CAPPluginReturnPromise),
-        CAPPluginMethod(name: "voiceStop", returnType: CAPPluginReturnPromise),
-        CAPPluginMethod(name: "voiceRelease", returnType: CAPPluginReturnPromise)
-    ]
+    public let pluginMethods: [CAPPluginMethod] = []
 
     private enum CaptureState {
         case idle
@@ -685,61 +466,31 @@ public final class BizHubNativePlugin: CAPPlugin, CAPBridgedPlugin {
         return NSNumber(value: true)
     }
 
-    // MARK: Direct & Capacitor Workspace Actions
+    // MARK: Direct Bridge Workspace & Directory Actions
 
-    @objc public func getWorkspaceOrigin(_ call: CAPPluginCall) {
-        call.resolve(["origin": BizHubOriginPolicy.currentBoundOrigin()])
-    }
-
-    @objc public func setWorkspaceOrigin(_ call: CAPPluginCall) {
-        let raw = (call.getString("origin") ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        switch setWorkspaceOriginInternal(raw) {
-        case .success(let origin):
-            call.resolve(["origin": origin])
-        case .failure:
-            call.reject("Invalid HTTPS workspace origin", "mobile_workspace_url_invalid")
+    private func refreshUserScriptsOnMainSync() {
+        if Thread.isMainThread {
+            hostController?.refreshNativeBridgeUserScripts()
+        } else {
+            DispatchQueue.main.sync { [weak self] in
+                self?.hostController?.refreshNativeBridgeUserScripts()
+            }
         }
     }
 
     func setWorkspaceOriginInternal(_ raw: String) -> Result<String, Error> {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty {
-            BizHubKeychainStore.clearWorkspaceCredentials()
-            DispatchQueue.main.async { [weak self] in
-                self?.hostController?.refreshNativeBridgeUserScripts()
-            }
+            BizHubWorkspaceStore.clear()
+            refreshUserScriptsOnMainSync()
             return .success("")
         }
         guard let validated = BizHubOriginPolicy.validateHttpsOrigin(trimmed) else {
             return .failure(NSError(domain: "BizHubNative", code: 400))
         }
-        BizHubKeychainStore.writeString(validated, account: BizHubKeychainStore.originAccount)
-        // 和安卓同样：网页自己绑定企业（扫码登录）时，登录凭证由企业网页种在 WebView 里；钥匙串里若留着以前原生登录的旧凭证，
-        // 下次打开 App 会被种回去、盖掉新登录，所以一并清掉。原生账号密码登录不走这里，自己写钥匙串。
-        BizHubKeychainStore.writeString(nil, account: BizHubKeychainStore.sessionSidAccount)
-        DispatchQueue.main.async { [weak self] in
-            self?.hostController?.refreshNativeBridgeUserScripts()
-        }
+        BizHubWorkspaceStore.writeOrigin(validated)
+        refreshUserScriptsOnMainSync()
         return .success(validated)
-    }
-
-    @objc public func resolveAccountDirectory(_ call: CAPPluginCall) {
-        let currentWebUrl = (hostController?.webView ?? webView)?.url
-        let currentOrigin = currentWebUrl.flatMap { BizHubOriginPolicy.canonicalOrigin(of: $0) }
-        guard currentOrigin == nil || currentOrigin == BizHubOriginPolicy.localShellOrigin else {
-            call.reject("native_bridge_origin_denied", "native_bridge_origin_denied")
-            return
-        }
-        let requestedUrl = call.getString("url") ?? ""
-        let bodyText = call.getString("body") ?? ""
-        resolveAccountDirectoryInternal(requestedUrl: requestedUrl, bodyText: bodyText) { result in
-            switch result {
-            case .success(let payload):
-                call.resolve(payload)
-            case .failure(let err):
-                call.reject(err.code, err.code)
-            }
-        }
     }
 
     func resolveAccountDirectoryInternal(
@@ -747,62 +498,11 @@ public final class BizHubNativePlugin: CAPPlugin, CAPBridgedPlugin {
         bodyText: String,
         completion: @escaping (Result<[String: Any], BizHubDirectoryRelayError>) -> Void
     ) {
-        BizHubWorkspaceAuthenticator.resolveAccountDirectory(
+        BizHubDirectoryRelay.resolveAccountDirectory(
             requestedUrl: requestedUrl,
             bodyText: bodyText,
             completion: completion
         )
-    }
-
-    @objc public func loginWorkspace(_ call: CAPPluginCall) {
-        let origin = call.getString("origin") ?? ""
-        let accountId = call.getString("accountId") ?? ""
-        let password = call.getString("password") ?? ""
-        loginWorkspaceInternal(origin: origin, accountId: accountId, password: password) { payload in
-            call.resolve(payload)
-        }
-    }
-
-    func loginWorkspaceInternal(
-        origin: String,
-        accountId: String,
-        password: String,
-        completion: @escaping ([String: Any]) -> Void
-    ) {
-        BizHubWorkspaceAuthenticator.authenticate(
-            origin: origin,
-            accountId: accountId,
-            password: password
-        ) { [weak self] result, sid in
-            guard let ok = result["ok"] as? Bool, ok,
-                  let cleanOrigin = result["origin"] as? String,
-                  let validSid = sid, !validSid.isEmpty else {
-                completion(result)
-                return
-            }
-
-            BizHubKeychainStore.writeString(cleanOrigin, account: BizHubKeychainStore.originAccount)
-            BizHubKeychainStore.writeString(validSid, account: BizHubKeychainStore.sessionSidAccount)
-
-            let targetWebView = self?.hostController?.webView ?? self?.webView
-            BizHubWorkspaceAuthenticator.seedSessionCookie(
-                origin: cleanOrigin,
-                sid: validSid,
-                webView: targetWebView
-            ) {
-                self?.hostController?.refreshNativeBridgeUserScripts()
-                if let targetUrl = BizHubOriginPolicy.mobileWorkspaceUrl(for: cleanOrigin) {
-                    _ = targetWebView?.load(URLRequest(url: targetUrl))
-                }
-                completion(result)
-            }
-        }
-    }
-
-    @objc public func reconnectWorkspace(_ call: CAPPluginCall) {
-        reconnectWorkspaceInternal { ok in
-            call.resolve(["ok": ok])
-        }
     }
 
     func reconnectWorkspaceInternal(completion: @escaping (Bool) -> Void) {
@@ -812,45 +512,17 @@ public final class BizHubNativePlugin: CAPPlugin, CAPBridgedPlugin {
             completion(false)
             return
         }
-        let sid = BizHubKeychainStore.readString(account: BizHubKeychainStore.sessionSidAccount) ?? ""
         let targetWebView = hostController?.webView ?? webView
-        if !sid.isEmpty {
-            BizHubWorkspaceAuthenticator.seedSessionCookie(
-                origin: boundOrigin,
-                sid: sid,
-                webView: targetWebView
-            ) {
-                _ = targetWebView?.load(URLRequest(url: targetUrl))
-                completion(true)
-            }
-        } else {
-            DispatchQueue.main.async {
-                _ = targetWebView?.load(URLRequest(url: targetUrl))
-                completion(true)
-            }
-        }
-    }
-
-    @objc public func haptic(_ call: CAPPluginCall) {
-        let style = (call.getString("style") ?? "light").lowercased()
-        triggerHaptic(style: style)
-        call.resolve()
-    }
-
-    @objc public func switchWorkspace(_ call: CAPPluginCall) {
-        performWorkspaceSwitch {
-            call.resolve()
+        DispatchQueue.main.async { [weak self] in
+            self?.hostController?.refreshNativeBridgeUserScripts()
+            _ = targetWebView?.load(URLRequest(url: targetUrl))
+            completion(true)
         }
     }
 
     func performWorkspaceSwitch(completion: @escaping () -> Void) {
         releaseAudioPipelineSync()
-        let oldOrigin = BizHubOriginPolicy.currentBoundOrigin()
-        let oldSid = BizHubKeychainStore.readString(account: BizHubKeychainStore.sessionSidAccount)
-        BizHubKeychainStore.clearWorkspaceCredentials()
-        if !oldOrigin.isEmpty {
-            BizHubWorkspaceAuthenticator.sendBestEffortLogout(origin: oldOrigin, sid: oldSid)
-        }
+        BizHubWorkspaceStore.clear()
         DispatchQueue.main.async { [weak self] in
             self?.hostController?.refreshNativeBridgeUserScripts()
             let dataTypes: Set<String> = [
@@ -864,16 +536,6 @@ public final class BizHubNativePlugin: CAPPlugin, CAPBridgedPlugin {
     }
 
     // MARK: 16kHz S16LE Voice Methods (First-Press Activation + 15s Warm Hold)
-
-    @objc public func voiceStart(_ call: CAPPluginCall) {
-        voiceStartInternal { errorCode in
-            if let code = errorCode {
-                call.reject(code, code)
-            } else {
-                call.resolve()
-            }
-        }
-    }
 
     func voiceStartInternal(completion: @escaping (String?) -> Void) {
         installLifecycleObserversIfNeeded()
@@ -901,12 +563,6 @@ public final class BizHubNativePlugin: CAPPlugin, CAPBridgedPlugin {
         }
     }
 
-    @objc public func voiceStop(_ call: CAPPluginCall) {
-        voiceStopInternal {
-            call.resolve()
-        }
-    }
-
     func voiceStopInternal(completion: @escaping () -> Void) {
         triggerHaptic(style: "medium")
         audioQueue.async { [weak self] in
@@ -927,11 +583,6 @@ public final class BizHubNativePlugin: CAPPlugin, CAPBridgedPlugin {
             }
             completion()
         }
-    }
-
-    @objc public func voiceRelease(_ call: CAPPluginCall) {
-        releaseAudioPipelineSync()
-        call.resolve()
     }
 
     // MARK: Audio Engine Internals
@@ -1080,11 +731,6 @@ public final class BizHubNativePlugin: CAPPlugin, CAPBridgedPlugin {
     private func emitPcmChunk(_ chunk: Data) {
         let rms = Self.computeRms0To100(chunk)
         let base64 = chunk.base64EncodedString()
-        notifyListeners("voicePcmChunk", data: [
-            "pcmBase64": base64,
-            "rms": rms,
-            "byteLength": chunk.count
-        ])
         directChunkSink?(base64, rms)
     }
 

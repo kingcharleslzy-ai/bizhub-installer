@@ -316,23 +316,6 @@ h1, h2, p, dl, dd {
   box-shadow: var(--focus-ring);
 }
 
-.field-readonly {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 2px 0 14px;
-  border-bottom: 1px solid var(--line);
-}
-
-.field-readonly strong {
-  font-size: 16px;
-  font-weight: 500;
-  min-width: 0;
-  overflow-wrap: anywhere;
-  text-align: right;
-}
-
 .form-error {
   font-size: 14px;
   line-height: 1.5;

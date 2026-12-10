@@ -46,7 +46,7 @@ class MainActivity : BridgeActivity() {
         installSingleOriginWebViewGuard()
         refreshAllowedBridgeBindings()
         if (!openAppLink(intent)) {
-            restoreSavedWorkspaceSessionIfPresent()
+            restoreSavedWorkspaceIfPresent()
         }
     }
 
@@ -114,14 +114,12 @@ class MainActivity : BridgeActivity() {
         }
     }
 
-    private fun restoreSavedWorkspaceSessionIfPresent() {
+    private fun restoreSavedWorkspaceIfPresent() {
         val boundOrigin = BizHubAndroidOriginPolicy.currentBoundOrigin(this)
-        val savedSid = BizHubKeystoreVault.readString(this, BizHubKeystoreVault.KEY_SESSION_SID).orEmpty()
         val targetUrl = BizHubAndroidOriginPolicy.mobileWorkspaceUrl(boundOrigin)
-        if (boundOrigin.isEmpty() || savedSid.isEmpty() || targetUrl == null) {
+        if (boundOrigin.isEmpty() || targetUrl == null) {
             return
         }
-        BizHubAndroidAuthenticator.seedSessionCookieSync(boundOrigin, savedSid)
         refreshAllowedBridgeBindings()
         bridge?.webView?.loadUrl(targetUrl)
     }
@@ -230,7 +228,7 @@ class MainActivity : BridgeActivity() {
     }
 
     private fun injectFallbackBootScriptIfTrusted(view: WebView?, url: String?) {
-        if (documentStartScriptHandler != null || view == null || url.isNullOrEmpty()) return
+        if (view == null || url.isNullOrEmpty()) return
         val boundOrigin = BizHubAndroidOriginPolicy.currentBoundOrigin(this)
         val pageOrigin = BizHubAndroidOriginPolicy.canonicalOrigin(Uri.parse(url))
         if (!BizHubAndroidOriginPolicy.isTrustedBridgeOrigin(pageOrigin, boundOrigin)) {
@@ -291,19 +289,6 @@ class MainActivity : BridgeActivity() {
                     payload.optString("body", "")
                 ) { ok, result ->
                     replyToJs(callId, ok, result)
-                }
-            }
-            "loginWorkspace" -> {
-                if (!isLocalShell) {
-                    replyToJs(callId, false, JSObject().put("errorCode", "native_bridge_origin_denied"))
-                    return
-                }
-                plugin.loginWorkspaceInternal(
-                    payload.optString("origin", ""),
-                    payload.optString("accountId", ""),
-                    payload.optString("password", "")
-                ) { result ->
-                    replyToJs(callId, true, result)
                 }
             }
             "reconnectWorkspace" -> {
@@ -471,13 +456,6 @@ class MainActivity : BridgeActivity() {
                   var res = await sendNative("setWorkspaceOrigin", { origin: next });
                   cachedOrigin = (res && res.origin) || "";
                 },
-                loginWorkspace: async function (params) {
-                  var res = await sendNative("loginWorkspace", params || {});
-                  if (res && res.ok && res.origin) {
-                    cachedOrigin = res.origin;
-                  }
-                  return res;
-                },
                 reconnectWorkspace: async function () {
                   return await sendNative("reconnectWorkspace", {});
                 },
@@ -541,41 +519,6 @@ class MainActivity : BridgeActivity() {
               window.addEventListener("pagehide", function () {
                 window.BizHubNativeBridge.voice.release().catch(function () {});
               });
-
-              if (isBound) {
-                function isLogoutEndpoint(inputUrl) {
-                  try {
-                    var u = new URL(String(inputUrl || ""), window.location.origin);
-                    return u.origin === boundOrigin && u.pathname === "/api/method/logout";
-                  } catch (_) {
-                    return false;
-                  }
-                }
-                var origFetch = window.fetch;
-                if (typeof origFetch === "function") {
-                  window.fetch = function (input) {
-                    var target = (typeof input === "string") ? input : (input && input.url);
-                    var p = origFetch.apply(this, arguments);
-                    if (isLogoutEndpoint(target)) {
-                      Promise.resolve(p).finally(function () {
-                        window.BizHubNativeBridge.switchWorkspace().catch(function () {});
-                      });
-                    }
-                    return p;
-                  };
-                }
-                var origOpen = XMLHttpRequest && XMLHttpRequest.prototype && XMLHttpRequest.prototype.open;
-                if (typeof origOpen === "function") {
-                  XMLHttpRequest.prototype.open = function (_method, url) {
-                    if (isLogoutEndpoint(url)) {
-                      this.addEventListener("loadend", function () {
-                        window.BizHubNativeBridge.switchWorkspace().catch(function () {});
-                      }, { once: true });
-                    }
-                    return origOpen.apply(this, arguments);
-                  };
-                }
-              }
             })();
         """.trimIndent()
     }
