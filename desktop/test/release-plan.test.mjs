@@ -30,7 +30,6 @@ test("release plan binds exact local record identities, publisher readback, and 
   const planPath = path.join(temporaryRoot, "plan.json");
   await Promise.all([mkdir(macRoot), mkdir(windowsRoot)]);
   try {
-    const commonArtifactDigest = JSON.parse(await readFile(path.join(ROOT, "..", "app", "vendor", "bizhub-common-manifest.json"), "utf8")).core_artifact_digest;
     await writeFile(path.join(macRoot, "desktop.zip"), "mac-zip");
     await writeFile(path.join(macRoot, "desktop.dmg"), "mac-dmg");
     await writeJson(path.join(macRoot, "desktop-r1-macos-containers.json"), {
@@ -39,10 +38,6 @@ test("release plan binds exact local record identities, publisher readback, and 
     });
     await writeJson(path.join(macRoot, "desktop-r1-macos-release-identity.json"), {
       signing_mode: "production", publisher_team_id: "ABCDEFGHIJ", notary_staple_readback: true,
-    });
-    await writeJson(path.join(macRoot, "desktop-r1-macos-runtime-identity.json"), {
-      signing_mode: "production", signed_manifest_sha256: "1".repeat(64),
-      signed_pack_tree_digest: "2".repeat(64), signed_runtime_trust_sha256: "3".repeat(64), core_artifact_digest: commonArtifactDigest,
     });
     await writeJson(path.join(macRoot, "desktop-r1-macos-upgrade-rollback.json"), {
       status: "ok", schema_version: "bizhub.desktop-upgrade-rollback.v1",
@@ -55,13 +50,6 @@ test("release plan binds exact local record identities, publisher readback, and 
       signing_mode: "production", commit: COMMIT, signer_subject: "CN=Publisher",
       signer_thumbprint: "A".repeat(40), timestamp_subject: "CN=Timestamp",
       setup: { name: "Setup.exe" }, nupkg: { name: "desktop-full.nupkg" },
-    });
-    await writeJson(path.join(windowsRoot, "desktop-r1-windows-runtime-identity.json"), {
-      signing_mode: "production", all_pe_signatures_valid: true,
-      main_signer_subject: "CN=Publisher", main_signer_thumbprint: "A".repeat(40),
-      signed_manifest_sha256: "4".repeat(64), signed_pack_tree_digest: "5".repeat(64),
-      pe_file_count: 9, publisher_signed_file_count: 7, signed_runtime_trust_sha256: "6".repeat(64),
-      core_artifact_digest: commonArtifactDigest,
     });
     await writeJson(path.join(windowsRoot, "desktop-r1-windows-upgrade-rollback.json"), {
       status: "ok", schema_version: "bizhub.desktop-upgrade-rollback.v1",
@@ -90,12 +78,8 @@ test("release plan binds exact local record identities, publisher readback, and 
       "--output", planPath,
     ]);
     const plan = JSON.parse(await readFile(planPath, "utf8"));
-    const commonManifest = JSON.parse(await readFile(path.join(ROOT, "..", "app", "vendor", "bizhub-common-manifest.json"), "utf8"));
     assert.equal(plan.schema_version, "bizhub.desktop-release-plan.v3");
-    assert.deepEqual(plan.common_core, {
-      artifact_digest: commonManifest.core_artifact_digest,
-      source_commit: commonManifest.source_commit,
-    });
+    assert.equal(plan.common_core, undefined);
     const planSha = createHash("sha256").update(await readFile(planPath)).digest("hex");
     const verifyArgs = [
       "verify", "--plan", planPath, "--plan-sha256", planSha, "--source-run-id", "123",

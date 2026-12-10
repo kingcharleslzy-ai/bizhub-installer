@@ -99,12 +99,8 @@ test("only business sessions may capture audio; the shell window denies every pe
   assert.match(installer, /ensureMicrophoneAccess\(\)/);
   assert.match(main, /systemPreferences\.askForMediaAccess\("microphone"\)/);
   assert.match(
-    section("function configureRemoteSession", "function configureLocalSession"),
+    section("function configureRemoteSession", "async function readJsonFile"),
     /installMediaPermissionHandlers\(remoteSession, \(\) => policy\.allowedOrigins\)/,
-  );
-  assert.match(
-    section("function configureLocalSession", "async function refreshLocalState"),
-    /installMediaPermissionHandlers\(runtimeSession, \(\) => \[policy\.localOrigin\]\)/,
   );
   assert.match(
     main,
@@ -121,7 +117,7 @@ test("closing the window keeps the workspace alive in the background", async () 
   );
   assert.match(main, /app\.on\("second-instance", \(\) => \{\s+showMainWindow\(\);/);
   assert.match(main, /app\.on\("activate", \(\) => \{[\s\S]*showMainWindow\(\);/);
-  assert.match(main, /app\.on\("before-quit", \(event\) => \{\s+quitRequested = true;/);
+  assert.match(main, /app\.on\("before-quit", \(\) => \{\s+quitRequested = true;/);
   assert.ok(!main.includes('mainWindow.on("close", destroyWorkspaceView'));
 });
 
@@ -129,8 +125,7 @@ test("login uses an integrated title area and connected workspaces replace the s
   const main = await readFile(path.join(ROOT, "electron", "main.cjs"), "utf8");
   const shell = await readFile(path.join(ROOT, "shell-frontend", "src", "App.vue"), "utf8");
   const style = await readFile(path.join(ROOT, "shell-frontend", "src", "style.css"), "utf8");
-  assert.match(main, /workspaceState\.mode === "guest"\s+\? GUEST_BANNER_HEIGHT/);
-  assert.match(main, /process\.platform === "darwin" && workspaceState\.mode === "local" \? 30 : 0/);
+  assert.match(main, /const topInset = workspaceState\.status === "connected" \? 0 : HEADER_HEIGHT;/);
   assert.match(main, /if \(!authenticationPending\) showWorkspace\(\);/);
   assert.match(main, /await restoreErpnextSession\([\s\S]*await openedView\.webContents\.loadURL\([\s\S]*await probeErpnextSession\(/);
   assert.ok(shell.includes('class="window-drag-region"'));
@@ -142,7 +137,9 @@ test("login uses an integrated title area and connected workspaces replace the s
   assert.ok(!shell.includes("通用企业客户端"));
   assert.ok(!containsPrivateMarker(shell, "site"));
   assert.ok(!containsPrivateMarker(shell, "profile"));
-  assert.ok(shell.includes('v-if="guestConnected" class="guest-banner"'));
+  assert.ok(!shell.includes("guest-banner"));
+  assert.ok(!shell.includes("先看看样板"));
+  assert.ok(!shell.includes("创建本机企业"));
   assert.ok(shell.includes("state.platform === 'darwin'"));
   assert.ok(!shell.includes("退出并清除保持登录"));
   assert.ok(style.includes("--shell-action: oklch(0.2 0.012 255)"));
@@ -183,7 +180,7 @@ test("cloud workspace bridge is narrow, origin-bound, and customer-neutral", asy
 test("desktop preferences remain bounded and gate only shell lifecycle behavior", async () => {
   const main = await readFile(path.join(ROOT, "electron", "main.cjs"), "utf8");
   const preferences = await readFile(path.join(ROOT, "electron", "preferences.cjs"), "utf8");
-  const localPreload = await readFile(path.join(ROOT, "electron", "local-preload.cjs"), "utf8");
+  const cloudPreload = await readFile(path.join(ROOT, "electron", "cloud-preload.cjs"), "utf8");
   const shellPreload = await readFile(path.join(ROOT, "electron", "preload.cjs"), "utf8");
   for (const value of [
     'theme: "system"',
@@ -196,7 +193,7 @@ test("desktop preferences remain bounded and gate only shell lifecycle behavior"
   assert.match(main, /desktopPreferences\.zoomPercent \/ 100/);
   assert.match(main, /app\.setLoginItemSettings\(\{ openAtLogin: desktopPreferences\.launchAtLogin \}\)/);
   assert.match(main, /!autoUpdateSuppressed\(\) && desktopPreferences\.automaticUpdates/);
-  for (const preload of [localPreload, shellPreload]) {
+  for (const preload of [cloudPreload, shellPreload]) {
     assert.ok(preload.includes("getPreferences"));
     assert.ok(preload.includes("updatePreferences"));
     assert.ok(preload.includes("onPreferencesChange"));
@@ -217,16 +214,6 @@ test("desktop package keeps Node runtime empty and cloud trust public-only", asy
   assert.equal(trustStore.keys[0].algorithm, "Ed25519");
   assert.match(trustStore.keys[0].public_key_pem, /^-----BEGIN PUBLIC KEY-----/);
   assert.ok(!trustStore.keys[0].public_key_pem.includes("PRIVATE KEY"));
-  const runtimeTrust = JSON.parse(
-    await readFile(path.join(ROOT, "config", "generic-runtime-trust.json"), "utf8"),
-  );
-  assert.equal(runtimeTrust.profile_id, "generic-kernel-smoke");
-  assert.equal(runtimeTrust.platform, "darwin");
-  assert.equal(runtimeTrust.architecture, "arm64");
-  assert.match(runtimeTrust.runtime_manifest_sha256, /^[0-9a-f]{64}$/);
-  assert.match(runtimeTrust.runtime_pack_tree_digest, /^[0-9a-f]{64}$/);
-  assert.ok(runtimeTrust.runtime_pack_file_count > 0);
-  assert.ok(mainTrustSelection(await readFile(path.join(ROOT, "electron", "main.cjs"), "utf8")));
   const updateChannel = JSON.parse(
     await readFile(path.join(ROOT, "config", "update-channel.json"), "utf8"),
   );
@@ -241,68 +228,14 @@ test("Descriptor expiry gates each cloud open without expiring the connected Ses
   const main = await readFile(path.join(ROOT, "electron", "main.cjs"), "utf8");
   assert.match(
     main,
-    /validateConnectionEnvelope\(workspace\.envelope, options\);\s+await stopLocalMode\(\);\s+await openWorkspace/,
+    /validateConnectionEnvelope\(workspace\.envelope, options\);\s+await openWorkspace/,
   );
   assert.ok(!main.includes("scheduleWorkspaceExpiry"));
   assert.ok(!main.includes("workspaceExpiryTimer"));
   assert.ok(!main.includes("desktop_connection_profile_expired"));
 });
 
-test("local bootstrap requires a fresh explicit directory not-found result", async () => {
-  const main = await readFile(path.join(ROOT, "electron", "main.cjs"), "utf8");
-  const start = main.indexOf("async function setupLocalInstance");
-  const end = main.indexOf("async function authenticateLocal", start);
-  assert.ok(start >= 0 && end > start);
-  const setup = main.slice(start, end);
-  const resolve = setup.indexOf("await resolveAccountWorkspaces");
-  const notFound = setup.indexOf('directoryResult.status !== "not_found"');
-  const bootstrap = setup.indexOf("await bootstrapLocalInstance");
-  assert.ok(resolve >= 0 && notFound > resolve && bootstrap > notFound);
-  assert.equal((setup.match(/assertLocalInstanceAbsent\(\)/g) || []).length, 2);
-  assert.ok(setup.includes("desktop_local_creation_cloud_account_exists"));
-  assert.ok(setup.includes("desktop_local_creation_account_registered"));
-  assert.ok(!setup.includes("activeEnterpriseProfiles"));
-});
-
-test("guest demo is an isolated disposable instance and never weakens local account lookup", async () => {
-  const main = await readFile(path.join(ROOT, "electron", "main.cjs"), "utf8");
-  const start = main.indexOf("async function openGuestDemo");
-  const end = main.indexOf("async function prepareLocalLogin", start);
-  assert.ok(start >= 0 && end > start);
-  const guest = main.slice(start, end);
-  assert.ok(guest.includes("userDataRoot: guestDemoRoot()"));
-  assert.ok(guest.includes("await seedGuestDemo(runtime, fetchRuntime)"));
-  assert.ok(guest.includes('localRuntimeKind = "guest"'));
-  assert.ok(!guest.includes("resolveAccountWorkspaces"));
-  assert.ok(!guest.includes("saveDesktopAccount"));
-  assert.match(main, /await rm\(guestDemoRoot\(\), \{ recursive: true, force: true \}\)/);
-  assert.match(main, /settingsButton\.dataset\.page = "settings"/);
-  assert.match(main, /nav button\[data-page=\\"settings\\"\]/);
-  assert.doesNotMatch(main, /nav button:last-child/);
-});
-
-test("guest local bridge cannot change device preferences", async () => {
-  const main = await readFile(path.join(ROOT, "electron", "main.cjs"), "utf8");
-  assert.match(
-    main,
-    /ipcMain\.handle\("desktop:local-update-preferences"[\s\S]+workspaceState\.mode === "guest"[\s\S]+desktop_guest_demo_preferences_not_available[\s\S]+updateDesktopPreferences\(patch\)/,
-  );
-});
-
-test("Windows local-shell cleanup retries locked profiles without skipping process evidence", async () => {
-  const smoke = await readFile(path.join(ROOT, "scripts", "local-shell-smoke.mjs"), "utf8");
-  assert.match(smoke, /maxRetries: process\.platform === "win32" \? 10 : 0/);
-  assert.match(smoke, /retryDelay: 200/);
-  assert.match(smoke, /residual_runtime_processes: 0/);
-  assert.match(smoke, /await stopDesktop\(\);[\s\S]+await rm\(temporaryRoot/);
-  assert.match(smoke, /await evaluate\(shellCdp, "window\.bizhubDesktop\.quitAppForSmoke\(\)"\)/);
-  assert.match(smoke, /packagedExecutable && process\.platform === "darwin"/);
-  assert.match(smoke, /return preEntryWorkspaceReady\(value\) \? value : null/);
-  assert.match(
-    smoke,
-    /function preEntryWorkspaceReady\(product\)[\s\S]+product\.nav\.length === 1[\s\S]+product\.text\.includes\("进入我的企业空间"\)[\s\S]+!product\.text\.includes\("BizHub is ready"\)/,
-  );
-
+test("account-flow smoke retries locked Windows profiles and enforces cloud-only boundaries", async () => {
   const accountFlow = await readFile(path.join(ROOT, "scripts", "account-flow-smoke.mjs"), "utf8");
   assert.match(accountFlow, /maxRetries: process\.platform === "win32" \? 10 : 0/);
   assert.match(accountFlow, /retryDelay: 200/);
@@ -313,44 +246,19 @@ test("Windows local-shell cleanup retries locked profiles without skipping proce
     /DEFAULT_WAIT_TIMEOUT_MS = process\.platform === "win32" \? 60_000 : 30_000/,
   );
   assert.match(accountFlow, /timeoutMs = DEFAULT_WAIT_TIMEOUT_MS/);
+  assert.match(accountFlow, /desktop_account_flow_fresh_login_account_not_persisted/);
 });
 
-test("account-flow local submission does not depend on foreground animation frames", async () => {
-  const smoke = await readFile(path.join(ROOT, "scripts", "account-flow-smoke.mjs"), "utf8");
-  assert.ok(!smoke.includes("requestAnimationFrame"));
-  assert.match(smoke, /await new Promise\(\(resolve\) => setTimeout\(resolve, 0\)\)/);
-  assert.match(smoke, /desktop_account_flow_fresh_login_account_not_persisted/);
-});
-
-function mainTrustSelection(main) {
-  return main.includes("generic-runtime-trust.win32-x64.json")
-    && main.includes("generic-runtime-trust.json");
-}
-
-test("local Runtime lifecycle is isolated behind bounded main-process IPC", async () => {
+test("desktop shell exposes only cloud, account, update, and preference IPC", async () => {
   const main = await readFile(path.join(ROOT, "electron", "main.cjs"), "utf8");
   const preload = await readFile(path.join(ROOT, "electron", "preload.cjs"), "utf8");
   const cloudPreload = await readFile(path.join(ROOT, "electron", "cloud-preload.cjs"), "utf8");
-  const localPreload = await readFile(path.join(ROOT, "electron", "local-preload.cjs"), "utf8");
-  const localRuntime = await readFile(path.join(ROOT, "electron", "local-runtime.cjs"), "utf8");
-  const localLifecycle = await readFile(path.join(ROOT, "electron", "local-lifecycle.cjs"), "utf8");
   for (const required of [
-    "bootstrapLocalInstance",
-    "startLocalRuntime",
-    "stopLocalRuntime",
-    "resumeLocalRuntime",
-    "changeLocalPasswordRuntime",
-    "loadLocalAdminIdentity",
-    "backupLocalInstance",
-    "BIZHUB_DESKTOP_PARENT_PID",
-    "127.0.0.1",
-    "recoverInterruptedLocalSetup",
-    "createLocalRuntimeLifecycle",
     "handleSquirrelStartup",
     "checkForUpdate",
     "downloadUpdateArtifact",
   ]) {
-    assert.ok(`${main}\n${localRuntime}\n${localLifecycle}`.includes(required), required);
+    assert.ok(main.includes(required), required);
   }
   for (const api of [
     "lookupAccount",
@@ -361,16 +269,21 @@ test("local Runtime lifecycle is isolated behind bounded main-process IPC", asyn
     "forgetRememberedLogin",
     "resetAccountLookup",
     "connectEnterpriseWorkspace",
-    "openGuestDemo",
-    "setupLocal",
-    "loginLocal",
-    "backupLocal",
-    "stopLocal",
     "checkUpdate",
     "downloadUpdate",
     "installUpdate",
   ]) {
     assert.ok(preload.includes(api), api);
+  }
+  for (const removed of [
+    "openGuestDemo",
+    "prepareLocal",
+    "setupLocal",
+    "loginLocal",
+    "backupLocal",
+    "stopLocal",
+  ]) {
+    assert.ok(!preload.includes(removed), removed);
   }
   assert.ok(!preload.includes("node:child_process"));
   assert.ok(!preload.includes("node:fs"));
@@ -379,22 +292,7 @@ test("local Runtime lifecycle is isolated behind bounded main-process IPC", asyn
   }
   assert.ok(!cloudPreload.includes("node:child_process"));
   assert.ok(!cloudPreload.includes("node:fs"));
-  for (const api of ["getSettings", "createBackup", "openBackupFolder", "changePassword", "switchAccount", "forgetAccount"]) {
-    assert.ok(localPreload.includes(api), api);
-  }
-  assert.ok(!localPreload.includes("node:child_process"));
-  assert.ok(!localPreload.includes("node:fs"));
   const squirrelStartup = await readFile(path.join(ROOT, "electron", "squirrel-startup.cjs"), "utf8");
   assert.ok(squirrelStartup.includes("--squirrel-install"));
   assert.ok(squirrelStartup.includes("--squirrel-uninstall"));
-});
-
-test("the shared Runtime frontend builder resolves npm correctly on Windows", async () => {
-  const builder = await readFile(
-    path.resolve(ROOT, "runtime", "build_local_runtime.py"),
-    "utf8",
-  );
-  assert.match(builder, /npm_name = "npm\.cmd" if os\.name == "nt" else "npm"/);
-  assert.match(builder, /npm = shutil\.which\(npm_name\)/);
-  assert.ok(!builder.includes('["npm", "run", "build"]'));
 });

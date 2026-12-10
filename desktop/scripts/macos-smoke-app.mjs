@@ -56,7 +56,6 @@ export async function stageMacosSmokeApp({ executable, resources, temporaryRoot 
 
 export function verifyMacosSmokeApp(staged) {
   const args = ["scripts/verify-macos-release.mjs", "--app", staged.app,
-    "--expected-runtime-trust", path.join(ROOT, "runtime-dist", "generic-runtime-trust.json"),
     "--mode", staged.mode, "--output", path.join(staged.temporaryRoot, "staged-app-identity.json")];
   if (staged.mode === "production") args.push("--team-id", process.env.BIZHUB_MACOS_TEAM_ID);
   execFileSync(process.execPath, args, { cwd: ROOT, stdio: "inherit" });

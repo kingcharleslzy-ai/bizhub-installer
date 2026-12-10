@@ -1,27 +1,29 @@
 # BizHub Desktop v0.1 boundary decision
 
-Status: accepted boundary; Desktop-D3/W1/W2 merged; Desktop-R1 implementation candidate
+Status: updated 2026-12-10 — pure cloud Electron workspace shell (legacy bundled local SQLite Runtime and guest demo retired)
 
-Date: 2026-08-26
+Date: 2026-08-26 (updated 2026-12-10)
 
 ## Decision
 
-BizHub Desktop v0.1 uses one customer-neutral installer with two explicit entry
-paths:
+BizHub Desktop uses one customer-neutral Electron installer with a single cloud
+entry path:
 
 ```text
 BizHub Desktop
-├── account lookup -> signed cloud Workspace -> its HTTPS Runtime login
-└── explicit local login/setup               -> one local Generic Runtime
+└── account lookup -> signed cloud Workspace -> same-origin HTTPS ERPNext login
 ```
+
+The legacy bundled local SQLite Runtime (`bizhub-runtime`), single-machine local
+setup, and offline guest demo were retired on 2026-12-10. The desktop package
+contains no Python runtime and no local SQLite database or writer.
 
 The desktop package is a delivery mechanism, not a third business Profile. It
 must not contain customer-private routes, rules, prompts, credentials, Profile
 Locks, adapters, collectors, names, accounts, or endpoints.
 
-Cloud business behavior comes from the cloud Runtime. Local business behavior
-comes from one fixed Generic Runtime built from the canonical public artifact.
-Electron and Vue connect to a backend API; they never open SQLite.
+Cloud business behavior comes from the cloud Workspace. Electron and Vue connect
+to approved HTTPS origins; they never open SQLite.
 
 Desktop-D0, Desktop-D1, and Desktop-D2 were approved on 2026-08-25. Desktop-D2
 was merged to public `main` at

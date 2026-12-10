@@ -22,7 +22,6 @@ test("internal updates stay one manual native build with a Developer ID macOS pu
     "npm run verify:boundary",
     "npm run audit:runtime",
     "environment: desktop-internal-signing",
-    "node scripts/prepare-signed-macos-runtime.mjs",
     "node scripts/sign-production-macos-app.mjs",
     "--mode production",
     "node scripts/make-macos-release-containers.mjs",
@@ -39,6 +38,9 @@ test("internal updates stay one manual native build with a Developer ID macOS pu
     "BIZHUB_WINDOWS_CERTIFICATE_",
     "desktop-r1-signed-candidate",
     "desktop-r1-publish",
+    "prepare:runtime",
+    "prepare-signed-macos-runtime",
+    "generic-runtime-trust",
   ]) assert.ok(!workflow.includes(prohibited), prohibited);
   const jobs = workflow.slice(workflow.indexOf("\njobs:"));
   const signingScope = "if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/desktop-signing/')";

@@ -163,19 +163,13 @@ jobs:
           node scripts/release-preflight.mjs
           npm test -- --ci-slot-child
           npm run verify:boundary
-          npm run verify:runtime-archive
           npm run audit:runtime
           npm audit --audit-level=moderate
-      - name: Prepare and bind synthetic Runtime
+      - name: Run cloud account flow smoke
         if: needs.scope.outputs.full == 'true'
         shell: bash -c "exec ~/.local/bin/ci-slot --test-workers 4 --test-min-workers 1 -- bash --noprofile --norc -eo pipefail \"$1\"" -- {0}
         run: |
-          npm run prepare:runtime
-          npm run smoke:runtime-tamper
-          npm run smoke:local
           npm run smoke:account-flow
-          npm run smoke:local-shell
-          node scripts/prepare-signed-macos-runtime.mjs
       - name: Build old and current signed applications
         if: needs.scope.outputs.full == 'true'
         shell: bash -c "exec ~/.local/bin/ci-slot --test-workers 4 --test-min-workers 1 -- bash --noprofile --norc -eo pipefail \"$1\"" -- {0}
@@ -224,14 +218,13 @@ jobs:
           product="out/BizHub Desktop-darwin-arm64"
           app="$product/BizHub Desktop.app"
           resources="$app/Contents/Resources"
-          npm run verify:artifact -- "$product" --expected-runtime-trust runtime-dist/generic-runtime-trust.json
-          node scripts/verify-macos-release.mjs --app "$app" --expected-runtime-trust runtime-dist/generic-runtime-trust.json --mode synthetic-ci
+          npm run verify:artifact -- "$product"
+          node scripts/verify-macos-release.mjs --app "$app" --mode synthetic-ci
           node scripts/account-flow-smoke.mjs --packaged-executable "$app/Contents/MacOS/BizHub Desktop" --packaged-trust-store "$resources/trusted-connection-keys.json" --packaged-account-directory "$resources/account-directory.json"
-          node scripts/local-shell-smoke.mjs --packaged-executable "$app/Contents/MacOS/BizHub Desktop" --packaged-resources "$resources"
           node scripts/make-macos-release-containers.mjs
           node scripts/verify-macos-release-containers.mjs
           sleep 2
-          ! pgrep -fl 'bizhub-runtime|BizHub Desktop.app/Contents/MacOS/BizHub Desktop'
+          ! pgrep -fl 'BizHub Desktop.app/Contents/MacOS/BizHub Desktop'
       - name: Preserve SHA-bound macos evidence locally
         if: needs.scope.outputs.full == 'true'
         shell: bash
@@ -342,19 +335,14 @@ jobs:
           node scripts/release-preflight.mjs
           npm test
           npm run verify:boundary
-          npm run verify:runtime-archive
           npm run audit:runtime
           npm audit --audit-level=moderate
-      - name: Prepare fixed Runtime
+      - name: Run cloud account flow smoke
         if: needs.scope.outputs.full == 'true'
         shell: pwsh
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
-          npm run prepare:runtime
-          npm run smoke:runtime-tamper
-          npm run smoke:local
           npm run smoke:account-flow
-          npm run smoke:local-shell
       - name: Create synthetic Windows publisher certificate
         if: needs.scope.outputs.full == 'true' && steps.bind_cached_publisher.outputs.old_setup_ready != 'true'
         shell: pwsh
@@ -373,13 +361,6 @@ jobs:
         if: needs.scope.outputs.full == 'true'
         shell: pwsh
         run: ../scripts/windows-synthetic-trust-client.ps1 -Action acquire
-      - name: Sign and rebind Runtime
-        if: needs.scope.outputs.full == 'true'
-        shell: pwsh
-        run: |
-          $PSNativeCommandUseErrorActionPreference = $true
-          node scripts/prepare-signed-windows-runtime.mjs
-          ./scripts/verify-windows-runtime-signatures.ps1 -RuntimeRoot runtime-dist/bizhub-runtime -PreparationIdentity out/desktop-r1-windows-runtime-preparation.json -ExpectedThumbprint $env:BIZHUB_WINDOWS_EXPECTED_THUMBPRINT -Output out/desktop-r1-windows-runtime-identity.json -SigningMode synthetic-ci
       - name: Build old and current signed installers
         if: needs.scope.outputs.full == 'true'
         shell: pwsh
@@ -413,7 +394,7 @@ jobs:
             } | ConvertTo-Json | Out-File (Join-Path $cacheRoot "meta.json") -Encoding utf8
             $oldSetup = "$env:RUNNER_TEMP/BizHub-Desktop-Setup-old.exe"
           }
-          ./scripts/windows-upgrade-rollback-smoke.ps1 -OldSetup $oldSetup -NewSetup "out/make/squirrel.windows/x64/BizHub-Desktop-Setup-x64.exe" -OldVersion $oldVersion -NewVersion $currentVersion -ExpectedThumbprint $env:BIZHUB_WINDOWS_EXPECTED_THUMBPRINT -RuntimePreparationIdentity out/desktop-r1-windows-runtime-preparation.json -Output out/desktop-r1-windows-upgrade-rollback.json -SigningMode synthetic-ci
+          ./scripts/windows-upgrade-rollback-smoke.ps1 -OldSetup $oldSetup -NewSetup "out/make/squirrel.windows/x64/BizHub-Desktop-Setup-x64.exe" -OldVersion $oldVersion -NewVersion $currentVersion -ExpectedThumbprint $env:BIZHUB_WINDOWS_EXPECTED_THUMBPRINT -Output out/desktop-r1-windows-upgrade-rollback.json -SigningMode synthetic-ci
           git diff --exit-code -- package.json package-lock.json
       - name: Cache old installer and synthetic publisher
         if: needs.scope.outputs.full == 'true' && steps.bind_cached_publisher.outputs.old_setup_ready != 'true'
@@ -430,10 +411,9 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $true
           $product = "out/BizHub Desktop-win32-x64"
           $resources = "$product/resources"
-          npm run verify:artifact -- $product --expected-runtime-trust runtime-dist/generic-runtime-trust.json
+          npm run verify:artifact -- $product
           node scripts/account-flow-smoke.mjs --packaged-executable "$product/BizHub Desktop.exe" --packaged-trust-store "$resources/trusted-connection-keys.json" --packaged-account-directory "$resources/account-directory.json"
-          node scripts/local-shell-smoke.mjs --packaged-executable "$product/BizHub Desktop.exe" --packaged-resources $resources
-          ./scripts/windows-installer-smoke.ps1 -SetupExe "out/make/squirrel.windows/x64/BizHub-Desktop-Setup-x64.exe" -PackagedDirectory $product -ExpectedThumbprint $env:BIZHUB_WINDOWS_EXPECTED_THUMBPRINT -SigningMode synthetic-ci -RuntimePreparationIdentity out/desktop-r1-windows-runtime-preparation.json -RuntimeIdentityOutput out/desktop-r1-windows-runtime-identity.json
+          ./scripts/windows-installer-smoke.ps1 -SetupExe "out/make/squirrel.windows/x64/BizHub-Desktop-Setup-x64.exe" -PackagedDirectory $product -ExpectedThumbprint $env:BIZHUB_WINDOWS_EXPECTED_THUMBPRINT -SigningMode synthetic-ci
           $output = "out/make/squirrel.windows/x64"
           $setup = Get-Item "$output/BizHub-Desktop-Setup-x64.exe"
           $nupkgs = @(Get-ChildItem $output -Filter "*-full.nupkg")
@@ -453,7 +433,7 @@ jobs:
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           Start-Sleep -Seconds 2
-          $left = Get-CimInstance Win32_Process | Where-Object { $_.Name -in "electron.exe", "BizHub Desktop.exe", "bizhub-runtime.exe" -and $_.ExecutablePath -and $_.ExecutablePath.StartsWith($env:GITHUB_WORKSPACE, [StringComparison]::OrdinalIgnoreCase) }
+          $left = Get-CimInstance Win32_Process | Where-Object { $_.Name -in "electron.exe", "BizHub Desktop.exe" -and $_.ExecutablePath -and $_.ExecutablePath.StartsWith($env:GITHUB_WORKSPACE, [StringComparison]::OrdinalIgnoreCase) }
           if ($left) { throw "desktop_residual_process_detected" }
       - name: Preserve SHA-bound windows evidence locally
         id: store

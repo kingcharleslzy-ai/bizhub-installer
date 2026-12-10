@@ -9,17 +9,10 @@ import { fileURLToPath } from "node:url";
 const require = createRequire(import.meta.url);
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const asar = require("@electron/asar");
-const { verifyRuntimePack } = require("../electron/local-runtime.cjs");
 const argv = process.argv.slice(2);
 const artifactArgument = argv.shift() || "";
-let expectedRuntimeTrustArgument = "";
-while (argv.length > 0) {
-  const option = argv.shift();
-  if (option === "--expected-runtime-trust") {
-    expectedRuntimeTrustArgument = argv.shift() || "";
-  } else {
-    assert.fail(`artifact_verifier_option_unknown:${option}`);
-  }
+if (argv.length > 0) {
+  assert.fail(`artifact_verifier_option_unknown:${argv[0]}`);
 }
 const artifactRoot = path.resolve(artifactArgument);
 assert.ok(artifactArgument, "artifact_root_required");
@@ -47,30 +40,15 @@ for (const name of lowerNames) {
 const runtimeManifests = files.filter(
   (value) => path.basename(value) === "runtime-release-manifest.json",
 );
-assert.equal(runtimeManifests.length, 1, "runtime_release_manifest_count_invalid");
-const runtimeRoot = path.dirname(runtimeManifests[0]);
+assert.equal(runtimeManifests.length, 0, "legacy_runtime_release_manifest_present");
 const runtimeTrustFiles = files.filter(
   (value) => path.basename(value) === "generic-runtime-trust.json",
 );
-assert.equal(runtimeTrustFiles.length, 1, "runtime_trust_count_invalid");
-const packagedRuntimeTrustRaw = await readFile(runtimeTrustFiles[0]);
-const packagedRuntimeTrust = JSON.parse(packagedRuntimeTrustRaw.toString("utf8"));
-const expectedRuntimeTrustPath = expectedRuntimeTrustArgument
-  ? path.resolve(expectedRuntimeTrustArgument)
-  : path.join(
-      ROOT,
-      "config",
-      packagedRuntimeTrust.platform === "win32"
-        ? "generic-runtime-trust.win32-x64.json"
-        : "generic-runtime-trust.json",
-    );
-const expectedRuntimeTrust = JSON.parse(await readFile(expectedRuntimeTrustPath, "utf8"));
-assert.deepEqual(
-  packagedRuntimeTrust,
-  expectedRuntimeTrust,
-  "packaged_runtime_trust_mismatch",
+assert.equal(runtimeTrustFiles.length, 0, "legacy_runtime_trust_present");
+const legacyRuntimeFiles = relativeFiles.filter(
+  (value) => /(?:^|\/)bizhub-runtime(?:\/|\.exe$|$)/i.test(value),
 );
-const verifiedRuntime = await verifyRuntimePack(runtimeRoot, runtimeTrustFiles[0]);
+assert.deepEqual(legacyRuntimeFiles, [], "legacy_runtime_files_present");
 
 const asarFiles = files.filter((value) => path.basename(value).toLowerCase() === "app.asar");
 assert.equal(asarFiles.length, 1, "app_asar_count_invalid");
@@ -92,10 +70,6 @@ const allowedAsarEntry = (value) => (
     "electron/cloud-login.cjs",
     "electron/connection-profile.cjs",
     "electron/credential-store.cjs",
-    "electron/guest-demo.cjs",
-    "electron/local-lifecycle.cjs",
-    "electron/local-preload.cjs",
-    "electron/local-runtime.cjs",
     "electron/main.cjs",
     "electron/media-permission.cjs",
     "electron/network-policy.cjs",
@@ -175,10 +149,6 @@ for (const sourceName of [
   "cloud-login.cjs",
   "connection-profile.cjs",
   "credential-store.cjs",
-  "guest-demo.cjs",
-  "local-lifecycle.cjs",
-  "local-preload.cjs",
-  "local-runtime.cjs",
   "main.cjs",
   "media-permission.cjs",
   "network-policy.cjs",
@@ -198,6 +168,7 @@ for (const sourceName of [
 }
 
 const pythonFiles = relativeFiles.filter((value) => /\.(?:py|pyc|pyo)$/i.test(value));
+assert.deepEqual(pythonFiles, [], "legacy_python_files_present");
 
 process.stdout.write(`${JSON.stringify({
   status: "ok",
@@ -205,18 +176,9 @@ process.stdout.write(`${JSON.stringify({
   artifact_files: files.length,
   asar_entries: asarEntries.length,
   trusted_connection_keys: trustStore.keys.length,
-  python_files: pythonFiles.length,
+  python_files: 0,
   sqlite_files: 0,
   source_maps: 0,
   private_markers: 0,
-  runtime_profile_id: verifiedRuntime.manifest.profile_id,
-  runtime_pack_files: verifiedRuntime.manifest.files.length,
-  runtime_pack_tree_digest: verifiedRuntime.manifest.pack_tree_digest,
-  runtime_manifest_sha256: createHash("sha256")
-    .update(await readFile(runtimeManifests[0]))
-    .digest("hex"),
-  runtime_trust_sha256: createHash("sha256")
-    .update(packagedRuntimeTrustRaw)
-    .digest("hex"),
-  core_artifact_digest: verifiedRuntime.manifest.core_artifact_digest,
+  legacy_runtime_files: 0,
 })}\n`);

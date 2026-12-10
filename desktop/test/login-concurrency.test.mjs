@@ -30,8 +30,7 @@ function harness({ delayLoad = false } = {}) {
     resolveAccountWorkspaces: id => { const d = deferred(); lookups.set(id, d); return d.promise; },
     workspaceSessionPartition: (id, account) => `${id}:${account}`,
     validateCloudLoginInput: x => x, validateUnifiedLoginInput: x => x, normalizeAccountId: x => x,
-    refreshLocalState: async () => null,
-    validateConnectionEnvelope: x => x, stopLocalMode: async () => {},
+    validateConnectionEnvelope: x => x,
     saveDesktopAccount: async x => saved.push(x),
     session: { fromPartition: () => ({ cookies: { remove: async () => {} } }) },
     configureRemoteSession: () => ({}), cloudLogoutCleanupPromise: null, ERPNEXT_SESSION_COOKIE: 'sid',
@@ -66,7 +65,7 @@ function harness({ delayLoad = false } = {}) {
     setVisible() {}
   };
   vm.createContext(context);
-  for (const name of ['lookupAccount', 'loginEnterprise', 'loginAccount', 'openWorkspace', 'resumeSavedAccount', 'trySavedAccountLogin', 'authenticateLocal']) {
+  for (const name of ['lookupAccount', 'loginEnterprise', 'loginAccount', 'openWorkspace', 'resumeSavedAccount', 'trySavedAccountLogin']) {
     vm.runInContext(functionSource(name), context);
   }
   const resolve = id => lookups.get(id).resolve({
@@ -128,20 +127,6 @@ test('remembered login finishing after manual login cannot inject its old token'
 });
 
 
-test('an older unified login delayed by local discovery cannot replace a newer login', async () => {
-  const h = harness();
-  const discovery = deferred();
-  let calls = 0;
-  h.context.refreshLocalState = () => ++calls === 1 ? discovery.promise : Promise.resolve(null);
-  const a = h.context.loginAccount(input('A'));
-  const b = h.context.loginAccount(input('B'));
-  await until(() => h.lookups.has('B')); h.resolve('B'); await b;
-  discovery.resolve(null); await a;
-  assert.equal(h.lookups.has('A'), false);
-  assert.deepEqual(h.injections, [{ url: 'https://B.example.invalid', password: 'B-password' }]);
-});
-
-
 test('startup credential discovery cannot revive a saved login after manual login', async () => {
   const h = harness();
   const discovery = deferred();
@@ -152,22 +137,5 @@ test('startup credential discovery cannot revive a saved login after manual logi
   discovery.resolve({ activeAccountId: 'A', accounts: [{ accountId: 'A', session: { token: 'A-token' } }] });
   await startup;
   assert.equal(h.lookups.has('A'), false);
-  assert.deepEqual(h.injections, [{ url: 'https://B.example.invalid', password: 'B-password' }]);
-});
-
-
-test('superseded local authentication cannot save over or replace a cloud login', async () => {
-  const h = harness();
-  const authenticated = deferred();
-  h.context.startLocalMode = async () => ({});
-  h.context.loginLocalRuntime = () => authenticated.promise;
-  h.context.openLocalWorkspaceView = async () => assert.fail('stale local view opened');
-  const local = h.context.authenticateLocal({ username: 'A', password: 'A-password', remember: true });
-  await Promise.resolve();
-  const b = h.context.loginAccount(input('B'));
-  await until(() => h.lookups.has('B')); h.resolve('B'); await b;
-  authenticated.resolve({ rememberSession: { token: 'A-token' } }); await local;
-  assert.equal(h.saved.length, 1);
-  assert.equal(h.saved[0].accountId, 'B');
   assert.deepEqual(h.injections, [{ url: 'https://B.example.invalid', password: 'B-password' }]);
 });

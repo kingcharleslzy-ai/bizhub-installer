@@ -186,17 +186,10 @@ test("remembered session stores no password and can be forgotten", async () => {
   }
 });
 
-test("legacy cloud session migrates once and local/cloud accounts coexist without passwords", async () => {
+test("legacy cloud session migrates once and legacy local entries on disk are skipped cleanly", async () => {
   const root = await mkdtemp(path.join(tmpdir(), "bizhub-saved-accounts-"));
   const now = Date.now();
   const remembered = rememberedFixture(Math.floor(now / 1000) + 3600);
-  const localPayload = {
-    auth_version: 1,
-    expires_at: Math.floor(now / 1000) + 7200,
-    purpose: "remember",
-    username: "local.admin",
-  };
-  const localToken = `${Buffer.from(JSON.stringify(localPayload)).toString("base64url")}.${"a".repeat(64)}`;
   try {
     await writeFile(rememberedSessionFilePath(root), `${JSON.stringify({
       schema_version: "bizhub.desktop-remembered-session.v1",
@@ -207,26 +200,33 @@ test("legacy cloud session migrates once and local/cloud accounts coexist withou
     assert.equal(migrated.accounts[0].mode, "cloud");
     await assert.rejects(stat(rememberedSessionFilePath(root)), { code: "ENOENT" });
 
-    await saveAccount({
-      account: {
-        accountId: "local.admin",
-        displayName: "Local Admin",
-        mode: "local",
-        savedAt: new Date(now).toISOString(),
-        session: {
-          authVersion: 1,
-          expiresAt: localPayload.expires_at * 1000,
-          token: localToken,
-          username: "local.admin",
+    // Saving a new local-mode account is rejected; existing local entries on disk are skipped on load.
+    await assert.rejects(
+      saveAccount({
+        account: {
+          accountId: "local.admin",
+          displayName: "Local Admin",
+          mode: "local",
+          savedAt: new Date(now).toISOString(),
+          session: null,
         },
-      },
-      ...storeOptions(root),
+        ...storeOptions(root),
+      }),
+      /desktop_saved_account_invalid/,
+    );
+    const existingDisk = JSON.parse(await readFile(savedAccountsFilePath(root), "utf8"));
+    existingDisk.activeAccountId = "local.admin";
+    existingDisk.accounts.push({
+      accountId: "local.admin",
+      displayName: "Local Admin",
+      mode: "local",
+      savedAt: new Date(now).toISOString(),
+      session: null,
     });
-    const saved = await loadSavedAccounts({ ...storeOptions(root), now });
-    assert.deepEqual(saved.accounts.map((item) => item.mode).sort(), ["cloud", "local"]);
-    const raw = await readFile(savedAccountsFilePath(root), "utf8");
-    assert.equal(raw.includes("password"), false);
-    assert.equal(raw.includes(localToken), false);
+    await writeFile(savedAccountsFilePath(root), `${JSON.stringify(existingDisk, null, 2)}\n`);
+    const loaded = await loadSavedAccounts({ ...storeOptions(root), now });
+    assert.deepEqual(loaded.accounts.map((item) => item.accountId), [remembered.accountId]);
+    assert.equal(loaded.activeAccountId, remembered.accountId);
   } finally {
     await rm(root, { recursive: true, force: true });
   }

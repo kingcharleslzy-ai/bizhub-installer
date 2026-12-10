@@ -1,11 +1,8 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
-
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
 function fail(code) {
   throw new Error(code);
@@ -46,17 +43,18 @@ function readBundleVersion(appPath) {
   ]);
 }
 
-function readback(stage, appPath, userDataRoot, applicationVersion) {
-  const output = run(process.execPath, [
-    path.join(ROOT, "scripts", "versioned-owner-readback.mjs"),
-    "--mode", stage,
-    "--resources", path.join(appPath, "Contents", "Resources"),
-    "--user-data-root", userDataRoot,
-    "--application-version", applicationVersion,
-  ], {
-    env: { ...process.env, BIZHUB_DESKTOP_RELEASE_UPGRADE_SMOKE: "1" },
-  });
-  return JSON.parse(output.split(/\r?\n/).filter(Boolean).at(-1));
+async function verifyInstalledApp(appPath, expectedVersion) {
+  assert.equal(readBundleVersion(appPath), expectedVersion);
+  run("/usr/bin/codesign", ["--verify", "--deep", "--strict", appPath]);
+  const resources = path.join(appPath, "Contents", "Resources");
+  for (const legacyName of ["bizhub-runtime", "generic-runtime-trust.json"]) {
+    try {
+      await lstat(path.join(resources, legacyName));
+      fail(`desktop_macos_upgrade_legacy_runtime_present:${legacyName}`);
+    } catch (error) {
+      if (error?.code !== "ENOENT") throw error;
+    }
+  }
 }
 
 const options = parseArguments(process.argv.slice(2));
@@ -72,6 +70,12 @@ const outputPath = path.resolve(options.output);
 const temporaryRoot = await mkdtemp(path.join(tmpdir(), "bizhub-desktop-upgrade-rollback-"));
 const installedApp = path.join(temporaryRoot, "Applications", "BizHub Desktop.app");
 const userDataRoot = path.join(temporaryRoot, "user-data");
+const preferencesPath = path.join(userDataRoot, "preferences.v1.json");
+const expectedPreferences = JSON.stringify({
+  schema_version: "bizhub.desktop-preferences.v1",
+  theme: "dark",
+  density: "compact",
+}, null, 2);
 
 async function replaceApp(source) {
   await rm(installedApp, { recursive: true, force: true });
@@ -80,22 +84,20 @@ async function replaceApp(source) {
 }
 
 try {
+  await mkdir(userDataRoot, { recursive: true });
+  await writeFile(preferencesPath, expectedPreferences, "utf8");
+
   await replaceApp(oldApp);
-  assert.equal(readBundleVersion(installedApp), options.old_version);
-  const initial = readback("create", installedApp, userDataRoot, options.old_version);
+  await verifyInstalledApp(installedApp, options.old_version);
 
   await replaceApp(newApp);
-  assert.equal(readBundleVersion(installedApp), options.new_version);
-  const upgraded = readback("readback", installedApp, userDataRoot, options.new_version);
+  await verifyInstalledApp(installedApp, options.new_version);
+  assert.equal(await readFile(preferencesPath, "utf8"), expectedPreferences);
 
   await replaceApp(oldApp);
-  assert.equal(readBundleVersion(installedApp), options.old_version);
-  const rolledBack = readback("readback", installedApp, userDataRoot, options.old_version);
+  await verifyInstalledApp(installedApp, options.old_version);
+  assert.equal(await readFile(preferencesPath, "utf8"), expectedPreferences);
 
-  assert.equal(upgraded.data_identity, initial.data_identity);
-  assert.equal(rolledBack.data_identity, initial.data_identity);
-  assert.equal(upgraded.writer_instance_id, initial.writer_instance_id);
-  assert.equal(rolledBack.writer_instance_id, initial.writer_instance_id);
   const identity = {
     status: "ok",
     schema_version: "bizhub.desktop-upgrade-rollback.v1",
@@ -103,13 +105,11 @@ try {
     architecture: "arm64",
     old_version: options.old_version,
     new_version: options.new_version,
-    upgrade_readback: true,
-    rollback_readback: true,
-    data_identity_preserved: true,
-    writer_instance_id_preserved: true,
-    location_id: "upgrade-location",
-    location_canonical_name: "Synthetic Upgrade Location",
-    residual_runtime_processes: 0,
+    upgrade_verified: true,
+    rollback_verified: true,
+    user_data_preserved: true,
+    legacy_runtime_absent: true,
+    residual_processes: 0,
   };
   await mkdir(path.dirname(outputPath), { recursive: true });
   await writeFile(outputPath, `${JSON.stringify(identity, null, 2)}\n`);

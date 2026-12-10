@@ -85,27 +85,6 @@ button { -webkit-app-region: no-drag; }
   background: var(--shell-bg);
 }
 
-.guest-banner {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  height: 36px;
-  padding: 0 14px;
-  color: var(--shell-action-text);
-  background: var(--shell-action);
-  font-size: 11px;
-  -webkit-app-region: drag;
-}
-.guest-banner.mac { padding-left: 86px; }
-.guest-banner button {
-  padding: 4px 9px;
-  border: 1px solid currentColor;
-  border-radius: 6px;
-  color: var(--shell-action-text);
-  background: transparent;
-  cursor: pointer;
-}
-
 .unified-start {
   position: relative;
   display: grid;
@@ -227,7 +206,7 @@ button { -webkit-app-region: no-drag; }
 .card-heading p { margin: 8px 0 22px; color: var(--shell-muted); font-size: 11px; line-height: 1.55; }
 
 .unified-form { display: grid; gap: 14px; }
-.form-field, .local-create label { display: grid; gap: 7px; color: var(--shell-muted); font-size: 12px; font-weight: 650; }
+.form-field { display: grid; gap: 7px; color: var(--shell-muted); font-size: 12px; font-weight: 650; }
 input {
   width: 100%;
   height: 44px;
@@ -256,7 +235,7 @@ input:focus { border-color: var(--shell-accent-hover); box-shadow: 0 0 0 3px col
 .selected-account > div { display: grid; min-width: 0; gap: 3px; }
 .selected-account strong { overflow: hidden; font-size: 14px; text-overflow: ellipsis; white-space: nowrap; }
 .selected-account span { color: var(--shell-muted); font-size: 10px; }
-.selected-account button, .update-row button, .local-entry-button {
+.selected-account button, .update-row button {
   padding: 0;
   border: 0;
   color: var(--shell-accent);
@@ -290,7 +269,7 @@ input:focus { border-color: var(--shell-accent-hover); box-shadow: 0 0 0 3px col
 .login-status:empty { display: none; }
 
 .login-actions { display: grid; gap: 9px; margin-top: 2px; }
-.primary-button, .secondary-button, .guest-button {
+.primary-button {
   min-height: 44px;
   border-radius: 9px;
   font-weight: 650;
@@ -299,26 +278,10 @@ input:focus { border-color: var(--shell-accent-hover); box-shadow: 0 0 0 3px col
 }
 .primary-button { border: 1px solid var(--shell-action); color: var(--shell-action-text); background: var(--shell-action); }
 .primary-button:hover:not(:disabled) { border-color: var(--shell-action-hover); background: var(--shell-action-hover); }
-.secondary-button { padding: 0 16px; border: 1px solid var(--shell-line); color: var(--shell-muted); background: var(--shell-panel); }
-.guest-button { border: 1px solid var(--shell-line); color: var(--shell-text); background: var(--shell-panel); }
-.guest-button:hover:not(:disabled) { border-color: var(--shell-accent); background: var(--shell-accent-soft); }
-.local-entry-button { justify-self: center; min-height: 28px; margin-top: -1px; color: var(--shell-muted); }
-.local-entry-button:hover:not(:disabled), .selected-account button:hover:not(:disabled), .update-row button:hover:not(:disabled) { color: var(--shell-accent-hover); }
+.selected-account button:hover:not(:disabled), .update-row button:hover:not(:disabled) { color: var(--shell-accent-hover); }
 button:disabled { cursor: wait; opacity: .58; }
 button:focus-visible { outline: 3px solid color-mix(in srgb, var(--shell-accent) 30%, transparent); outline-offset: 2px; }
 
-.local-create {
-  margin-top: 16px;
-  padding: 15px;
-  border: 1px solid color-mix(in srgb, var(--shell-accent) 25%, var(--shell-line));
-  border-radius: 10px;
-  background: var(--shell-panel-blue);
-}
-.local-create strong { color: var(--shell-text); font-size: 12px; }
-.local-create p { margin: 6px 0 12px; color: var(--shell-muted); font-size: 11px; line-height: 1.55; }
-.local-create form { display: grid; gap: 11px; }
-.form-actions { display: flex; justify-content: flex-end; gap: 8px; }
-.form-actions .primary-button { padding: 0 14px; }
 .error-message { margin: 14px 0 0; padding: 10px 11px; border: 1px solid var(--shell-danger-line); border-radius: 8px; color: var(--shell-danger); background: var(--shell-danger-bg); font-size: 11px; line-height: 1.45; }
 
 .update-row {

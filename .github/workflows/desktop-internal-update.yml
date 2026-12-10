@@ -80,11 +80,6 @@ jobs:
           security find-identity -v -p codesigning "$keychain" | grep -F -- "$SIGNING_IDENTITY" >/dev/null
           echo "BIZHUB_MACOS_SIGNING_IDENTITY=$SIGNING_IDENTITY" >> "$GITHUB_ENV"
           echo "BIZHUB_MACOS_TEAM_ID=$TEAM_ID" >> "$GITHUB_ENV"
-      - name: Prepare, sign, and rebind Runtime
-        shell: bash -c "exec ~/.local/bin/ci-slot --test-workers 4 --test-min-workers 1 -- bash --noprofile --norc -eo pipefail \"$1\"" -- {0}
-        run: |
-          npm run prepare:runtime
-          node scripts/prepare-signed-macos-runtime.mjs
       - name: Build, sign, and notarize application
         shell: bash -c "exec ~/.local/bin/ci-slot --test-workers 4 --test-min-workers 1 -- bash --noprofile --norc -eo pipefail \"$1\"" -- {0}
         env:
@@ -102,10 +97,9 @@ jobs:
           product="out/BizHub Desktop-darwin-arm64"
           app="$product/BizHub Desktop.app"
           resources="$app/Contents/Resources"
-          npm run verify:artifact -- "$product" --expected-runtime-trust runtime-dist/generic-runtime-trust.json
-          node scripts/verify-macos-release.mjs --app "$app" --expected-runtime-trust runtime-dist/generic-runtime-trust.json --mode production --team-id "$BIZHUB_MACOS_TEAM_ID"
+          npm run verify:artifact -- "$product"
+          node scripts/verify-macos-release.mjs --app "$app" --mode production --team-id "$BIZHUB_MACOS_TEAM_ID"
           node scripts/account-flow-smoke.mjs --packaged-executable "$app/Contents/MacOS/BizHub Desktop" --packaged-trust-store "$resources/trusted-connection-keys.json" --packaged-account-directory "$resources/account-directory.json"
-          node scripts/local-shell-smoke.mjs --packaged-executable "$app/Contents/MacOS/BizHub Desktop" --packaged-resources "$resources"
       - name: Create and verify notarized ZIP and DMG
         shell: bash
         env:

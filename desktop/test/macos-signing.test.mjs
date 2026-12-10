@@ -29,7 +29,7 @@ test("macOS production signing fails closed without publisher and notary identit
   );
 });
 
-test("production signer preserves prepared Runtime and uses least-privilege entitlements", () => {
+test("production signer uses least-privilege entitlements", () => {
   const root = path.resolve("/tmp/bizhub-desktop-signing-review");
   const app = path.join(root, "BizHub Desktop.app");
   const environment = validateProductionEnvironment({
@@ -46,14 +46,7 @@ test("production signer preserves prepared Runtime and uses least-privilege enti
   assert.equal(signing.keychain, "/tmp/release.keychain-db");
   assert.equal(signing.platform, "darwin");
   assert.equal(signing.strictVerify, true);
-  assert.equal(signing.ignore(path.join(
-    app,
-    "Contents",
-    "Resources",
-    "bizhub-runtime",
-    "bizhub-runtime",
-  )), true);
-  assert.equal(signing.ignore(path.join(app, "Contents", "MacOS", "BizHub Desktop")), false);
+  assert.equal(signing.ignore, undefined);
   assert.equal(
     signing.optionsForFile(path.join(app, "Contents", "Frameworks", "BizHub Desktop Helper (Plugin).app")).entitlements,
     path.join(root, "config", "entitlements.macos.plugin.plist"),

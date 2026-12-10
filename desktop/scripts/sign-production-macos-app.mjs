@@ -42,7 +42,6 @@ export function validateProductionEnvironment(environment) {
 }
 
 export function productionSigningOptions({ appPath, environment, root = ROOT }) {
-  const runtimeResourceSegment = `${path.sep}Resources${path.sep}bizhub-runtime`.toLowerCase();
   const entitlements = {
     default: path.join(root, "config", "entitlements.macos.plist"),
     gpu: path.join(root, "config", "entitlements.macos.gpu.plist"),
@@ -55,11 +54,6 @@ export function productionSigningOptions({ appPath, environment, root = ROOT }) 
     keychain: environment.keychain,
     platform: "darwin",
     strictVerify: true,
-    ignore: (filePath) => {
-      const normalized = path.resolve(filePath).toLowerCase();
-      return normalized.endsWith(runtimeResourceSegment)
-        || normalized.includes(`${runtimeResourceSegment}${path.sep}`);
-    },
     optionsForFile: (filePath) => {
       let entitlement = entitlements.default;
       if (filePath.includes("(Plugin).app")) entitlement = entitlements.plugin;

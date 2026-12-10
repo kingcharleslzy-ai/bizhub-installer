@@ -116,17 +116,6 @@ async function evaluate(cdp, expression) {
   return result.result.value;
 }
 
-async function clickButton(cdp, label) {
-  const encoded = JSON.stringify(label);
-  return evaluate(cdp, `(() => {
-    const button = [...document.querySelectorAll("button")]
-      .find((item) => item.textContent.trim() === ${encoded});
-    if (!button) return false;
-    button.click();
-    return true;
-  })()`);
-}
-
 async function enterCredentials(cdp, accountId, password, remember = false) {
   const encodedAccount = JSON.stringify(accountId);
   const encodedPassword = JSON.stringify(password);
@@ -143,31 +132,6 @@ async function enterCredentials(cdp, accountId, password, remember = false) {
     remember.checked = ${encodedRemember};
     remember.dispatchEvent(new Event("change", { bubbles: true }));
     account.form.requestSubmit();
-    return true;
-  })()`);
-}
-
-async function submitLocalCreation(cdp, accountId, password, companyName) {
-  const encodedAccount = JSON.stringify(accountId);
-  const encodedPassword = JSON.stringify(password);
-  const encodedCompany = JSON.stringify(companyName);
-  return evaluate(cdp, `(async () => {
-    const account = document.querySelector('input[autocomplete="username"]');
-    const password = document.querySelector('input[autocomplete="current-password"]');
-    const company = document.querySelector('input[name="companyName"]');
-    if (!account || !password || !company) return false;
-    account.value = ${encodedAccount};
-    account.dispatchEvent(new Event("input", { bubbles: true }));
-    password.value = ${encodedPassword};
-    password.dispatchEvent(new Event("input", { bubbles: true }));
-    company.value = ${encodedCompany};
-    company.dispatchEvent(new Event("input", { bubbles: true }));
-    await Promise.resolve();
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    const submit = [...document.querySelectorAll("button")]
-      .find((item) => item.textContent.trim() === "创建并进入");
-    if (!submit || submit.disabled) return false;
-    submit.click();
     return true;
   })()`);
 }
@@ -324,17 +288,6 @@ async function workspaceCdpClient() {
     const targets = await response.json();
     return targets.find((item) => item.url.includes("/workspace")) || null;
   }, "desktop_account_flow_workspace_debug_target_missing");
-  const client = createCdpClient(target.webSocketDebuggerUrl);
-  await client.send("Runtime.enable");
-  return client;
-}
-
-async function localWorkspaceCdpClient() {
-  const target = await waitFor(async () => {
-    const response = await fetch(`http://127.0.0.1:${debugPort}/json/list`);
-    const targets = await response.json();
-    return targets.find((item) => /^http:\/\/127\.0\.0\.1:\d+\/$/.test(item.url)) || null;
-  }, "desktop_account_flow_local_workspace_debug_target_missing");
   const client = createCdpClient(target.webSocketDebuggerUrl);
   await client.send("Runtime.enable");
   return client;
@@ -595,8 +548,8 @@ try {
     fail("desktop_account_flow_initial_boundary_invalid");
   }
   if (initial.text.includes("开始本地设置")) fail("desktop_account_flow_separate_local_entry_present");
-  if (!initial.text.includes("第一次使用，创建本机企业")) fail("desktop_account_flow_local_create_entry_missing");
-  if (!initial.text.includes("先看看样板")) fail("desktop_account_flow_guest_entry_missing");
+  if (initial.text.includes("第一次使用，创建本机企业")) fail("desktop_account_flow_legacy_local_create_entry_present");
+  if (initial.text.includes("先看看样板")) fail("desktop_account_flow_legacy_guest_entry_present");
   const defaultPreferences = await evaluate(cdp, "window.bizhubDesktop.getPreferences()");
   if (
     defaultPreferences.theme !== "system"
@@ -617,135 +570,10 @@ try {
     })`);
     return value.theme === "dark" && value.density === "compact";
   }, "desktop_account_flow_preferences_not_applied");
-  const directoryRequestsBeforeGuest = directoryRequests.length;
-  if (!await clickButton(cdp, "先看看样板")) fail("desktop_account_flow_guest_entry_not_clickable");
-  const guestState = await waitFor(async () => {
-    const value = await evaluate(cdp, "window.bizhubDesktop.getState()");
-    if (value.guestDemoStatus === "error" || value.status === "error") {
-      throw new Error(value.error || value.localError || "desktop_guest_demo_unknown_error");
-    }
-    return value.mode === "guest" && value.status === "connected" ? value : null;
-  }, "desktop_account_flow_guest_not_connected", 60_000).catch(async (error) => {
-    const current = await evaluate(cdp, "window.bizhubDesktop.getState()").catch(() => null);
-    throw new Error(`${error.message}:${JSON.stringify(current)}`);
-  });
-  if (
-    directoryRequests.length !== directoryRequestsBeforeGuest
-    || guestState.guestDemoStatus !== "ready"
-    || guestState.guestDemoReadback?.overview?.parties !== 4
-    || guestState.guestDemoReadback?.overview?.procurement_orders !== 2
-    || guestState.guestDemoReadback?.overview?.sales_orders !== 2
-    || guestState.guestDemoReadback?.overview?.inventory_movements !== 3
-  ) {
-    fail("desktop_account_flow_guest_boundary_invalid");
-  }
-  await assertLocalInstanceMissing("desktop_account_flow_guest_created_formal_local_instance");
-  await stat(path.join(userDataRoot, "guest-demo", "local-instance", "instance.json"));
-  {
-    const guestWorkspace = await localWorkspaceCdpClient();
-    let lastGuestPage = null;
-    const product = await waitFor(async () => {
-      const value = await evaluate(guestWorkspace, `({
-        text: document.body.innerText,
-        title: document.querySelector("h1")?.textContent?.trim() || "",
-        settingsTagged: document.querySelectorAll('nav button[data-page="settings"]').length,
-        visibleNav: [...document.querySelectorAll("nav button")]
-          .filter((item) => getComputedStyle(item).display !== "none")
-          .map((item) => item.textContent.trim())
-      })`);
-      lastGuestPage = { url: await evaluate(guestWorkspace, "location.href"), title: value.title, text: value.text.slice(0, 400) };
-      return value.title === "经营概览" && value.text.includes("示例制造企业样板间") ? value : null;
-    }, "desktop_account_flow_guest_product_missing").catch((error) => {
-      fail(error instanceof Error ? error.message : String(error), JSON.stringify(lastGuestPage));
-    });
-    if (
-      !product.visibleNav.includes("基础资料")
-      || !product.visibleNav.includes("采购")
-      || !product.visibleNav.includes("销售")
-      || !product.visibleNav.includes("库存")
-      || product.settingsTagged !== 1
-      || product.visibleNav.includes("设置")
-    ) {
-      fail("desktop_account_flow_guest_product_invalid");
-    }
-    const guestPreferenceWrite = await evaluate(guestWorkspace, `window.bizhubLocalDesktop
-      .updatePreferences({ theme: "light" })
-      .then(() => ({ accepted: true, error: "" }))
-      .catch((error) => ({ accepted: false, error: String(error?.message || error) }))`);
-    const guestPreferences = await evaluate(
-      guestWorkspace,
-      "window.bizhubLocalDesktop.getPreferences()",
-    );
-    guestWorkspace.close();
-    if (
-      guestPreferenceWrite.accepted
-      || !guestPreferenceWrite.error.includes("desktop_guest_demo_preferences_not_available")
-      || guestPreferences.theme !== "dark"
-    ) {
-      fail("desktop_account_flow_guest_preferences_write_not_rejected");
-    }
-  }
-  const guestChrome = await evaluate(cdp, "document.body.innerText");
-  if (
-    !guestChrome.includes("游客样板间")
-    || !guestChrome.includes("退出样板间或彻底退出应用后自动重置；关闭窗口只进入后台。")
-  ) {
-    fail("desktop_account_flow_guest_banner_missing");
-  }
-
-  const guestWindowBefore = process.platform === "darwin"
-    ? await waitForWindowVisibility(true, "desktop_account_flow_guest_native_window_missing") : null;
-  await evaluate(cdp, "window.bizhubDesktop.hideWindowForSmoke()");
-  await waitForWindowVisibility(false,
-    "desktop_account_flow_guest_window_not_hidden_in_background");
-  const guestPageWhenHidden = await evaluate(cdp, "document.visibilityState");
-  const guestBackgroundState = await evaluate(cdp, "window.bizhubDesktop.getState()");
-  await stat(path.join(userDataRoot, "guest-demo", "local-instance", "instance.json"));
-  if (
-    guestBackgroundState.mode !== "guest"
-    || guestBackgroundState.status !== "connected"
-    || guestBackgroundState.guestDemoStatus !== "ready"
-  ) {
-    fail("desktop_account_flow_guest_background_session_not_retained");
-  }
-  await evaluate(cdp, "window.bizhubDesktop.restoreWindowForSmoke()");
-  const guestWindowRestored = await waitForWindowVisibility(true,
-    "desktop_account_flow_guest_window_not_restored");
-  recordNativeWindowRoundtrip("guest", guestWindowBefore, guestWindowRestored, guestPageWhenHidden);
-  const guestRestoredState = await evaluate(cdp, "window.bizhubDesktop.getState()");
-  if (guestRestoredState.mode !== "guest" || guestRestoredState.status !== "connected") {
-    fail("desktop_account_flow_guest_background_restore_invalid");
-  }
-
-  await evaluate(cdp, "window.bizhubDesktop.switchAccount()");
-  await waitFor(async () => (await evaluate(cdp, "document.body.innerText")).includes("进入你的 BizHub"),
-    "desktop_account_flow_guest_exit_not_returned");
-  try {
-    await stat(path.join(userDataRoot, "guest-demo"));
-    fail("desktop_account_flow_guest_data_not_reset");
-  } catch (error) {
-    if (error?.code !== "ENOENT") throw error;
-  }
-  if (directoryRequests.length !== directoryRequestsBeforeGuest) {
-    fail("desktop_account_flow_guest_contacted_directory");
-  }
-
-  if (!await clickButton(cdp, "先看看样板")) fail("desktop_account_flow_guest_restart_entry_not_clickable");
-  await waitFor(async () => {
-    const value = await evaluate(cdp, "window.bizhubDesktop.getState()");
-    return value.mode === "guest" && value.status === "connected" ? value : null;
-  }, "desktop_account_flow_guest_restart_not_connected", 60_000);
-  await stat(path.join(userDataRoot, "guest-demo", "local-instance", "instance.json"));
   await quitDesktopProcess();
-  try {
-    await stat(path.join(userDataRoot, "guest-demo"));
-    fail("desktop_account_flow_guest_data_survived_quit");
-  } catch (error) {
-    if (error?.code !== "ENOENT") throw error;
-  }
   await launchDesktopProcess();
   await waitFor(async () => (await evaluate(cdp, "document.body.innerText")).includes("进入你的 BizHub"),
-    "desktop_account_flow_guest_restart_initial_ui_missing");
+    "desktop_account_flow_preferences_restart_initial_ui_missing");
   const restartedPreferences = await evaluate(cdp, "window.bizhubDesktop.getPreferences()");
   if (
     restartedPreferences.theme !== "dark"
@@ -753,35 +581,7 @@ try {
     || restartedPreferences.density !== "compact"
     || await evaluate(cdp, "document.documentElement.dataset.theme") !== "dark"
   ) fail("desktop_account_flow_preferences_not_persisted");
-  try {
-    await stat(path.join(userDataRoot, "guest-demo"));
-    fail("desktop_account_flow_guest_data_reappeared_after_restart");
-  } catch (error) {
-    if (error?.code !== "ENOENT") throw error;
-  }
-
-  const directoryRequestsBeforeDirectLocal = directoryRequests.length;
-  if (!await clickButton(cdp, "第一次使用，创建本机企业")) {
-    fail("desktop_account_flow_local_create_entry_not_clickable");
-  }
-  await waitFor(async () => {
-    const value = await evaluate(cdp, `({
-      text: document.body.innerText,
-      companyFields: document.querySelectorAll('input[name="companyName"]').length
-    })`);
-    return value.text.includes("创建我的本机企业") && value.companyFields === 1 ? value : null;
-  }, "desktop_account_flow_direct_local_setup_missing");
-  if (directoryRequests.length !== directoryRequestsBeforeDirectLocal) {
-    fail("desktop_account_flow_direct_local_setup_contacted_directory");
-  }
-  await assertLocalInstanceMissing("desktop_account_flow_direct_local_setup_created_instance_early");
-  if (!await clickButton(cdp, "取消")) fail("desktop_account_flow_direct_local_cancel_missing");
-  await waitFor(async () => {
-    const value = await evaluate(cdp, `({
-      companyFields: document.querySelectorAll('input[name="companyName"]').length
-    })`);
-    return value.companyFields === 0 ? value : null;
-  }, "desktop_account_flow_direct_local_cancel_failed");
+  await assertLocalInstanceMissing("desktop_account_flow_startup_created_local_instance");
   if (!await enterCredentials(cdp, "Charles.Example", "correct-cloud-password", false)) {
     fail("desktop_account_flow_credentials_input_missing");
   }
@@ -919,138 +719,29 @@ try {
   await evaluate(cdp, "window.bizhubDesktop.disconnectWorkspace()");
   await evaluate(cdp, "window.bizhubDesktop.switchAccount()");
 
-  const directoryRequestsBeforeSavedCloudLocal = directoryRequests.length;
-  const savedCloudAccountBeforeExpand = await evaluate(
-    cdp,
-    'document.querySelector(\'input[autocomplete="username"]\')?.value || ""',
-  );
-  if (!await clickButton(cdp, "第一次使用，创建本机企业")) {
-    fail("desktop_account_flow_saved_cloud_local_create_entry_missing");
-  }
-  const savedCloudLocalSetup = await waitFor(async () => {
-    const value = await evaluate(cdp, `({
-      username: document.querySelector('input[autocomplete="username"]')?.value || "",
-      text: document.body.innerText
-    })`);
-    return value.text.includes("确认前会先检查这个账号是否已有企业空间") ? value : null;
-  }, "desktop_account_flow_saved_cloud_local_setup_missing");
-  if (savedCloudLocalSetup.username !== savedCloudAccountBeforeExpand) {
-    fail("desktop_account_flow_saved_cloud_account_changed_on_expand");
-  }
-  if (directoryRequests.length !== directoryRequestsBeforeSavedCloudLocal) {
-    fail("desktop_account_flow_saved_cloud_local_setup_contacted_directory");
-  }
-  const savedCloudBytesBeforeRejectedCreate = await readFile(savedAccountsPath, "utf8");
-  if (!await submitLocalCreation(
-    cdp,
-    "charles.example",
-    "synthetic local password",
-    "Cloud Name Collision",
-  )) {
-    fail("desktop_account_flow_cloud_account_local_submit_missing");
-  }
-  await waitFor(async () => {
-    const value = await evaluate(cdp, "window.bizhubDesktop.getState()");
-    return value.localError === "desktop_local_creation_cloud_account_exists" ? value : null;
-  }, "desktop_account_flow_cloud_account_local_create_not_rejected");
-  if (directoryRequests.length !== directoryRequestsBeforeSavedCloudLocal + 1) {
-    fail("desktop_account_flow_cloud_account_local_create_lookup_missing");
-  }
-  const savedCloudBytesAfterRejectedCreate = await readFile(savedAccountsPath, "utf8");
-  if (savedCloudBytesAfterRejectedCreate !== savedCloudBytesBeforeRejectedCreate) {
-    fail("desktop_account_flow_rejected_local_create_changed_saved_cloud_account");
-  }
-  await assertLocalInstanceMissing("desktop_account_flow_cloud_account_created_local_instance");
-  if (!await clickButton(cdp, "取消")) fail("desktop_account_flow_saved_cloud_local_cancel_missing");
-
-  if (!await clickButton(cdp, "第一次使用，创建本机企业")) {
-    fail("desktop_account_flow_registered_local_create_entry_missing");
-  }
-  const directoryRequestsBeforeRegisteredCreate = directoryRequests.length;
-  if (!await submitLocalCreation(
-    cdp,
-    "known.empty",
-    "synthetic local password",
-    "Registered Without Workspace",
-  )) {
-    fail("desktop_account_flow_registered_local_submit_missing");
-  }
-  await waitFor(async () => {
-    const value = await evaluate(cdp, "window.bizhubDesktop.getState()");
-    return value.localError === "desktop_local_creation_account_registered" ? value : null;
-  }, "desktop_account_flow_registered_local_create_not_rejected");
-  if (directoryRequests.length !== directoryRequestsBeforeRegisteredCreate + 1) {
-    fail("desktop_account_flow_registered_local_create_lookup_missing");
-  }
-  await assertLocalInstanceMissing("desktop_account_flow_registered_account_created_local_instance");
-  if (!await clickButton(cdp, "取消")) fail("desktop_account_flow_registered_local_cancel_missing");
-
-  if (!await clickButton(cdp, "第一次使用，创建本机企业")) {
-    fail("desktop_account_flow_network_error_local_create_entry_missing");
-  }
-  const directoryRequestsBeforeNetworkErrorCreate = directoryRequests.length;
-  if (!await submitLocalCreation(
-    cdp,
-    "network.error",
-    "synthetic local password",
-    "Network Failure",
-  )) {
-    fail("desktop_account_flow_network_error_local_submit_missing");
-  }
-  await waitFor(async () => {
-    const value = await evaluate(cdp, "window.bizhubDesktop.getState()");
-    return value.localError === "desktop_account_directory_unreachable" ? value : null;
-  }, "desktop_account_flow_network_error_local_create_not_rejected");
-  if (directoryRequests.length !== directoryRequestsBeforeNetworkErrorCreate + 1) {
-    fail("desktop_account_flow_network_error_local_create_lookup_missing");
-  }
-  await assertLocalInstanceMissing("desktop_account_flow_network_error_created_local_instance");
-  if (!await clickButton(cdp, "取消")) fail("desktop_account_flow_network_error_local_cancel_missing");
-
   const cloudLoginsBeforeNoWorkspace = cloudLoginRequests.length;
   if (!await enterCredentials(cdp, "known.empty", "not-sent", false)) {
     fail("desktop_account_flow_empty_input_missing");
   }
-  const empty = await waitFor(async () => {
+  await waitFor(async () => {
     const value = await evaluate(cdp, "window.bizhubDesktop.getState()");
     return value.error === "desktop_account_no_workspace" ? value : null;
   }, "desktop_account_flow_empty_state_missing");
-  if (
-    empty.canCreateLocal !== false
-    || cloudLoginRequests.length !== cloudLoginsBeforeNoWorkspace
-  ) {
+  if (cloudLoginRequests.length !== cloudLoginsBeforeNoWorkspace) {
     fail("desktop_account_flow_empty_fallback_invalid");
   }
   await evaluate(cdp, "window.bizhubDesktop.switchAccount()");
   if (!await enterCredentials(cdp, "unknown.account", "not-sent", false)) {
     fail("desktop_account_flow_unknown_input_missing");
   }
-  const unknown = await waitFor(async () => {
-    const value = await evaluate(cdp, `(async () => ({
-      state: await window.bizhubDesktop.getState(),
-      text: document.body.innerText
-    }))()`);
-    const resolved = value.state;
-    return resolved.canCreateLocal && value.text.includes("创建我的本机企业")
-      ? { ...resolved, text: value.text }
-      : null;
+  await waitFor(async () => {
+    const value = await evaluate(cdp, "window.bizhubDesktop.getState()");
+    return value.error === "desktop_account_not_found" ? value : null;
   }, "desktop_account_flow_unknown_state_missing");
-  if (
-    unknown.pendingLocalAccountId !== "unknown.account"
-    || cloudLoginRequests.length !== cloudLoginsBeforeNoWorkspace
-  ) {
+  if (cloudLoginRequests.length !== cloudLoginsBeforeNoWorkspace) {
     fail("desktop_account_flow_unknown_fallback_invalid");
   }
   await assertLocalInstanceMissing("desktop_account_flow_unknown_created_local_instance");
-  const setup = await waitFor(async () => {
-    const value = await evaluate(cdp, `({
-      text: document.body.innerText,
-      username: document.querySelector('input[autocomplete="username"]')?.value || "",
-      companyFields: document.querySelectorAll('input[name="companyName"]').length
-    })`);
-    return value.text.includes("创建我的本机企业") && value.companyFields === 1 ? value : null;
-  }, "desktop_account_flow_local_setup_missing");
-  if (setup.username !== "unknown.account") fail("desktop_account_flow_local_username_not_carried");
 
   if (rememberedSessionSmokeSupported) {
     await stopDesktopProcess();
@@ -1192,51 +883,7 @@ try {
       "desktop_account_flow_packaged_macos_login_reset_missing");
   }
 
-  const directoryRequestsBeforeConfirmedLocal = directoryRequests.length;
-  if (!await clickButton(cdp, "第一次使用，创建本机企业")) {
-    fail("desktop_account_flow_confirmed_local_create_entry_missing");
-  }
-  if (!await submitLocalCreation(
-    cdp,
-    "unknown.account",
-    "synthetic local password",
-    "Confirmed Local Company",
-  )) {
-    fail("desktop_account_flow_confirmed_local_submit_missing");
-  }
-  await waitFor(async () => {
-    const value = await evaluate(cdp, "window.bizhubDesktop.getState()");
-    return value.mode === "local" && value.status === "connected" ? value : null;
-  }, "desktop_account_flow_confirmed_not_found_local_not_created", 45_000);
-  if (directoryRequests.length !== directoryRequestsBeforeConfirmedLocal + 1) {
-    fail("desktop_account_flow_confirmed_local_create_lookup_missing");
-  }
-  await stat(path.join(userDataRoot, "local-instance", "instance.json"));
-  const savedAfterLocalCreate = JSON.parse(await readFile(savedAccountsPath, "utf8"));
-  const preservedCloudAccount = savedAfterLocalCreate.accounts.find(
-    (account) => account.accountId === "charles.example",
-  );
-  const createdLocalAccount = savedAfterLocalCreate.accounts.find(
-    (account) => account.accountId === "unknown.account",
-  );
-  if (
-    preservedCloudAccount?.mode !== "cloud"
-    || preservedCloudAccount.session !== null
-    || createdLocalAccount?.mode !== "local"
-  ) {
-    fail("desktop_account_flow_confirmed_local_saved_account_boundary_invalid");
-  }
-  const stoppedLocalState = await evaluate(cdp, "window.bizhubDesktop.stopLocal()");
-  if (
-    stoppedLocalState.mode !== "none"
-    || stoppedLocalState.status !== "idle"
-    || stoppedLocalState.localStatus !== "stopped"
-  ) {
-    fail("desktop_account_flow_confirmed_local_runtime_not_stopped");
-  }
-  if (await workspaceTargetPresent()) {
-    fail("desktop_account_flow_confirmed_local_workspace_not_closed");
-  }
+  await assertLocalInstanceMissing("desktop_account_flow_created_unexpected_local_instance");
 
   process.stdout.write(`${JSON.stringify({
     status: "passed",
@@ -1248,14 +895,6 @@ try {
     signed_cloud_workspaces: 1,
     desktop_preferences_persisted: true,
     desktop_light_dark_theme_applied: true,
-    guest_demo_without_credentials: true,
-    guest_demo_directory_requests: 0,
-    guest_demo_owner_seed_readback: true,
-    guest_device_preferences_write_rejected: true,
-    guest_demo_close_to_background_session_retained: true,
-    guest_demo_reset_after_exit: true,
-    guest_demo_reset_after_quit_restart: true,
-    guest_demo_formal_local_instances_created: 0,
     cloud_password_logins: cloudLoginRequests.length,
     cloud_workspace_connected: true,
     cloud_settings_bridge_connected: true,
@@ -1263,15 +902,7 @@ try {
     connected_workspace_survived_descriptor_expiry: true,
     expired_descriptor_reconnect_rejected: true,
     fresh_descriptor_requery_reconnected: true,
-    cloud_account_local_instances_created: 0,
-    known_account_without_workspace_local_instances_created: 0,
-    network_error_local_instances_created: 0,
-    unconfirmed_unknown_account_local_instances_created: 0,
-    confirmed_not_found_local_instances_created: 1,
-    final_local_create_directory_lookup: true,
-    saved_cloud_account_preserved: true,
-    confirmed_local_runtime_stopped: true,
-    local_setup_form_reached: true,
+    local_instances_created: 0,
     remembered_password_fields: 0,
     remembered_session_token_saved: rememberedSessionSmokeSupported,
     remembered_session_ciphertext_saved: rememberedSessionSmokeSupported,

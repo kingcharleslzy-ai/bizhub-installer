@@ -16,8 +16,7 @@ const {
   Tray,
   WebContentsView,
 } = require("electron");
-const { randomBytes } = require("node:crypto");
-const { mkdir, readFile, rm, stat, writeFile } = require("node:fs/promises");
+const { mkdir, readFile, stat, writeFile } = require("node:fs/promises");
 const path = require("node:path");
 const { validateConnectionEnvelope } = require("./connection-profile.cjs");
 const {
@@ -42,31 +41,9 @@ const {
   setActiveAccount,
 } = require("./credential-store.cjs");
 const {
-  localRequestAllowed,
-  normalizeLocalOrigin,
   ownSiteExternalUrl,
   remoteRequestAllowed,
 } = require("./network-policy.cjs");
-const {
-  RUNTIME_COOKIE,
-  backupLocalInstance,
-  bootstrapLocalInstance,
-  changeLocalPasswordRuntime,
-  fetchRuntime,
-  loadLocalAdminIdentity,
-  loadLocalInstance,
-  loginLocalRuntime,
-  recoverInterruptedLocalSetup,
-  resumeLocalRuntime,
-  startLocalRuntime,
-  stopLocalRuntime,
-} = require("./local-runtime.cjs");
-const { createLocalRuntimeLifecycle } = require("./local-lifecycle.cjs");
-const {
-  DEMO_COMPANY_NAME,
-  DEMO_USERNAME,
-  seedGuestDemo,
-} = require("./guest-demo.cjs");
 const { handleSquirrelStartup } = require("./squirrel-startup.cjs");
 const { mediaPermissionAllowed, permissionOrigin } = require("./media-permission.cjs");
 const {
@@ -92,7 +69,6 @@ const {
 const SHELL_ORIGIN = "bizhub-shell://app";
 const SHELL_URL = `${SHELL_ORIGIN}/`;
 const HEADER_HEIGHT = 72;
-const GUEST_BANNER_HEIGHT = 36;
 const MAX_PROFILE_BYTES = 64 * 1024;
 const MIME_TYPES = new Map([
   [".css", "text/css; charset=utf-8"],
@@ -109,7 +85,6 @@ let backgroundTray = null;
 const activeAttentionNotifications = new Set();
 let attentionBadgeIcon = null;
 const remoteSessionPolicies = new WeakMap();
-const localSessionPolicies = new WeakMap();
 let activeEnterpriseProfiles = new Map();
 const accountLookupGeneration = createAccountLookupGeneration();
 let shutdownInProgress = false;
@@ -119,12 +94,7 @@ let updateCheckPromise = null;
 let updateDownloadPromise = null;
 let availableUpdate = null;
 let downloadedUpdate = null;
-let localRuntimeKind = "local";
 let desktopPreferences = { ...DEFAULT_PREFERENCES };
-const localRuntimeLifecycle = createLocalRuntimeLifecycle({
-  startRuntime: launchLocalRuntime,
-  stopRuntime: stopLocalRuntime,
-});
 let workspaceState = {
   appVersion: app.getVersion(),
   platform: process.platform,
@@ -134,11 +104,6 @@ let workspaceState = {
   profileId: "",
   applicationOrigin: "",
   error: "",
-  localInitialized: false,
-  localAccountId: "",
-  localStatus: "stopped",
-  localError: "",
-  localLastBackup: "",
   accountLookupStatus: "idle",
   accountNotFound: false,
   enterpriseWorkspaces: [],
@@ -146,8 +111,6 @@ let workspaceState = {
   autoLoginStatus: "idle",
   activeAccountId: "",
   savedAccounts: [],
-  canCreateLocal: false,
-  pendingLocalAccountId: "",
   updateStatus: "idle",
   updateVersion: "",
   updateProgress: 0,
@@ -155,8 +118,6 @@ let workspaceState = {
   updateReleaseNotes: "",
   updateDownloaded: false,
   updateLastCheckedAt: "",
-  guestDemoStatus: "idle",
-  guestDemoReadback: null,
   preferences: null,
 };
 
@@ -243,22 +204,6 @@ async function updateDesktopPreferences(patch) {
   return applyDesktopPreferences();
 }
 
-function localInstanceRoot() {
-  return path.join(desktopUserDataRoot(), "local-instance");
-}
-
-function guestDemoRoot() {
-  return path.join(desktopUserDataRoot(), "guest-demo");
-}
-
-function guestInstanceRoot() {
-  return path.join(guestDemoRoot(), "local-instance");
-}
-
-function activeLocalInstanceRoot() {
-  return localRuntimeKind === "guest" ? guestInstanceRoot() : localInstanceRoot();
-}
-
 function accountDirectoryConfigPath() {
   if (!app.isPackaged && process.env.BIZHUB_DESKTOP_ACCOUNT_DIRECTORY_CONFIG) {
     return path.resolve(process.env.BIZHUB_DESKTOP_ACCOUNT_DIRECTORY_CONFIG);
@@ -291,28 +236,6 @@ async function connectionValidationOptions() {
     shellVersion: app.getVersion(),
     now: new Date(),
   };
-}
-
-function localRuntimePackPath() {
-  if (!app.isPackaged && process.env.BIZHUB_DESKTOP_LOCAL_RUNTIME_DIR) {
-    return path.resolve(process.env.BIZHUB_DESKTOP_LOCAL_RUNTIME_DIR);
-  }
-  return app.isPackaged
-    ? path.join(process.resourcesPath, "bizhub-runtime")
-    : path.resolve(__dirname, "..", "runtime-dist", "bizhub-runtime");
-}
-
-function localRuntimeTrustPath() {
-  return app.isPackaged
-    ? path.join(process.resourcesPath, "generic-runtime-trust.json")
-    : path.resolve(
-      __dirname,
-      "..",
-      "config",
-      process.platform === "win32"
-        ? "generic-runtime-trust.win32-x64.json"
-        : "generic-runtime-trust.json",
-    );
 }
 
 function publishState(next) {
@@ -407,24 +330,6 @@ function trustedCloudSender(event) {
 
 function requireTrustedCloudSender(event) {
   if (!trustedCloudSender(event)) throw new Error("desktop_cloud_ipc_sender_rejected");
-}
-
-function trustedLocalSender(event) {
-  try {
-    const runtime = localRuntimeLifecycle.current();
-    return (
-      ["local", "guest"].includes(workspaceState.mode)
-      && workspaceState.status === "connected"
-      && event.sender === workspaceView?.webContents
-      && normalizeLocalOrigin(event.senderFrame.url) === normalizeLocalOrigin(runtime?.origin || "")
-    );
-  } catch {
-    return false;
-  }
-}
-
-function requireTrustedLocalSender(event) {
-  if (!trustedLocalSender(event)) throw new Error("desktop_local_ipc_sender_rejected");
 }
 
 const MAX_ATTENTION_TITLE_LENGTH = 120;
@@ -549,13 +454,7 @@ function clearAttention() {
 function setWorkspaceBounds() {
   if (!mainWindow || !workspaceView) return;
   const [width, height] = mainWindow.getContentSize();
-  const topInset = workspaceState.status === "connected"
-    ? (
-      workspaceState.mode === "guest"
-        ? GUEST_BANNER_HEIGHT
-        : (process.platform === "darwin" && workspaceState.mode === "local" ? 30 : 0)
-    )
-    : HEADER_HEIGHT;
+  const topInset = workspaceState.status === "connected" ? 0 : HEADER_HEIGHT;
   workspaceView.setBounds({
     x: 0,
     y: topInset,
@@ -682,197 +581,6 @@ function configureRemoteSession(remoteSession, allowedOrigins) {
   return policy;
 }
 
-function configureLocalSession(runtimeSession, localOrigin) {
-  const existingPolicy = localSessionPolicies.get(runtimeSession);
-  if (existingPolicy) {
-    existingPolicy.localOrigin = localOrigin;
-    return;
-  }
-  const policy = { localOrigin };
-  installMediaPermissionHandlers(runtimeSession, () => [policy.localOrigin]);
-  runtimeSession.webRequest.onBeforeRequest((details, callback) => {
-    callback({ cancel: !localRequestAllowed(details.url, policy.localOrigin) });
-  });
-  runtimeSession.on("will-download", (event) => {
-    event.preventDefault();
-    publishState({ localError: "desktop_local_download_not_enabled" });
-  });
-  localSessionPolicies.set(runtimeSession, policy);
-}
-
-async function refreshLocalState() {
-  try {
-    const instance = await loadLocalInstance(localInstanceRoot());
-    const admin = await loadLocalAdminIdentity(localInstanceRoot());
-    publishState({
-      localInitialized: true,
-      localAccountId: normalizeAccountId(admin.username),
-      localError: "",
-      ...(workspaceState.mode === "none" ? { displayName: instance.payload.display_name } : {}),
-    });
-    return instance;
-  } catch (error) {
-    if (error?.code === "ENOENT") {
-      publishState({ localInitialized: false, localAccountId: "", localError: "" });
-      return null;
-    }
-    publishState({
-      localInitialized: false,
-      localError: error instanceof Error ? error.message : "desktop_local_instance_invalid",
-    });
-    return null;
-  }
-}
-
-async function setLocalSessionCookies(runtimeSession, runtime) {
-  await runtimeSession.cookies.set({
-    url: runtime.origin,
-    name: RUNTIME_COOKIE,
-    value: runtime.token,
-    httpOnly: true,
-    secure: false,
-    sameSite: "strict",
-    path: "/",
-  });
-  if (runtime.sessionCookie) {
-    const separator = runtime.sessionCookie.indexOf("=");
-    await runtimeSession.cookies.set({
-      url: runtime.origin,
-      name: runtime.sessionCookie.slice(0, separator),
-      value: runtime.sessionCookie.slice(separator + 1),
-      httpOnly: true,
-      secure: false,
-      sameSite: "strict",
-      path: "/",
-    });
-  }
-}
-
-async function openLocalWorkspaceView({ mode = localRuntimeKind, isCurrent = () => true } = {}) {
-  if (!isCurrent()) return;
-  const runtime = localRuntimeLifecycle.current();
-  if (!runtime) throw new Error("desktop_local_runtime_not_started");
-  const guest = mode === "guest";
-  destroyWorkspaceView();
-  const localOrigin = normalizeLocalOrigin(runtime.origin);
-  if (!localOrigin) throw new Error("desktop_local_runtime_origin_invalid");
-  const runtimeSession = session.fromPartition(guest ? "guest-demo" : "persist:local-generic");
-  configureLocalSession(runtimeSession, localOrigin);
-  await setLocalSessionCookies(runtimeSession, runtime);
-  if (!isCurrent()) return;
-  workspaceView = new WebContentsView({
-    webPreferences: {
-      allowRunningInsecureContent: false,
-      contextIsolation: true,
-      devTools: !app.isPackaged,
-      experimentalFeatures: false,
-      nodeIntegration: false,
-      preload: path.join(__dirname, "local-preload.cjs"),
-      sandbox: true,
-      session: runtimeSession,
-      webSecurity: true,
-    },
-  });
-  const openedView = workspaceView;
-  workspaceView.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
-  workspaceView.webContents.on("will-navigate", (event, url) => {
-    if (normalizeLocalOrigin(url) !== localOrigin) event.preventDefault();
-  });
-  workspaceView.webContents.on("will-redirect", (event, url) => {
-    if (normalizeLocalOrigin(url) !== localOrigin) event.preventDefault();
-  });
-  workspaceView.webContents.on(
-    "did-fail-load",
-    (_event, errorCode, errorDescription, validatedUrl, isMainFrame) => {
-      if (!isCurrent() || workspaceView !== openedView || !isMainFrame || errorCode === -3) return;
-      destroyWorkspaceView();
-      publishState({
-        mode,
-        status: "error",
-        localStatus: "error",
-        localError: `local_workspace_load_failed:${errorCode}:${errorDescription}:${validatedUrl}`,
-      });
-    },
-  );
-  workspaceView.webContents.on("did-finish-load", () => {
-    if (!isCurrent() || workspaceView !== openedView) return;
-    sendDesktopPreferences(workspaceView?.webContents);
-    if (guest) return;
-    publishState({
-      mode,
-      status: "connected",
-      localStatus: "connected",
-      error: "",
-      localError: "",
-    });
-    if (!guest && process.env.BIZHUB_DESKTOP_SMOKE_LOCAL === "1") {
-      const origin = runtime.origin;
-      void (async () => {
-        const deadline = Date.now() + 10_000;
-        let product = null;
-        while (Date.now() < deadline) {
-          product = await workspaceView.webContents.executeJavaScript(`(() => ({
-            title: document.querySelector("h1")?.textContent?.trim() || "",
-            nav: [...document.querySelectorAll("nav button")].map((item) => item.textContent.trim()),
-            text: document.body.innerText,
-          }))()`, true).catch(() => null);
-          if (product?.title === "开始使用" && product.nav.includes("开始使用")) break;
-          await new Promise((resolve) => setTimeout(resolve, 100));
-        }
-        const productReady = (
-          product?.title === "开始使用"
-          && product.nav.length === 1
-          && product.nav.includes("开始使用")
-          && product.text.includes("进入我的企业空间")
-          && !product.text.includes("BizHub is ready")
-        );
-        await stopLocalMode();
-        finishSmoke({
-          status: productReady ? "connected" : "error",
-          mode: "local",
-          origin,
-          generic_workspace_ready: productReady,
-          residual_runtime_processes: 0,
-        }, productReady ? 0 : 1);
-      })();
-    }
-  });
-  mainWindow.contentView.addChildView(workspaceView);
-  setWorkspaceBounds();
-  await workspaceView.webContents.loadURL(`${localOrigin}/`);
-  if (!isCurrent() || workspaceView !== openedView) return;
-  if (guest) {
-    const deadline = Date.now() + 10_000;
-    let navigationReady = false;
-    while (Date.now() < deadline) {
-      navigationReady = await workspaceView.webContents.executeJavaScript(`(() => {
-        const buttons = [...document.querySelectorAll("nav button")];
-        const overviewButton = buttons.find((item) => item.textContent.trim() === "概览");
-        const settingsButton = buttons.find((item) => item.textContent.trim() === "设置");
-        if (!overviewButton || !settingsButton) return false;
-        settingsButton.dataset.page = "settings";
-        overviewButton.click();
-        return true;
-      })()`, true).catch(() => false);
-      if (navigationReady) break;
-      await new Promise((resolve) => setTimeout(resolve, 100));
-    }
-    if (!navigationReady) {
-      throw new Error("desktop_guest_demo_workspace_navigation_missing");
-    }
-    await workspaceView.webContents.insertCSS(
-      "nav button[data-page=\"settings\"]{display:none!important}.account small{display:none!important}",
-    );
-    publishState({
-      mode,
-      status: "connected",
-      localStatus: "connected",
-      error: "",
-      localError: "",
-    });
-  }
-}
-
 async function readJsonFile(filePath, maxBytes) {
   const metadata = await stat(filePath);
   if (!metadata.isFile() || metadata.size < 2 || metadata.size > maxBytes) {
@@ -962,7 +670,7 @@ async function promptToDownloadUpdate() {
     type: "info",
     title: "BizHub BOS 更新",
     message: `发现新版本 ${availableUpdate.manifest.version}`,
-    detail: availableUpdate.manifest.releaseNotes || "可以在后台下载，现有云端和本地数据不会被覆盖。",
+    detail: availableUpdate.manifest.releaseNotes || "可以在后台下载，现有云端数据不会被覆盖。",
     buttons: ["后台下载", "稍后"],
     defaultId: 0,
     cancelId: 1,
@@ -1055,14 +763,11 @@ async function checkDesktopUpdate({
 
 async function promptToInstallUpdate() {
   if (!downloadedUpdate) return;
-  const localDetail = workspaceState.localInitialized
-    ? "重启前会先创建并验证 Generic Local 数据备份，然后正常停止本地后端。"
-    : "客户端将退出并安装新版本，云端业务数据不会被修改。";
   const result = await showDesktopMessage({
     type: "info",
     title: "更新已下载",
     message: `BizHub BOS ${downloadedUpdate.version} 已准备好`,
-    detail: localDetail,
+    detail: "客户端将退出并安装新版本，云端业务数据不会被修改。",
     buttons: ["重启并更新", "稍后"],
     defaultId: 0,
     cancelId: 1,
@@ -1142,22 +847,9 @@ function desktopUpdateInstallErrorDetail(code, workspaceStopped) {
     return "更新包安全签名校验未通过，已停止安装。现有客户端和工作区未受影响。";
   }
   if (workspaceStopped) {
-    return "更新启动失败，当前工作区和本地服务已暂停，请重新打开应用后重试。";
+    return "更新启动失败，当前工作区已暂停，请重新打开应用后重试。";
   }
-  return "更新准备失败，没有修改现有客户端、本地数据和当前工作区。请稍后重试。";
-}
-
-async function prepareLocalDataForUpdate({ onWorkspaceStopping } = {}) {
-  if (workspaceState.localInitialized) {
-    await createLocalBackup();
-    if (workspaceState.localError) throw new Error(workspaceState.localError);
-  }
-  onWorkspaceStopping?.();
-  destroyWorkspaceView();
-  if (localRuntimeLifecycle.state() !== "stopped" || localRuntimeKind === "guest") {
-    await stopLocalMode();
-  }
-  publishState({ localStatus: "stopped" });
+  return "更新准备失败，没有修改现有客户端和当前工作区。请稍后重试。";
 }
 
 async function installDesktopUpdate({ confirmed = false } = {}) {
@@ -1187,11 +879,8 @@ async function installDesktopUpdate({ confirmed = false } = {}) {
     } else {
       throw new Error("desktop_update_install_platform_invalid");
     }
-    await prepareLocalDataForUpdate({
-      onWorkspaceStopping: () => {
-        workspaceStopped = true;
-      },
-    });
+    workspaceStopped = true;
+    destroyWorkspaceView();
     shutdownInProgress = true;
     if (process.platform === "darwin") {
       await launchMacUpdate({
@@ -1428,326 +1117,6 @@ async function openWorkspace(
   }
 }
 
-async function launchLocalRuntime() {
-  const runtimeKind = localRuntimeKind;
-  const instance = runtimeKind === "guest"
-    ? await loadLocalInstance(guestInstanceRoot())
-    : await refreshLocalState();
-  if (!instance) throw new Error("desktop_local_instance_not_initialized");
-  publishState({
-    mode: runtimeKind,
-    status: "loading",
-    displayName: instance.payload.display_name,
-    profileId: "generic-kernel-smoke",
-    applicationOrigin: "127.0.0.1",
-    error: "",
-    localStatus: "starting",
-    localError: "",
-  });
-  const started = await startLocalRuntime({
-    instanceRoot: activeLocalInstanceRoot(),
-    runtimePack: localRuntimePackPath(),
-    trustPath: localRuntimeTrustPath(),
-  });
-  started.child.once("exit", (code, signalName) => {
-    const expectedExit = localRuntimeLifecycle.state() === "stopping" || shutdownInProgress;
-    if (!localRuntimeLifecycle.markExited(started)) return;
-    destroyWorkspaceView();
-    if (!expectedExit) {
-      publishState({
-        mode: runtimeKind,
-        status: "error",
-        localStatus: "error",
-        localError: `desktop_local_runtime_exited:${code ?? signalName ?? "unknown"}`,
-      });
-    }
-  });
-  return started;
-}
-
-async function startLocalMode() {
-  if (localRuntimeLifecycle.state() !== "stopped" && localRuntimeKind !== "local") {
-    throw new Error("desktop_guest_demo_runtime_active");
-  }
-  if (localRuntimeLifecycle.state() === "stopped") localRuntimeKind = "local";
-  const runtime = await localRuntimeLifecycle.start();
-  publishState({
-    mode: "local",
-    status: "idle",
-    localStatus: "awaiting_login",
-    applicationOrigin: runtime.origin,
-  });
-  return runtime;
-}
-
-async function resetGuestDemoData() {
-  await rm(guestDemoRoot(), { recursive: true, force: true });
-  if (app.isReady()) {
-    const demoSession = session.fromPartition("guest-demo");
-    await demoSession.clearStorageData();
-    await demoSession.clearCache();
-  }
-}
-
-async function openGuestDemo() {
-  publishState({
-    mode: "guest",
-    status: "loading",
-    displayName: DEMO_COMPANY_NAME,
-    profileId: "generic-kernel-smoke",
-    applicationOrigin: "127.0.0.1",
-    error: "",
-    localError: "",
-    localStatus: "initializing",
-    guestDemoStatus: "initializing",
-    guestDemoReadback: null,
-  });
-  try {
-    destroyWorkspaceView();
-    if (localRuntimeLifecycle.state() !== "stopped") await localRuntimeLifecycle.stop();
-    await resetGuestDemoData();
-    localRuntimeKind = "guest";
-    const password = `guest-${randomBytes(32).toString("base64url")}`;
-    await bootstrapLocalInstance({
-      userDataRoot: guestDemoRoot(),
-      runtimePack: localRuntimePackPath(),
-      trustPath: localRuntimeTrustPath(),
-      input: {
-        companyName: DEMO_COMPANY_NAME,
-        username: DEMO_USERNAME,
-        password,
-      },
-    });
-    const runtime = await localRuntimeLifecycle.start();
-    await loginLocalRuntime(runtime, DEMO_USERNAME, password, { remember: false });
-    const readback = await seedGuestDemo(runtime, fetchRuntime);
-    publishState({
-      mode: "guest",
-      status: "loading",
-      displayName: DEMO_COMPANY_NAME,
-      profileId: "generic-kernel-smoke",
-      applicationOrigin: runtime.origin,
-      localStatus: "connected",
-      guestDemoStatus: "ready",
-      guestDemoReadback: readback,
-    });
-    await openLocalWorkspaceView({ mode: "guest" });
-  } catch (error) {
-    if (localRuntimeLifecycle.state() !== "stopped") {
-      await localRuntimeLifecycle.stop().catch(() => {});
-    }
-    await resetGuestDemoData().catch(() => {});
-    localRuntimeKind = "local";
-    publishState({
-      mode: "none",
-      status: "error",
-      displayName: "",
-      profileId: "",
-      applicationOrigin: "",
-      localStatus: "stopped",
-      guestDemoStatus: "error",
-      guestDemoReadback: null,
-      error: error instanceof Error ? error.message : "desktop_guest_demo_failed",
-    });
-  }
-  return workspaceState;
-}
-
-async function prepareLocalLogin() {
-  try {
-    await startLocalMode();
-  } catch (error) {
-    publishState({
-      mode: "local",
-      status: "error",
-      localStatus: "error",
-      localError: error instanceof Error ? error.message : "desktop_local_runtime_start_failed",
-    });
-  }
-  return workspaceState;
-}
-
-async function assertLocalInstanceAbsent() {
-  try {
-    await stat(localInstanceRoot());
-  } catch (error) {
-    if (error?.code === "ENOENT") return;
-    throw error;
-  }
-  throw new Error("desktop_local_instance_already_exists");
-}
-
-async function setupLocalInstance(input) {
-  if (
-    !input
-    || typeof input !== "object"
-    || Object.keys(input).sort().join(",") !== "accountId,companyName,password,remember"
-    || typeof input.remember !== "boolean"
-  ) {
-    throw new Error("desktop_local_setup_shape_invalid");
-  }
-  const accountId = normalizeAccountId(input.accountId);
-  if (localRuntimeLifecycle.state() !== "stopped") {
-    throw new Error("desktop_local_runtime_already_started");
-  }
-  publishState({
-    mode: "none",
-    status: "loading",
-    accountLookupStatus: "resolving",
-    accountNotFound: false,
-    localStatus: "stopped",
-    localError: "",
-  });
-  try {
-    await assertLocalInstanceAbsent();
-    const [config, validationOptions] = await Promise.all([
-      readJsonFile(accountDirectoryConfigPath(), MAX_PROFILE_BYTES),
-      connectionValidationOptions(),
-    ]);
-    const directoryResult = await resolveAccountWorkspaces(accountId, {
-      config,
-      ...validationOptions,
-    });
-    if (directoryResult.status !== "not_found") {
-      throw new Error(
-        directoryResult.workspaces.length > 0
-          ? "desktop_local_creation_cloud_account_exists"
-          : "desktop_local_creation_account_registered",
-      );
-    }
-    await assertLocalInstanceAbsent();
-    if (localRuntimeLifecycle.state() !== "stopped") {
-      throw new Error("desktop_local_runtime_already_started");
-    }
-    publishState({
-      mode: "local",
-      status: "loading",
-      accountLookupStatus: "not_found",
-      accountNotFound: true,
-      localStatus: "initializing",
-      localError: "",
-    });
-    const created = await bootstrapLocalInstance({
-      userDataRoot: desktopUserDataRoot(),
-      runtimePack: localRuntimePackPath(),
-      trustPath: localRuntimeTrustPath(),
-      input: {
-        companyName: input.companyName,
-        username: accountId,
-        password: input.password,
-      },
-    });
-    publishState({
-      localInitialized: true,
-      displayName: created.instance.display_name,
-      profileId: created.instance.profile_id,
-    });
-    const runtime = await startLocalMode();
-    const authenticated = await loginLocalRuntime(runtime, accountId, input.password, {
-      remember: input.remember,
-    });
-    await saveDesktopAccount({
-      accountId,
-      displayName: accountId,
-      mode: "local",
-      session: authenticated.rememberSession,
-    });
-    await openLocalWorkspaceView();
-  } catch (error) {
-    await refreshLocalState();
-    publishState({
-      mode: "local",
-      status: "error",
-      accountLookupStatus: "error",
-      accountNotFound: false,
-      localStatus: "error",
-      localError: error instanceof Error ? error.message : "desktop_local_setup_failed",
-    });
-  }
-  return workspaceState;
-}
-
-async function authenticateLocal(input, generation = accountLookupGeneration.begin()) {
-  const isCurrent = () => accountLookupGeneration.isCurrent(generation);
-  if (
-    !input
-    || typeof input !== "object"
-    || Object.keys(input).sort().join(",") !== "password,remember,username"
-    || typeof input.remember !== "boolean"
-  ) {
-    throw new Error("desktop_local_login_shape_invalid");
-  }
-  try {
-    const runtime = await startLocalMode();
-    if (!isCurrent()) return workspaceState;
-    const username = normalizeAccountId(String(input.username || ""));
-    const authenticated = await loginLocalRuntime(
-      runtime,
-      username,
-      String(input.password || ""),
-      { remember: input.remember },
-    );
-    if (!isCurrent()) return workspaceState;
-    await saveDesktopAccount({
-      accountId: username,
-      displayName: username,
-      mode: "local",
-      session: authenticated.rememberSession,
-      isCurrent,
-    });
-    if (!isCurrent()) return workspaceState;
-    await openLocalWorkspaceView({ isCurrent });
-  } catch (error) {
-    if (!isCurrent()) return workspaceState;
-    publishState({
-      mode: "local",
-      status: "error",
-      localStatus: "awaiting_login",
-      localError: error instanceof Error ? error.message : "desktop_local_login_failed",
-    });
-  }
-  return workspaceState;
-}
-
-async function createLocalBackup() {
-  try {
-    const result = await backupLocalInstance({
-      instanceRoot: localInstanceRoot(),
-      runtimePack: localRuntimePackPath(),
-      trustPath: localRuntimeTrustPath(),
-    });
-    publishState({ localLastBackup: result.path, localError: "" });
-  } catch (error) {
-    publishState({
-      localError: error instanceof Error ? error.message : "desktop_local_backup_failed",
-    });
-  }
-  return workspaceState;
-}
-
-async function stopLocalMode({ isCurrent = () => true } = {}) {
-  if (!isCurrent()) return workspaceState;
-  const wasGuest = localRuntimeKind === "guest";
-  destroyWorkspaceView();
-  await localRuntimeLifecycle.stop();
-  if (wasGuest) await resetGuestDemoData();
-  if (!isCurrent()) return workspaceState;
-  localRuntimeKind = "local";
-  publishState({
-    mode: "none",
-    status: "idle",
-    profileId: "",
-    applicationOrigin: "",
-    error: "",
-    localStatus: "stopped",
-    localError: "",
-    guestDemoStatus: "idle",
-    guestDemoReadback: null,
-  });
-  await refreshLocalState();
-  return workspaceState;
-}
-
 async function lookupAccount(input, generation = accountLookupGeneration.begin(), { matchSavedEmail = false } = {}) {
   if (
     !input
@@ -1858,8 +1227,6 @@ async function loginEnterprise(input, generation = accountLookupGeneration.begin
     const options = await connectionValidationOptions();
     if (!isCurrent()) return workspaceState;
     const profile = validateConnectionEnvelope(workspace.envelope, options);
-    await stopLocalMode({ isCurrent });
-    if (!isCurrent()) return workspaceState;
     publishState({ autoLoginStatus: "idle" });
     await openWorkspace(
       profile,
@@ -1914,41 +1281,21 @@ async function loginAccount(input) {
     });
     return workspaceState;
   }
-  const local = await refreshLocalState();
-  if (!isCurrent()) return workspaceState;
-  if (local) {
-    const admin = await loadLocalAdminIdentity(localInstanceRoot());
-    if (!isCurrent()) return workspaceState;
-    if (normalizeAccountId(admin.username) === normalized.accountId) {
-      publishState({ canCreateLocal: false, pendingLocalAccountId: "" });
-      return authenticateLocal({
-        username: normalized.accountId,
-        password: normalized.password,
-        remember: normalized.remember,
-      }, generation);
-    }
-  }
   await loginEnterprise(normalized, generation);
   if (!isCurrent()) return workspaceState;
   if (workspaceState.accountLookupStatus === "not_found") {
     publishState({
-      canCreateLocal: !local,
-      pendingLocalAccountId: local ? "" : normalized.accountId,
       status: "error",
-      error: local ? "desktop_account_not_found" : "desktop_account_not_found_can_create_local",
+      error: "desktop_account_not_found",
     });
   } else if (
     workspaceState.accountLookupStatus === "resolved"
     && activeEnterpriseProfiles.size === 0
   ) {
     publishState({
-      canCreateLocal: false,
-      pendingLocalAccountId: "",
       status: "error",
       error: "desktop_account_no_workspace",
     });
-  } else {
-    publishState({ canCreateLocal: false, pendingLocalAccountId: "" });
   }
   return workspaceState;
 }
@@ -1964,72 +1311,38 @@ async function resumeSavedAccount(accountId, generation = accountLookupGeneratio
   try {
     await setActiveAccount({ accountId: normalized, ...credentialStoreOptions(), isCurrent });
     if (!isCurrent()) return workspaceState;
-    if (account.mode === "local") {
-      const local = await refreshLocalState();
-      if (!isCurrent()) return workspaceState;
-      if (!local) throw new Error("desktop_local_instance_not_initialized");
-      const admin = await loadLocalAdminIdentity(localInstanceRoot());
-      if (!isCurrent()) return workspaceState;
-      if (normalizeAccountId(admin.username) !== normalized) {
-        throw new Error("desktop_local_account_mismatch");
-      }
-      const runtime = await startLocalMode();
-      if (!isCurrent()) return workspaceState;
-      await resumeLocalRuntime(runtime, account.session.token);
-      if (!isCurrent()) return workspaceState;
-      await openLocalWorkspaceView({ isCurrent });
-    } else {
-      const lookup = await lookupAccount({ accountId: normalized }, generation);
-      if (!isCurrent()) return workspaceState;
-      if (lookup?.status !== "resolved") {
-        throw new Error(
-          lookup?.status === "not_found"
-            ? "desktop_saved_cloud_workspace_not_found"
-            : "desktop_saved_cloud_workspace_unavailable",
-        );
-      }
-      if (lookup.profiles.size !== 1) {
-        throw new Error("desktop_saved_cloud_workspace_invalid");
-      }
-      const workspace = [...lookup.profiles.values()][0];
-      const profile = validateConnectionEnvelope(
-        workspace.envelope,
-        await connectionValidationOptions(),
+    const lookup = await lookupAccount({ accountId: normalized }, generation);
+    if (!isCurrent()) return workspaceState;
+    if (lookup?.status !== "resolved") {
+      throw new Error(
+        lookup?.status === "not_found"
+          ? "desktop_saved_cloud_workspace_not_found"
+          : "desktop_saved_cloud_workspace_unavailable",
       );
-      if (!isCurrent()) return workspaceState;
-      await stopLocalMode({ isCurrent });
-      if (!isCurrent()) return workspaceState;
-      await openWorkspace(profile, workspace.partitionName, {
-        erpnextUser: lookup.erpnextUser,
-        savedAccount: { accountId: normalized, remember: true },
-        rememberedSession: account.session,
-        isCurrent,
-      });
     }
+    if (lookup.profiles.size !== 1) {
+      throw new Error("desktop_saved_cloud_workspace_invalid");
+    }
+    const workspace = [...lookup.profiles.values()][0];
+    const profile = validateConnectionEnvelope(
+      workspace.envelope,
+      await connectionValidationOptions(),
+    );
+    if (!isCurrent()) return workspaceState;
+    await openWorkspace(profile, workspace.partitionName, {
+      erpnextUser: lookup.erpnextUser,
+      savedAccount: { accountId: normalized, remember: true },
+      rememberedSession: account.session,
+      isCurrent,
+    });
     if (!isCurrent()) return workspaceState;
     publishState({ autoLoginStatus: "connected", error: "" });
   } catch (error) {
     if (!isCurrent()) return workspaceState;
     const code = error instanceof Error ? error.message : "desktop_saved_account_login_failed";
-    const invalidSession = account.mode === "local" && (
-      code.startsWith("desktop_local_remembered_login_failed:401")
-      || code === "desktop_local_account_mismatch"
-      || code === "desktop_remembered_session_invalid"
-    );
-    if (invalidSession) {
-      await clearAccountSession({
-        accountId: normalized,
-        removeAccount: false,
-        ...credentialStoreOptions(),
-        isCurrent,
-      }).catch(() => {});
-    }
-    if (!isCurrent()) return workspaceState;
     await refreshSavedAccountState({ isCurrent }).catch(() => {});
     if (!isCurrent()) return workspaceState;
     destroyWorkspaceView();
-    if (localRuntimeLifecycle.state() !== "stopped") await localRuntimeLifecycle.stop().catch(() => {});
-    if (!isCurrent()) return workspaceState;
     publishState({
       mode: "none",
       status: "error",
@@ -2069,9 +1382,6 @@ async function switchAccount(input = {}) {
     ? normalizeAccountId(input.accountId)
     : "";
   destroyWorkspaceView();
-  if (localRuntimeLifecycle.state() !== "stopped" || localRuntimeKind === "guest") {
-    await stopLocalMode();
-  }
   accountLookupGeneration.invalidate();
   activeEnterpriseProfiles = new Map();
   publishState({
@@ -2081,11 +1391,8 @@ async function switchAccount(input = {}) {
     profileId: "",
     applicationOrigin: "",
     error: "",
-    localStatus: "stopped",
     accountLookupStatus: "idle",
     accountNotFound: false,
-    canCreateLocal: false,
-    pendingLocalAccountId: "",
     autoLoginStatus: "idle",
   });
   if (accountId) {
@@ -2095,32 +1402,6 @@ async function switchAccount(input = {}) {
     if (selected?.canAutoLogin) return resumeSavedAccount(accountId);
   }
   return workspaceState;
-}
-
-async function changeLocalPassword(input) {
-  if (
-    !input
-    || typeof input !== "object"
-    || Object.keys(input).sort().join(",") !== "currentPassword,newPassword,remember"
-    || typeof input.remember !== "boolean"
-  ) throw new Error("desktop_local_password_change_shape_invalid");
-  const runtime = localRuntimeLifecycle.current();
-  if (!runtime) throw new Error("desktop_local_runtime_not_started");
-  const changed = await changeLocalPasswordRuntime(
-    runtime,
-    String(input.currentPassword || ""),
-    String(input.newPassword || ""),
-    { remember: input.remember },
-  );
-  const accountId = normalizeAccountId(changed.username);
-  await saveDesktopAccount({
-    accountId,
-    displayName: changed.username,
-    mode: "local",
-    session: changed.rememberSession,
-  });
-  await setLocalSessionCookies(workspaceView.webContents.session, runtime);
-  return { status: "changed", remembered: changed.rememberSession !== null };
 }
 
 async function forgetRememberedLogin() {
@@ -2204,7 +1485,6 @@ async function connectEnterpriseWorkspace(input) {
     if (!workspace) throw new Error("desktop_workspace_not_resolved_for_account");
     const options = await connectionValidationOptions();
     const profile = validateConnectionEnvelope(workspace.envelope, options);
-    await stopLocalMode();
     await openWorkspace(profile, workspace.partitionName);
   } catch (error) {
     destroyWorkspaceView();
@@ -2379,106 +1659,6 @@ function installIpcHandlers() {
     }, 0);
     return { status: "switching" };
   });
-  ipcMain.handle("desktop:open-guest-demo", async (event) => {
-    requireTrustedShellSender(event);
-    return openGuestDemo();
-  });
-  ipcMain.handle("desktop:prepare-local", async (event) => {
-    requireTrustedShellSender(event);
-    return prepareLocalLogin();
-  });
-  ipcMain.handle("desktop:setup-local", async (event, input) => {
-    requireTrustedShellSender(event);
-    return setupLocalInstance(input);
-  });
-  ipcMain.handle("desktop:login-local", async (event, input) => {
-    requireTrustedShellSender(event);
-    return authenticateLocal(input);
-  });
-  ipcMain.handle("desktop:backup-local", async (event) => {
-    requireTrustedShellSender(event);
-    return createLocalBackup();
-  });
-  ipcMain.handle("desktop:stop-local", async (event) => {
-    requireTrustedShellSender(event);
-    return stopLocalMode();
-  });
-  ipcMain.handle("desktop:local-settings", async (event) => {
-    requireTrustedLocalSender(event);
-    const runtime = localRuntimeLifecycle.current();
-    if (workspaceState.mode === "guest") {
-      return {
-        appVersion: app.getVersion(),
-        accountId: "游客",
-        displayName: DEMO_COMPANY_NAME,
-        runtimeVersion: runtime?.release?.runtime_version || "",
-        lastBackup: "",
-        remembered: false,
-        guestMode: true,
-        preferences: publicDesktopPreferences(),
-      };
-    }
-    return {
-      appVersion: app.getVersion(),
-      accountId: workspaceState.activeAccountId,
-      displayName: workspaceState.displayName,
-      runtimeVersion: runtime?.release?.runtime_version || "",
-      lastBackup: workspaceState.localLastBackup,
-      remembered: workspaceState.savedAccounts.some((account) => (
-        account.accountId === workspaceState.activeAccountId && account.canAutoLogin
-      )),
-      guestMode: false,
-      preferences: publicDesktopPreferences(),
-    };
-  });
-  ipcMain.handle("desktop:local-get-preferences", (event) => {
-    requireTrustedLocalSender(event);
-    return publicDesktopPreferences();
-  });
-  ipcMain.handle("desktop:local-update-preferences", async (event, patch) => {
-    requireTrustedLocalSender(event);
-    if (workspaceState.mode === "guest") {
-      throw new Error("desktop_guest_demo_preferences_not_available");
-    }
-    return updateDesktopPreferences(patch);
-  });
-  ipcMain.handle("desktop:local-backup", async (event) => {
-    requireTrustedLocalSender(event);
-    if (workspaceState.mode === "guest") throw new Error("desktop_guest_demo_backup_not_available");
-    await createLocalBackup();
-    if (workspaceState.localError) throw new Error(workspaceState.localError);
-    return { status: "created", path: workspaceState.localLastBackup };
-  });
-  ipcMain.handle("desktop:local-open-backups", async (event) => {
-    requireTrustedLocalSender(event);
-    if (workspaceState.mode === "guest") throw new Error("desktop_guest_demo_backup_not_available");
-    const instance = await loadLocalInstance(localInstanceRoot());
-    const error = await shell.openPath(instance.paths.backups);
-    if (error) throw new Error("desktop_local_backup_folder_open_failed");
-    return { status: "opened" };
-  });
-  ipcMain.handle("desktop:local-change-password", async (event, input) => {
-    requireTrustedLocalSender(event);
-    if (workspaceState.mode === "guest") throw new Error("desktop_guest_demo_password_not_available");
-    return changeLocalPassword(input);
-  });
-  ipcMain.handle("desktop:local-switch-account", async (event) => {
-    requireTrustedLocalSender(event);
-    return switchAccount();
-  });
-  ipcMain.handle("desktop:local-forget-account", async (event) => {
-    requireTrustedLocalSender(event);
-    if (workspaceState.mode === "guest") return switchAccount();
-    const accountId = workspaceState.activeAccountId;
-    if (accountId) {
-      await clearAccountSession({
-        accountId,
-        removeAccount: false,
-        ...credentialStoreOptions(),
-      });
-    }
-    return switchAccount();
-  });
 }
 
 function installApplicationMenu() {
@@ -2545,9 +1725,8 @@ function installBackgroundTray() {
 }
 
 async function createMainWindow() {
-  const smokeLocal = process.env.BIZHUB_DESKTOP_SMOKE_LOCAL === "1";
   const smokeProfile = process.env.BIZHUB_DESKTOP_SMOKE_PROFILE;
-  if (!smokeLocal && !smokeProfile) publishState({ autoLoginStatus: "resolving" });
+  if (!smokeProfile) publishState({ autoLoginStatus: "resolving" });
   mainWindow = new BrowserWindow({
     width: 1280,
     height: 820,
@@ -2601,9 +1780,6 @@ async function createMainWindow() {
   mainWindow.on("closed", () => {
     destroyWorkspaceView();
     mainWindow = null;
-    if (localRuntimeLifecycle.state() !== "stopped" || localRuntimeKind === "guest") {
-      void stopLocalMode();
-    }
   });
   await mainWindow.loadURL(SHELL_URL);
   applyDesktopPreferences();
@@ -2614,27 +1790,7 @@ async function createMainWindow() {
       updateRoot: updateDownloadRoot(),
     }).catch(() => {});
   }
-  await refreshLocalState();
-  if (smokeLocal || smokeProfile) await refreshSavedAccountState();
-
-  if (smokeLocal) {
-    try {
-      const runtime = await startLocalMode();
-      await loginLocalRuntime(
-        runtime,
-        process.env.BIZHUB_DESKTOP_SMOKE_LOCAL_USERNAME || "synthetic-admin",
-        process.env.BIZHUB_DESKTOP_SMOKE_LOCAL_PASSWORD || "",
-      );
-      await openLocalWorkspaceView();
-    } catch (error) {
-      finishSmoke({
-        status: "error",
-        mode: "local",
-        error: error instanceof Error ? error.message : "desktop_local_smoke_failed",
-      }, 1);
-    }
-    return;
-  }
+  if (smokeProfile) await refreshSavedAccountState();
 
   if (smokeProfile) {
     try {
@@ -2665,15 +1821,7 @@ if (squirrelStartupHandled) {
     nativeTheme.on("updated", () => {
       if (desktopPreferences.theme === "system") applyDesktopPreferences();
     });
-    let recoveryError = null;
-    try {
-      await recoverInterruptedLocalSetup(desktopUserDataRoot());
-      await resetGuestDemoData();
-    } catch (error) {
-      recoveryError = error instanceof Error ? error.message : "desktop_local_setup_recovery_failed";
-    }
     await createMainWindow();
-    if (recoveryError) publishState({ localError: recoveryError });
     if (!autoUpdateSuppressed() && desktopPreferences.automaticUpdates) {
       setTimeout(() => { void checkDesktopUpdate({ interactive: false, automatic: true }); }, 3_000);
     }
@@ -2691,18 +1839,9 @@ if (squirrelStartupHandled) {
     }
   });
 
-  app.on("before-quit", (event) => {
+  app.on("before-quit", () => {
     quitRequested = true;
     destroyWorkspaceView();
-    if (
-      (localRuntimeLifecycle.state() === "stopped" && localRuntimeKind !== "guest")
-      || shutdownInProgress
-    ) return;
-    event.preventDefault();
-    shutdownInProgress = true;
-    void stopLocalMode().finally(() => {
-      app.quit();
-    });
   });
   app.on("window-all-closed", () => {
     if (process.platform !== "darwin") app.quit();
