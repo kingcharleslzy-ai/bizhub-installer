@@ -26,6 +26,7 @@ class MainActivity : BridgeActivity() {
 
     private var documentStartScriptHandler: ScriptHandler? = null
     private var webMessageListenerInstalled: Boolean = false
+    private val selfUpdater by lazy { AndroidSelfUpdater(this) }
 
     private fun resolvePluginInstance(): BizHubNativePlugin? {
         return bridge?.getPlugin("BizHubNative")?.instance as? BizHubNativePlugin
@@ -47,6 +48,13 @@ class MainActivity : BridgeActivity() {
         if (!openAppLink(intent)) {
             restoreSavedWorkspaceSessionIfPresent()
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // 安卓不走应用商店：回到前台时查一次有没有新版安装包（6 小时内只查一次）
+        selfUpdater.resumePendingInstall()
+        selfUpdater.checkInBackground()
     }
 
     override fun onNewIntent(intent: Intent) {

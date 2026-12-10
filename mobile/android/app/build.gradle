@@ -5,6 +5,10 @@ def keystorePath = System.getenv("BIZHUB_ANDROID_KEYSTORE_FILE")
 def keystorePassword = System.getenv("BIZHUB_ANDROID_KEYSTORE_PASSWORD")
 def keyAliasName = System.getenv("BIZHUB_ANDROID_KEY_ALIAS")
 def keyAliasPassword = System.getenv("BIZHUB_ANDROID_KEY_PASSWORD")
+// 版本号只在 mobile/package.json 写一处：0.1.1 -> versionName 0.1.1、versionCode 101，自带检查更新按 versionCode 比新旧
+def mobileVersion = new groovy.json.JsonSlurper().parse(file("../../package.json")).version
+def mobileVersionParts = mobileVersion.tokenize('.-')
+def mobileVersionCode = mobileVersionParts[0].toInteger() * 10000 + mobileVersionParts[1].toInteger() * 100 + mobileVersionParts[2].toInteger()
 def hasReleaseKeystore = keystorePath && file(keystorePath).exists() && keystorePassword && keyAliasName && keyAliasPassword
 
 android {
@@ -14,8 +18,8 @@ android {
         applicationId "com.bizhub.bos.mobile"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 1
-        versionName "0.1.0"
+        versionCode mobileVersionCode
+        versionName mobileVersion
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
             ignoreAssetsPattern = '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
