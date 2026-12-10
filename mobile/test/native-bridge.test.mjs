@@ -1,51 +1,26 @@
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import path from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 import { createBizHubNativeBridge, installBizHubNativeBridge } from "../src/native-bridge.js";
 import {
-  authenticateWorkspaceSession,
+  buildWorkspaceMobileUrl,
   evaluateNavigationAndBridgePolicy,
-  extractSidFromSetCookieHeaders,
   friendlyError,
   isWorkspaceLogoutUrl,
 } from "../src/workspace-session.js";
 
-test("wires iOS/Android Capacitor and direct native bridge without mount-time voiceWarmup", async () => {
+const TEST_DIR = path.dirname(fileURLToPath(import.meta.url));
+const MOBILE_ROOT = path.resolve(TEST_DIR, "..");
+
+test("wires direct native bridge without capPlugin, loginWorkspace, or mount-time voiceWarmup", async () => {
   let savedOrigin = "https://initial.example.com";
   const haptics = [];
   let switchedCount = 0;
   let releasedCount = 0;
-  let listenerCb = null;
+  let reconnected = false;
   const docListeners = new Map();
-
-  const fakeCapPlugin = {
-    async setWorkspaceOrigin({ origin }) {
-      savedOrigin = origin;
-      return { origin };
-    },
-    async haptic({ style }) {
-      haptics.push(style);
-    },
-    async switchWorkspace() {
-      savedOrigin = "";
-    },
-    async addListener(eventName, cb) {
-      assert.equal(eventName, "voicePcmChunk");
-      listenerCb = cb;
-      return {
-        async remove() {
-          listenerCb = null;
-        },
-      };
-    },
-    async voiceStart() {
-      const sampleChunk = Buffer.alloc(3_200, 7).toString("base64");
-      listenerCb?.({ pcmBase64: sampleChunk, rms: 64, byteLength: 3_200 });
-    },
-    async voiceStop() {},
-    async voiceRelease() {
-      releasedCount += 1;
-    },
-  };
 
   const mockDocument = {
     visibilityState: "visible",
@@ -63,11 +38,36 @@ test("wires iOS/Android Capacitor and direct native bridge without mount-time vo
       localShellOrigin: "capacitor://localhost",
       workspaceOrigin: savedOrigin,
     },
-    Capacitor: {
-      getPlatform: () => "ios",
-      Plugins: {
-        BizHubNative: fakeCapPlugin,
-      },
+    __bizhubNativeCall: async (action, payload) => {
+      if (action === "setWorkspaceOrigin") {
+        savedOrigin = payload.origin;
+        return { origin: savedOrigin };
+      }
+      if (action === "reconnectWorkspace") {
+        reconnected = true;
+        return { ok: true };
+      }
+      if (action === "haptic") {
+        haptics.push(payload.style);
+        return { ok: true };
+      }
+      if (action === "switchWorkspace") {
+        savedOrigin = "";
+        return { ok: true };
+      }
+      if (action === "voiceStart") {
+        const sampleChunk = Buffer.alloc(3_200, 7).toString("base64");
+        mockWindow.__onBizHubNativeVoiceChunk?.(sampleChunk, 64);
+        return { ok: true };
+      }
+      if (action === "voiceStop") {
+        return { ok: true };
+      }
+      if (action === "voiceRelease") {
+        releasedCount += 1;
+        return { ok: true };
+      }
+      throw new Error(`unexpected_action:${action}`);
     },
   };
 
@@ -82,10 +82,16 @@ test("wires iOS/Android Capacitor and direct native bridge without mount-time vo
   assert.equal(bridge.appVersion, "0.1.0");
   assert.equal(bridge.getWorkspaceOrigin(), "https://initial.example.com");
   assert.equal(bridge.voice.warmup, undefined, "Mount-time warmup must be completely removed");
+  assert.equal(bridge.loginWorkspace, undefined, "Native username/password login must be removed");
 
   await bridge.setWorkspaceOrigin("https://enterprise.example.org/app/");
   assert.equal(bridge.getWorkspaceOrigin(), "https://enterprise.example.org");
   assert.equal(savedOrigin, "https://enterprise.example.org");
+  assert.equal(buildWorkspaceMobileUrl(savedOrigin), "https://enterprise.example.org/app/mobile");
+
+  const reconnectRes = await bridge.reconnectWorkspace();
+  assert.equal(reconnectRes.ok, true);
+  assert.equal(reconnected, true);
 
   bridge.haptic("warning");
   assert.deepEqual(haptics, ["warning"]);
@@ -100,7 +106,6 @@ test("wires iOS/Android Capacitor and direct native bridge without mount-time vo
   assert.equal(chunks[0].byteLength, 3_200);
   assert.deepEqual(levels, [64]);
   await bridge.voice.stop();
-  assert.equal(listenerCb, null);
 
   // Hiding document / entering background immediately triggers voice.release()
   mockDocument.visibilityState = "hidden";
@@ -113,25 +118,13 @@ test("wires iOS/Android Capacitor and direct native bridge without mount-time vo
   assert.equal(releasedCount, 2);
 });
 
-test("wires HarmonyOS NEXT ArkWeb proxy contract identically without voiceWarmup", async () => {
+test("wires HarmonyOS NEXT ArkWeb proxy contract identically without loginWorkspace or voiceWarmup", async () => {
   let harmonyOrigin = "";
   const harmonyWindow = {
     location: { href: "resource://rawfile/www/index.html" },
     __bizhubHarmonyProxy: {
-      setWorkspaceOrigin(o) { harmonyOrigin = o; },
-      async loginWorkspace(origin, usr, pwd) {
-        assert.equal(usr, "owner@company.example");
-        assert.equal(pwd, "secret123");
-        harmonyOrigin = origin;
-        return JSON.stringify({
-          ok: true,
-          status: 200,
-          origin,
-          targetUrl: `${origin}/app/mobile`,
-          user: usr,
-          navigated: true,
-        });
-      },
+      async setWorkspaceOrigin(o) { harmonyOrigin = o; },
+      reconnectWorkspace() { return Boolean(harmonyOrigin); },
       haptic() {},
       async switchWorkspace() { harmonyOrigin = ""; },
       async voiceStart() {
@@ -146,13 +139,9 @@ test("wires HarmonyOS NEXT ArkWeb proxy contract identically without voiceWarmup
   const bridge = createBizHubNativeBridge({ win: harmonyWindow, appVersion: "0.1.0" });
   assert.equal(bridge.platform, "harmonyos");
   assert.equal(bridge.voice.warmup, undefined);
+  assert.equal(bridge.loginWorkspace, undefined);
 
-  const loginRes = await bridge.loginWorkspace({
-    origin: "https://harmony.example.com",
-    accountId: "owner@company.example",
-    password: "secret123",
-  });
-  assert.equal(loginRes.ok, true);
+  await bridge.setWorkspaceOrigin("https://harmony.example.com");
   assert.equal(bridge.getWorkspaceOrigin(), "https://harmony.example.com");
   assert.equal(harmonyOrigin, "https://harmony.example.com");
 
@@ -165,169 +154,48 @@ test("wires HarmonyOS NEXT ArkWeb proxy contract identically without voiceWarmup
   assert.equal(bridge.getWorkspaceOrigin(), "");
 });
 
-test("login strictly rejects 500, network disconnect, 401/403, 429, Guest session, and malformed JSON without binding workspace", async () => {
-  const origin = "https://bos.enterprise.example";
+test("native shells refresh whitelist synchronously, drop dead dual-bridge/logout patches, and preserve core lifelines", async () => {
+  const [androidMain, androidPlugin, iosVc, iosPlugin, harmonyIndex, harmonyBridge] = await Promise.all([
+    readFile(path.join(MOBILE_ROOT, "android/app/src/main/java/com/bizhub/bos/mobile/MainActivity.kt"), "utf8"),
+    readFile(path.join(MOBILE_ROOT, "android/app/src/main/java/com/bizhub/bos/mobile/BizHubNativePlugin.kt"), "utf8"),
+    readFile(path.join(MOBILE_ROOT, "ios/App/App/BizHubBridgeViewController.swift"), "utf8"),
+    readFile(path.join(MOBILE_ROOT, "ios/App/App/BizHubNativePlugin.swift"), "utf8"),
+    readFile(path.join(MOBILE_ROOT, "harmonyos-next/entry/src/main/ets/pages/Index.ets"), "utf8"),
+    readFile(path.join(MOBILE_ROOT, "harmonyos-next/entry/src/main/ets/bridge/BizHubHarmonyBridge.ets"), "utf8"),
+  ]);
 
-  const failureScenarios = [
-    {
-      name: "HTTP 500 on /api/method/login",
-      fetchImpl: async () => new Response("Internal Server Error", { status: 500 }),
-      expectedCode: "mobile_login_server_unreachable",
-      expectedMessage: "无法连接该企业服务器，请检查网络或服务器状态",
-    },
-    {
-      name: "Network disconnect / DNS failure",
-      fetchImpl: async () => {
-        throw new TypeError("fetch failed: ENOTFOUND");
-      },
-      expectedCode: "mobile_login_server_unreachable",
-      expectedMessage: "无法连接该企业服务器，请检查网络或服务器状态",
-    },
-    {
-      name: "HTTP 401 wrong credentials",
-      fetchImpl: async () => new Response(JSON.stringify({ message: "Invalid login" }), { status: 401 }),
-      expectedCode: "mobile_login_invalid_credentials",
-      expectedMessage: "账号或密码不正确",
-    },
-    {
-      name: "HTTP 403 forbidden",
-      fetchImpl: async () => new Response(JSON.stringify({ message: "Forbidden" }), { status: 403 }),
-      expectedCode: "mobile_login_invalid_credentials",
-      expectedMessage: "账号或密码不正确",
-    },
-    {
-      name: "HTTP 429 rate limited",
-      fetchImpl: async () => new Response(JSON.stringify({ message: "Too Many Requests" }), { status: 429 }),
-      expectedCode: "mobile_login_rate_limited",
-      expectedMessage: "尝试次数过多，请稍后再试",
-    },
-    {
-      name: "Login 200 but desktop_boot returns 502 Bad Gateway",
-      fetchImpl: async (url) => {
-        if (url.endsWith("/api/method/login")) {
-          return new Response(JSON.stringify({ message: "Logged In" }), {
-            status: 200,
-            headers: { "set-cookie": "sid=valid_sid_123; Path=/; Secure; HttpOnly" },
-          });
-        }
-        return new Response("Bad Gateway", { status: 502 });
-      },
-      expectedCode: "mobile_login_server_unreachable",
-      expectedMessage: "无法连接该企业服务器，请检查网络或服务器状态",
-    },
-    {
-      name: "Login 200 but desktop_boot returns Guest user",
-      fetchImpl: async (url) => {
-        if (url.endsWith("/api/method/login")) {
-          return new Response(JSON.stringify({ message: "Logged In" }), {
-            status: 200,
-            headers: { "set-cookie": "sid=Guest; Path=/" },
-          });
-        }
-        return new Response(JSON.stringify({ message: { user: "Guest" } }), { status: 200 });
-      },
-      expectedCode: "mobile_login_invalid_credentials",
-      expectedMessage: "账号或密码不正确",
-    },
-    {
-      name: "Login 200 HTML gateway page (malformed non-JSON)",
-      fetchImpl: async () => new Response("<html>503 maintenance</html>", { status: 200 }),
-      expectedCode: "mobile_login_server_unreachable",
-      expectedMessage: "无法连接该企业服务器，请检查网络或服务器状态",
-    },
-  ];
+  // Synchronous whitelist refresh before replying to JS
+  assert.ok(androidPlugin.includes("refreshAllowedBridgeBindingsSync()"));
+  assert.ok(!androidMain.includes("if (documentStartScriptHandler != null ||"), "Android onPageStarted fallback must not be blocked");
+  assert.ok(androidMain.includes("CookieManager.getInstance().flush()"), "Android onPause Cookie flush lifeline must be kept");
+  assert.ok(androidMain.includes("if (!webMessageListenerInstalled"), "Android PR #101 register-once WebMessageListener must be kept");
 
-  for (const scenario of failureScenarios) {
-    let persistedOrigin = "";
-    const win = {
-      location: { href: "capacitor://localhost/index.html" },
-      localStorage: {
-        getItem: () => persistedOrigin,
-        setItem: (_k, v) => { persistedOrigin = v; },
-        removeItem: () => { persistedOrigin = ""; },
-      },
-    };
-    const bridge = createBizHubNativeBridge({
-      win,
-      localShellOrigin: "capacitor://localhost",
-      fetchImpl: scenario.fetchImpl,
-    });
+  assert.ok(iosPlugin.includes("refreshUserScriptsOnMainSync()"));
+  assert.ok(iosPlugin.includes("UserDefaults.standard"));
+  assert.ok(iosPlugin.includes("shouldOverrideLoad("), "iOS single-origin navigation guard must be kept");
 
-    const result = await bridge.loginWorkspace({
-      origin,
-      accountId: "user@enterprise.example",
-      password: "wrong-or-failing-password",
-    });
+  assert.ok(harmonyBridge.includes("async setWorkspaceOrigin(origin: string): Promise<void>"));
+  assert.ok(harmonyBridge.includes("await this.refreshHostBindingsBeforeNavigation(validated)"));
+  assert.ok(harmonyIndex.includes("await window.__bizhubHarmonyProxy.setWorkspaceOrigin(next)"));
 
-    assert.equal(result.ok, false, `Expected failure for ${scenario.name}`);
-    assert.equal(result.errorCode, scenario.expectedCode, `Wrong errorCode for ${scenario.name}`);
-    assert.equal(friendlyError(result.errorCode), scenario.expectedMessage, `Wrong Chinese prompt for ${scenario.name}`);
-    assert.equal(bridge.getWorkspaceOrigin(), "", `Must NEVER bind workspace on ${scenario.name}`);
-    assert.equal(persistedOrigin, "", `Must NEVER persist workspace origin on ${scenario.name}`);
+  // No dead dual-bridge, no 10Hz voicePcmChunk broadcasts, no fetch/XHR logout monkey-patch, no native password authenticator
+  for (const [name, src] of [
+    ["MainActivity.kt", androidMain],
+    ["BizHubNativePlugin.kt", androidPlugin],
+    ["BizHubBridgeViewController.swift", iosVc],
+    ["BizHubNativePlugin.swift", iosPlugin],
+    ["Index.ets", harmonyIndex],
+    ["BizHubHarmonyBridge.ets", harmonyBridge],
+  ]) {
+    assert.ok(!src.includes("notifyListeners(\"voicePcmChunk\""), `${name} must not emit unused voicePcmChunk broadcasts`);
+    assert.ok(!src.includes("isLogoutEndpoint"), `${name} must not monkey-patch enterprise window.fetch/XHR`);
+    assert.ok(!src.includes("loginWorkspace"), `${name} must not retain native password login`);
+    assert.ok(!src.includes("seedSessionCookie"), `${name} must not seed legacy workspace_sid cookies`);
   }
-
-  // Positive control: 200 login + sid cookie + 200 desktop_boot non-Guest user binds workspace and points to /app/mobile
-  let savedOrigin = "";
-  let probeSawSidHeader = false;
-  const okBridge = createBizHubNativeBridge({
-    win: {
-      location: { href: "capacitor://localhost/index.html" },
-      localStorage: {
-        getItem: () => savedOrigin,
-        setItem: (_k, v) => { savedOrigin = v; },
-        removeItem: () => { savedOrigin = ""; },
-      },
-    },
-    localShellOrigin: "capacitor://localhost",
-    fetchImpl: async (url, init) => {
-      if (url === `${origin}/api/method/login`) {
-        return new Response(JSON.stringify({ message: "Logged In", full_name: "张经理" }), {
-          status: 200,
-          headers: { "set-cookie": "sid=erp_live_sid_9988; Path=/; HttpOnly; Secure; SameSite=Lax" },
-        });
-      }
-      if (url === `${origin}/api/method/bizhub_erp.api.desktop_boot`) {
-        probeSawSidHeader = init?.headers?.Cookie === "sid=erp_live_sid_9988";
-        return new Response(JSON.stringify({ message: { user: "manager@enterprise.example" } }), {
-          status: 200,
-        });
-      }
-      throw new Error(`Unexpected URL: ${url}`);
-    },
-  });
-
-  const okRes = await okBridge.loginWorkspace({
-    origin,
-    accountId: "manager@enterprise.example",
-    password: "correct-password",
-  });
-  assert.equal(okRes.ok, true);
-  assert.equal(okRes.user, "manager@enterprise.example");
-  assert.equal(okRes.accountName, "张经理");
-  assert.equal(okRes.sid, "erp_live_sid_9988");
-  assert.equal(okRes.targetUrl, "https://bos.enterprise.example/app/mobile");
-  assert.equal(probeSawSidHeader, true);
-  assert.equal(okBridge.getWorkspaceOrigin(), "https://bos.enterprise.example");
-  assert.equal(savedOrigin, "https://bos.enterprise.example");
-
-  // Also test extractSidFromSetCookieHeaders edge cases directly
-  assert.equal(extractSidFromSetCookieHeaders("sid=Guest; Path=/"), null);
-  assert.equal(extractSidFromSetCookieHeaders("sid=abc; Max-Age=0; Path=/"), null);
-  assert.equal(
-    extractSidFromSetCookieHeaders([
-      "sid=Guest; Path=/",
-      "system_user=yes; Path=/",
-      "sid=real_session_42; Path=/; Secure; HttpOnly",
-    ]),
-    "real_session_42",
-  );
-  const directAuth = await authenticateWorkspaceSession({
-    origin,
-    accountId: "",
-    password: "x",
-  });
-  assert.equal(directAuth.ok, false);
-  assert.equal(directAuth.errorCode, "desktop_account_id_invalid");
+  assert.ok(!androidPlugin.includes("@PluginMethod"), "Android unused @PluginMethod wrappers must be removed");
+  assert.ok(!androidPlugin.includes("BizHubKeystoreVault"), "Android AES keystore vault must be removed");
+  assert.ok(!harmonyIndex.includes("createWebMessagePorts"), "HarmonyOS unused WebMessagePort must be removed");
+  assert.ok(friendlyError("mobile_workspace_url_invalid").includes("https://"));
 });
 
 test("enforces strict single-origin allowlist for BizHubNativeBridge and routes third-party origins to external browser", async () => {

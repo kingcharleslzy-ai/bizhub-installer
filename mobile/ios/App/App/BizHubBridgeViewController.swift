@@ -189,7 +189,7 @@ class BizHubBridgeViewController: CAPBridgeViewController, WKScriptMessageHandle
             pendingAppLink = nil
             openAppLink(link)
         } else {
-            restoreSavedWorkspaceSessionIfPresent()
+            restoreSavedWorkspaceIfPresent()
         }
     }
 
@@ -254,24 +254,16 @@ class BizHubBridgeViewController: CAPBridgeViewController, WKScriptMessageHandle
         }
     }
 
-    private func restoreSavedWorkspaceSessionIfPresent() {
+    private func restoreSavedWorkspaceIfPresent() {
         let storedOrigin = BizHubOriginPolicy.currentBoundOrigin()
-        let storedSid = BizHubKeychainStore.readString(account: BizHubKeychainStore.sessionSidAccount) ?? ""
         guard !storedOrigin.isEmpty,
-              !storedSid.isEmpty,
               let targetUrl = BizHubOriginPolicy.mobileWorkspaceUrl(for: storedOrigin) else {
             return
         }
-        BizHubWorkspaceAuthenticator.seedSessionCookie(
-            origin: storedOrigin,
-            sid: storedSid,
-            webView: webView
-        ) { [weak self] in
-            self?.refreshNativeBridgeUserScripts()
-            // 冷启动时若是被“在本机 App 中登录”拉起的，那边已经打开了登录确认页，这里不再盖回旧工作台。
-            guard self?.appLinkTookOver != true else { return }
-            _ = self?.webView?.load(URLRequest(url: targetUrl))
-        }
+        refreshNativeBridgeUserScripts()
+        // 冷启动时若是被“在本机 App 中登录”拉起的，那边已经打开了登录确认页，这里不再盖回旧工作台。
+        guard !appLinkTookOver else { return }
+        _ = webView?.load(URLRequest(url: targetUrl))
     }
 
     func refreshNativeBridgeUserScripts() {
@@ -388,13 +380,6 @@ class BizHubBridgeViewController: CAPBridgeViewController, WKScriptMessageHandle
               var res = await sendNative("setWorkspaceOrigin", { origin: next });
               cachedOrigin = (res && res.origin) || "";
             },
-            loginWorkspace: async function (params) {
-              var res = await sendNative("loginWorkspace", params || {});
-              if (res && res.ok && res.origin) {
-                cachedOrigin = res.origin;
-              }
-              return res;
-            },
             reconnectWorkspace: async function () {
               return await sendNative("reconnectWorkspace", {});
             },
@@ -458,41 +443,6 @@ class BizHubBridgeViewController: CAPBridgeViewController, WKScriptMessageHandle
           window.addEventListener("pagehide", function () {
             window.BizHubNativeBridge.voice.release().catch(function () {});
           });
-
-          if (isBound) {
-            function isLogoutEndpoint(inputUrl) {
-              try {
-                var u = new URL(String(inputUrl || ""), window.location.origin);
-                return u.origin === boundOrigin && u.pathname === "/api/method/logout";
-              } catch (_) {
-                return false;
-              }
-            }
-            var origFetch = window.fetch;
-            if (typeof origFetch === "function") {
-              window.fetch = function (input, init) {
-                var target = (typeof input === "string") ? input : (input && input.url);
-                var p = origFetch.apply(this, arguments);
-                if (isLogoutEndpoint(target)) {
-                  Promise.resolve(p).finally(function () {
-                    window.BizHubNativeBridge.switchWorkspace().catch(function () {});
-                  });
-                }
-                return p;
-              };
-            }
-            var origOpen = XMLHttpRequest && XMLHttpRequest.prototype && XMLHttpRequest.prototype.open;
-            if (typeof origOpen === "function") {
-              XMLHttpRequest.prototype.open = function (_method, url) {
-                if (isLogoutEndpoint(url)) {
-                  this.addEventListener("loadend", function () {
-                    window.BizHubNativeBridge.switchWorkspace().catch(function () {});
-                  }, { once: true });
-                }
-                return origOpen.apply(this, arguments);
-              };
-            }
-          }
         })();
         """
 
@@ -559,22 +509,6 @@ class BizHubBridgeViewController: CAPBridgeViewController, WKScriptMessageHandle
                 case .failure(let err):
                     self?.replyToJs(callId: callId, ok: false, payload: ["errorCode": err.code])
                 }
-            }
-
-        case "loginWorkspace":
-            guard isLocalShell else {
-                replyToJs(callId: callId, ok: false, payload: ["errorCode": "native_bridge_origin_denied"])
-                return
-            }
-            let origin = (payload["origin"] as? String) ?? ""
-            let accountId = (payload["accountId"] as? String) ?? ""
-            let password = (payload["password"] as? String) ?? ""
-            nativePlugin.loginWorkspaceInternal(
-                origin: origin,
-                accountId: accountId,
-                password: password
-            ) { [weak self] result in
-                self?.replyToJs(callId: callId, ok: true, payload: result)
             }
 
         case "reconnectWorkspace":

@@ -7,7 +7,6 @@ import {
 } from "./voice-ring-buffer.js";
 import {
   LOCAL_SHELL_ORIGINS,
-  authenticateWorkspaceSession,
   buildWorkspaceMobileUrl,
   evaluateNavigationAndBridgePolicy,
   extractCanonicalOrigin,
@@ -171,7 +170,6 @@ export function createBizHubNativeBridge({
   localShellOrigin,
   boundWorkspaceOrigin,
   warmHoldMs = WARM_HOLD_MS,
-  fetchImpl,
   onWorkspaceSwitched,
 } = {}) {
   const boot = win?.__BIZHUB_NATIVE_BOOT__ || {};
@@ -180,7 +178,6 @@ export function createBizHubNativeBridge({
   const effectiveLocalOrigin = localShellOrigin || resolveDefaultLocalShellOrigin(platform, win);
 
   const directNativeCall = typeof win?.__bizhubNativeCall === "function" ? win.__bizhubNativeCall : null;
-  const capPlugin = win?.Capacitor?.Plugins?.BizHubNative || null;
   const harmonyProxy = win?.__bizhubHarmonyProxy || null;
 
   let cachedOrigin = "";
@@ -213,7 +210,6 @@ export function createBizHubNativeBridge({
     isLocalShell = policy.kind === "local-shell";
   }
 
-  let activeVoiceListener = null;
   let directVoiceCallback = null;
   let harmonyVoiceCallback = null;
   const switchedListeners = new Set();
@@ -225,10 +221,6 @@ export function createBizHubNativeBridge({
     const normalized = style === "medium" || style === "warning" ? style : "light";
     if (directNativeCall) {
       void Promise.resolve(directNativeCall("haptic", { style: normalized })).catch(() => {});
-      return;
-    }
-    if (capPlugin?.haptic) {
-      void Promise.resolve(capPlugin.haptic({ style: normalized })).catch(() => {});
       return;
     }
     if (harmonyProxy?.haptic) {
@@ -279,55 +271,6 @@ export function createBizHubNativeBridge({
       async release() {
         directVoiceCallback = null;
         await directNativeCall("voiceRelease", {});
-      },
-    };
-  } else if (capPlugin) {
-    voiceBridge = {
-      async start(onPcmChunk, onLevel) {
-        if (typeof onPcmChunk !== "function") {
-          throw new Error("voice_on_pcm_chunk_required");
-        }
-        if (activeVoiceListener) {
-          try { await activeVoiceListener.remove(); } catch {}
-          activeVoiceListener = null;
-        }
-        activeVoiceListener = await capPlugin.addListener("voicePcmChunk", (event) => {
-          if (!event?.pcmBase64) return;
-          const chunk = arrayBufferFromBase64(event.pcmBase64);
-          onPcmChunk(chunk);
-          if (typeof onLevel === "function") {
-            onLevel(Number(event.rms ?? 0));
-          }
-        });
-        try {
-          await capPlugin.voiceStart();
-        } catch (err) {
-          if (activeVoiceListener) {
-            try { await activeVoiceListener.remove(); } catch {}
-            activeVoiceListener = null;
-          }
-          throw err;
-        }
-      },
-      async stop() {
-        try {
-          await capPlugin.voiceStop();
-        } finally {
-          if (activeVoiceListener) {
-            try { await activeVoiceListener.remove(); } catch {}
-            activeVoiceListener = null;
-          }
-        }
-      },
-      async release() {
-        try {
-          await capPlugin.voiceRelease();
-        } finally {
-          if (activeVoiceListener) {
-            try { await activeVoiceListener.remove(); } catch {}
-            activeVoiceListener = null;
-          }
-        }
       },
     };
   } else if (harmonyProxy) {
@@ -389,7 +332,6 @@ export function createBizHubNativeBridge({
 
   const hasNativeDirectoryRelay = Boolean(
     directNativeCall
-    || capPlugin?.resolveAccountDirectory
     || harmonyProxy?.resolveAccountDirectory,
   );
 
@@ -403,8 +345,6 @@ export function createBizHubNativeBridge({
       const next = origin ? normalizeWorkspaceOrigin(origin) : "";
       if (directNativeCall) {
         await directNativeCall("setWorkspaceOrigin", { origin: next });
-      } else if (capPlugin?.setWorkspaceOrigin) {
-        await capPlugin.setWorkspaceOrigin({ origin: next });
       } else if (harmonyProxy?.setWorkspaceOrigin) {
         await Promise.resolve(harmonyProxy.setWorkspaceOrigin(next));
       }
@@ -414,59 +354,10 @@ export function createBizHubNativeBridge({
         else win?.localStorage?.removeItem?.(STORAGE_ORIGIN_KEY);
       } catch {}
     },
-    async loginWorkspace({ origin, accountId, password }) {
-      const cleanOrigin = normalizeWorkspaceOrigin(origin);
-      const cleanUser = typeof accountId === "string" ? accountId.trim() : "";
-      if (directNativeCall) {
-        const res = await directNativeCall("loginWorkspace", {
-          origin: cleanOrigin,
-          accountId: cleanUser,
-          password,
-        });
-        if (res?.ok) {
-          cachedOrigin = cleanOrigin;
-        }
-        return res;
-      }
-      if (capPlugin?.loginWorkspace) {
-        const res = await capPlugin.loginWorkspace({
-          origin: cleanOrigin,
-          accountId: cleanUser,
-          password,
-        });
-        if (res?.ok) {
-          cachedOrigin = cleanOrigin;
-        }
-        return res;
-      }
-      if (harmonyProxy?.loginWorkspace) {
-        const raw = await Promise.resolve(harmonyProxy.loginWorkspace(cleanOrigin, cleanUser, password));
-        const res = typeof raw === "string" ? JSON.parse(raw) : raw;
-        if (res?.ok) {
-          cachedOrigin = cleanOrigin;
-        }
-        return res;
-      }
-
-      const authRes = await authenticateWorkspaceSession({
-        origin: cleanOrigin,
-        accountId: cleanUser,
-        password,
-        fetchImpl: fetchImpl || win?.fetch?.bind(win) || globalThis.fetch,
-      });
-      if (!authRes.ok) {
-        return authRes;
-      }
-      await bridge.setWorkspaceOrigin(cleanOrigin);
-      return authRes;
-    },
     async reconnectWorkspace() {
       if (!cachedOrigin) return { ok: false };
       if (directNativeCall) {
         return await directNativeCall("reconnectWorkspace", { origin: cachedOrigin });
-      }
-      if (capPlugin?.reconnectWorkspace) {
-        return await capPlugin.reconnectWorkspace({ origin: cachedOrigin });
       }
       if (harmonyProxy?.reconnectWorkspace) {
         await Promise.resolve(harmonyProxy.reconnectWorkspace());
@@ -486,8 +377,6 @@ export function createBizHubNativeBridge({
       try { win?.localStorage?.removeItem?.(STORAGE_ORIGIN_KEY); } catch {}
       if (directNativeCall) {
         await directNativeCall("switchWorkspace", {});
-      } else if (capPlugin?.switchWorkspace) {
-        await capPlugin.switchWorkspace();
       } else if (harmonyProxy?.switchWorkspace) {
         await Promise.resolve(harmonyProxy.switchWorkspace());
       }
@@ -512,9 +401,6 @@ export function createBizHubNativeBridge({
       const bodyText = typeof body === "string" ? body : JSON.stringify(body ?? {});
       if (directNativeCall) {
         return await directNativeCall("resolveAccountDirectory", { url: targetUrl, body: bodyText });
-      }
-      if (capPlugin?.resolveAccountDirectory) {
-        return await capPlugin.resolveAccountDirectory({ url: targetUrl, body: bodyText });
       }
       const raw = await Promise.resolve(harmonyProxy.resolveAccountDirectory(targetUrl, bodyText));
       const parsed = typeof raw === "string" ? JSON.parse(raw) : raw;
