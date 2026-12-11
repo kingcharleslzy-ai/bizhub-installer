@@ -11,6 +11,8 @@ from __future__ import annotations
 import json
 import os
 import re
+import secrets
+import string
 import subprocess
 import sys
 from datetime import datetime, timezone
@@ -20,6 +22,11 @@ from pathlib import Path
 BENCH_DIR = Path("/home/frappe/frappe-bench")
 BENCH_PY = str(BENCH_DIR / "env/bin/python")
 SITES_DIR = BENCH_DIR / "sites"
+READONLY_DB_USER = "bizhub_ai_ro"
+DB_HOST = "db"
+DB_PORT = 3306
+SITE_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,252}$")
+DB_NAME_RE = re.compile(r"^[A-Za-z0-9_]+$")
 
 CURRENCY_COUNTRIES = {
     "CNY": "China",
@@ -50,6 +57,207 @@ def clean_abbr(brand_mark: str) -> str:
     if len(letters) >= 2:
         return letters[:6]
     return "BZH"
+
+
+def _redact_secrets(text: str, values: list[str]) -> str:
+    redacted = text
+    for secret in values:
+        if secret:
+            redacted = redacted.replace(secret, "***")
+    return redacted
+
+
+def read_site_db_name(site: str, *, sites_dir: Path = SITES_DIR) -> str:
+    if not SITE_NAME_RE.fullmatch(site) or ".." in site:
+        raise ValueError("invalid ERPNext site name")
+    site_config = sites_dir / site / "site_config.json"
+    if not site_config.is_file():
+        raise RuntimeError(f"site_config.json is missing for site {site}")
+    cfg = json.loads(site_config.read_text(encoding="utf-8"))
+    db_name = str(cfg.get("db_name") or "").strip()
+    if not DB_NAME_RE.fullmatch(db_name):
+        raise ValueError("invalid ERPNext site db_name in site_config.json")
+    return db_name
+
+
+def verify_readonly_grants(grants: list[str], db_name: str, ro_user: str = READONLY_DB_USER) -> None:
+    if not DB_NAME_RE.fullmatch(db_name) or not DB_NAME_RE.fullmatch(ro_user):
+        raise ValueError("invalid db_name or read-only user identifier")
+    escaped_db = db_name.replace("_", r"\_")
+    usage_re = re.compile(
+        rf"^GRANT USAGE ON \*\.\* TO [`']{re.escape(ro_user)}[`']@[`']%[`']"
+        r"(?:\s+IDENTIFIED\s+(?:BY\s+PASSWORD|VIA)\s+.+)?$",
+        re.IGNORECASE,
+    )
+    select_re = re.compile(
+        rf"^GRANT SELECT ON `{re.escape(escaped_db)}`\.\* TO [`']{re.escape(ro_user)}[`']@[`']%[`']$",
+        re.IGNORECASE,
+    )
+    saw_select = False
+    for raw_line in grants:
+        line = raw_line.strip().rstrip(";")
+        if not line:
+            continue
+        upper = line.upper()
+        if "GRANT OPTION" in upper or " WITH " in upper:
+            raise RuntimeError("read-only MariaDB user must not hold GRANT OPTION or WITH clauses")
+        if select_re.fullmatch(line):
+            saw_select = True
+            continue
+        if usage_re.fullmatch(line):
+            continue
+        raise RuntimeError("read-only MariaDB user holds unexpected non-SELECT privileges")
+    if not saw_select:
+        raise RuntimeError("read-only MariaDB user is missing the target database SELECT grant")
+
+
+def verify_effective_readonly_privileges(
+    current_user: str,
+    grants: list[str],
+    user_privileges: list[tuple[str, str]],
+    schema_privileges: list[tuple[str, str, str]],
+    table_privileges: list[tuple[str, str, str]],
+    db_name: str,
+    ro_user: str = READONLY_DB_USER,
+) -> None:
+    if current_user != f"{ro_user}@%":
+        raise RuntimeError(f"read-only session authenticated as unexpected account: {current_user!r}")
+    verify_readonly_grants(grants, db_name, ro_user)
+    escaped_db = db_name.replace("_", r"\_")
+    for priv_type, is_grantable in user_privileges:
+        if str(priv_type).upper() != "USAGE" or str(is_grantable).upper() != "NO":
+            raise RuntimeError("read-only session holds unexpected global privileges")
+    saw_target_select = False
+    for schema_name, priv_type, is_grantable in schema_privileges:
+        if (
+            str(schema_name) not in {db_name, escaped_db}
+            or str(priv_type).upper() != "SELECT"
+            or str(is_grantable).upper() != "NO"
+        ):
+            raise RuntimeError("read-only session holds unexpected schema privileges")
+        saw_target_select = True
+    if not saw_target_select:
+        raise RuntimeError("read-only session is missing effective target database SELECT privilege")
+    for schema_name, priv_type, is_grantable in table_privileges:
+        if (
+            str(schema_name) != db_name
+            or str(priv_type).upper() != "SELECT"
+            or str(is_grantable).upper() != "NO"
+        ):
+            raise RuntimeError("read-only session holds unexpected table privileges")
+
+
+def ensure_readonly_db_user(
+    site: str,
+    db_root_password: str,
+    ro_password: str,
+    *,
+    db_host: str = DB_HOST,
+    db_port: int = DB_PORT,
+    ro_user: str = READONLY_DB_USER,
+    sites_dir: Path = SITES_DIR,
+) -> dict[str, object]:
+    """Idempotently provision least-privilege single-DB SELECT user bizhub_ai_ro@'%'.
+
+    Never returns or prints the password; the host derives ERPNEXT_READONLY_DB_URL
+    locally from its own password and the verified db_name returned here.
+    """
+    if not db_root_password:
+        raise RuntimeError("missing MariaDB root password")
+    if not ro_password or len(ro_password) < 16 or any(ord(ch) < 32 or ord(ch) == 127 for ch in ro_password):
+        raise ValueError("invalid read-only database password")
+    if not DB_NAME_RE.fullmatch(ro_user):
+        raise ValueError("invalid read-only database username")
+    db_name = read_site_db_name(site, sites_dir=sites_dir)
+    escaped_db = db_name.replace("_", r"\_")
+
+    import pymysql
+
+    secrets_to_hide = [db_root_password, ro_password]
+    try:
+        root_conn = pymysql.connect(
+            host=db_host,
+            port=int(db_port),
+            user="root",
+            password=db_root_password,
+            charset="utf8mb4",
+            connect_timeout=10,
+            read_timeout=10,
+            write_timeout=10,
+            autocommit=True,
+        )
+        try:
+            with root_conn.cursor() as cur:
+                cur.execute("CREATE USER IF NOT EXISTS %s@%s IDENTIFIED BY %s", (ro_user, "%", ro_password))
+                cur.execute("ALTER USER %s@%s IDENTIFIED BY %s", (ro_user, "%", ro_password))
+                cur.execute("REVOKE ALL PRIVILEGES, GRANT OPTION FROM %s@%s", (ro_user, "%"))
+                cur.execute(f"GRANT SELECT ON `{escaped_db}`.* TO %s@%s", (ro_user, "%"))
+                cur.execute("FLUSH PRIVILEGES")
+                cur.execute("SHOW GRANTS FOR %s@%s", (ro_user, "%"))
+                grants = [str(row[0]) for row in cur.fetchall() if row]
+        finally:
+            root_conn.close()
+
+        verify_readonly_grants(grants, db_name, ro_user)
+
+        ro_conn = pymysql.connect(
+            host=db_host,
+            port=int(db_port),
+            user=ro_user,
+            password=ro_password,
+            database=db_name,
+            charset="utf8mb4",
+            connect_timeout=10,
+            read_timeout=10,
+            write_timeout=10,
+            client_flag=0,
+            autocommit=True,
+        )
+        try:
+            with ro_conn.cursor() as cur:
+                cur.execute("SELECT 1")
+                row = cur.fetchone()
+                if not row or int(row[0]) != 1:
+                    raise RuntimeError("read-only MariaDB ping check returned unexpected value")
+                cur.execute("SELECT CURRENT_USER()")
+                current_user = str((cur.fetchone() or [""])[0])
+                cur.execute("SHOW GRANTS FOR CURRENT_USER()")
+                effective_grants = [str(item[0]) for item in cur.fetchall() if item]
+                cur.execute("SELECT PRIVILEGE_TYPE, IS_GRANTABLE FROM information_schema.USER_PRIVILEGES")
+                user_privs = [(str(item[0]), str(item[1])) for item in cur.fetchall()]
+                cur.execute(
+                    "SELECT TABLE_SCHEMA, PRIVILEGE_TYPE, IS_GRANTABLE FROM information_schema.SCHEMA_PRIVILEGES"
+                )
+                schema_privs = [(str(item[0]), str(item[1]), str(item[2])) for item in cur.fetchall()]
+                cur.execute(
+                    "SELECT TABLE_SCHEMA, PRIVILEGE_TYPE, IS_GRANTABLE FROM information_schema.TABLE_PRIVILEGES"
+                )
+                table_privs = [(str(item[0]), str(item[1]), str(item[2])) for item in cur.fetchall()]
+        finally:
+            ro_conn.close()
+
+        verify_effective_readonly_privileges(
+            current_user,
+            effective_grants,
+            user_privs,
+            schema_privs,
+            table_privs,
+            db_name,
+            ro_user,
+        )
+    except Exception as exc:
+        raise RuntimeError(
+            f"failed to ensure read-only MariaDB user: {_redact_secrets(str(exc), secrets_to_hide)}"
+        ) from None
+
+    return {
+        "status": "ok",
+        "site": site,
+        "readonly_db_user": ro_user,
+        "readonly_db_name": db_name,
+        "readonly_db_host": db_host,
+        "readonly_db_port": int(db_port),
+    }
 
 
 def create_site_in_process(site: str, db_root_password: str, admin_password: str) -> None:
@@ -294,12 +502,26 @@ finally:
         raise RuntimeError(f"site setup returned no JSON payload: {proc.stdout[-1000:]}")
     result = json.loads(lines[-1])
     result["created_site"] = created_site
+    ro_password = spec.get("ro_password") or "".join(
+        secrets.choice(string.ascii_letters + string.digits) for _ in range(36)
+    )
+    ro_info = ensure_readonly_db_user(site, db_root_password, ro_password)
+    result["readonly_db_user"] = ro_info["readonly_db_user"]
+    result["readonly_db_name"] = ro_info["readonly_db_name"]
     return result
 
 
 def main() -> int:
     spec = json.loads(sys.stdin.read())
-    result = bootstrap_site(spec)
+    if spec.get("action") == "ensure_readonly_db_user":
+        db_root_password = spec.get("db_root_password") or os.environ.get("MYSQL_ROOT_PASSWORD") or ""
+        result = ensure_readonly_db_user(
+            spec["site"],
+            db_root_password,
+            spec.get("ro_password") or "",
+        )
+    else:
+        result = bootstrap_site(spec)
     sys.stdout.write(json.dumps(result, ensure_ascii=False) + "\n")
     return 0
 
