@@ -1,6 +1,0 @@
-frontend/node_modules
-backend/tests
-backend/requirements-dev.lock
-runtime/tests
-**/__pycache__
-**/*.pyc

@@ -1,0 +1,308 @@
+#!/usr/bin/env python3
+"""Initialize a clean generic ERPNext + bizhub_erp site inside erp-backend.
+
+Reads a JSON bootstrap specification from stdin (including passwords so secrets
+never appear in process argv or shell history) and invokes Frappe site creation
+in-process so passwords are never exposed via child-process argv.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import subprocess
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+
+
+BENCH_DIR = Path("/home/frappe/frappe-bench")
+BENCH_PY = str(BENCH_DIR / "env/bin/python")
+SITES_DIR = BENCH_DIR / "sites"
+
+CURRENCY_COUNTRIES = {
+    "CNY": "China",
+    "USD": "United States",
+    "EUR": "Germany",
+    "GBP": "United Kingdom",
+    "JPY": "Japan",
+    "SGD": "Singapore",
+    "HKD": "Hong Kong",
+}
+
+
+def run_bench(args: list[str], *, cwd: Path = BENCH_DIR) -> None:
+    proc = subprocess.run(
+        args,
+        cwd=str(cwd),
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    if proc.returncode != 0:
+        detail = (proc.stderr or proc.stdout or f"exit {proc.returncode}").strip()
+        raise RuntimeError(f"command {' '.join(args[:4])} failed: {detail[-2000:]}")
+
+
+def clean_abbr(brand_mark: str) -> str:
+    letters = re.sub(r"[^A-Za-z0-9]", "", brand_mark or "").upper()
+    if len(letters) >= 2:
+        return letters[:6]
+    return "BZH"
+
+
+def create_site_in_process(site: str, db_root_password: str, admin_password: str) -> None:
+    """Create the ERPNext site in-process via Click so passwords never appear in argv."""
+    script = r"""
+import json, os, sys
+import frappe
+from frappe.commands.site import new_site
+
+payload = json.loads(sys.stdin.read())
+os.chdir("/home/frappe/frappe-bench/sites")
+ctx_obj = frappe._dict(sites=[], force=True, verbose=False, profile=False)
+new_site.main(
+    args=[
+        payload["site"],
+        "--db-host", "db",
+        "--db-port", "3306",
+        "--db-root-username", "root",
+        "--db-root-password", payload["db_root_password"],
+        "--admin-password", payload["admin_password"],
+        "--no-mariadb-socket",
+        "--force",
+    ],
+    obj=ctx_obj,
+    standalone_mode=False,
+)
+"""
+    proc = subprocess.run(
+        [BENCH_PY, "-c", script],
+        cwd=str(BENCH_DIR),
+        input=json.dumps({
+            "site": site,
+            "db_root_password": db_root_password,
+            "admin_password": admin_password,
+        }),
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    if proc.returncode != 0:
+        detail = (proc.stderr or proc.stdout or f"exit {proc.returncode}").strip()
+        raise RuntimeError(f"in-process new-site failed: {detail[-3000:]}")
+
+
+def bootstrap_site(spec: dict[str, str]) -> dict[str, object]:
+    site = spec["site"]
+    db_root_password = spec.get("db_root_password") or os.environ.get("MYSQL_ROOT_PASSWORD") or ""
+    if not db_root_password:
+        raise RuntimeError("missing MariaDB root password")
+    admin_password = spec["admin_password"]
+    admin_username = spec["admin_username"]
+    legal_name = spec["legal_name"]
+    brand_mark = spec["brand_mark"]
+    timezone_name = spec["timezone"]
+    currency = spec["currency"]
+
+    site_config = SITES_DIR / site / "site_config.json"
+    created_site = False
+    if not site_config.is_file():
+        create_site_in_process(site, db_root_password, admin_password)
+        run_bench(["bench", "--site", site, "install-app", "erpnext"])
+        run_bench(["bench", "--site", site, "install-app", "bizhub_erp"])
+        run_bench(["bench", "--site", site, "migrate"])
+        created_site = True
+
+    country = CURRENCY_COUNTRIES.get(currency.upper(), "United States")
+    year = datetime.now(timezone.utc).year
+    abbr = clean_abbr(brand_mark)
+
+    inner_script = r"""
+import json, os, sys
+import frappe
+from frappe.utils.password import update_password
+from frappe.core.doctype.user.user import generate_keys
+
+payload = json.loads(sys.stdin.read())
+site = payload["site"]
+os.chdir("/home/frappe/frappe-bench/sites")
+frappe.init(site=site)
+frappe.connect()
+try:
+    frappe.set_user("Administrator")
+    installed_apps = frappe.get_installed_apps()
+
+    # Run official ERPNext setup wizard once if the target company does not yet exist.
+    # ERPNext v16 install_fixtures reads setup arguments via attribute access (frappe._dict).
+    if not frappe.db.exists("Company", payload["legal_name"]):
+        from erpnext.accounts.doctype.account.chart_of_accounts.chart_of_accounts import get_charts_for_country
+        from erpnext.setup.setup_wizard.setup_wizard import setup_complete
+        charts = get_charts_for_country(payload["country"]) or ["Standard"]
+        chart_name = "Standard" if "Standard" in charts else charts[0]
+        admin_email = f"{payload['admin_username']}@{site}" if "@" not in payload["admin_username"] else payload["admin_username"]
+        setup_complete(frappe._dict({
+            "language": "en",
+            "country": payload["country"],
+            "timezone": payload["timezone"],
+            "currency": payload["currency"],
+            "company_name": payload["legal_name"],
+            "company_abbr": payload["abbr"],
+            "chart_of_accounts": chart_name,
+            "fy_start_date": f"{payload['year']}-01-01",
+            "fy_end_date": f"{payload['year']}-12-31",
+            "full_name": payload["admin_username"],
+            "email": admin_email,
+            "password": payload["admin_password"],
+            "setup_demo": 0,
+        }))
+        frappe.db.commit()
+
+    # Enable standard ERPNext username login so configured admin_username works directly
+    frappe.db.set_single_value("System Settings", "allow_login_using_user_name", 1)
+
+    # Ensure Administrator password matches the TTY-provided password
+    update_password("Administrator", payload["admin_password"])
+
+    # Ensure BizHub roles exist
+    for role_name in ("BizHub 所有者", "BizHub 只读查询"):
+        if not frappe.db.exists("Role", role_name):
+            frappe.get_doc({"doctype": "Role", "role_name": role_name, "desk_access": 1}).insert(ignore_permissions=True)
+
+    # Ensure custom admin username (e.g. 'admin') can log in via /api/method/login
+    admin_user = payload["admin_username"]
+    if admin_user.lower() != "administrator":
+        admin_email = admin_user if "@" in admin_user else f"{admin_user}@{site}"
+        desired_roles = (
+            "System Manager",
+            "Item Manager",
+            "Accounts Manager",
+            "Accounts User",
+            "Stock Manager",
+            "Stock User",
+            "Purchase Manager",
+            "Purchase Master Manager",
+            "Purchase User",
+            "Sales Manager",
+            "Sales Master Manager",
+            "Sales User",
+            "Manufacturing Manager",
+            "Manufacturing User",
+            "BizHub 所有者",
+        )
+        if not frappe.db.exists("User", admin_email):
+            user_doc = frappe.get_doc({
+                "doctype": "User",
+                "email": admin_email,
+                "first_name": admin_user,
+                "username": admin_user,
+                "enabled": 1,
+                "user_type": "System User",
+                "send_welcome_email": 0,
+                "roles": [{"role": r} for r in desired_roles if frappe.db.exists("Role", r)],
+            })
+            user_doc.insert(ignore_permissions=True)
+        else:
+            user_doc = frappe.get_doc("User", admin_email)
+            existing_roles = {r.role for r in user_doc.roles}
+            for role in desired_roles:
+                if role not in existing_roles and frappe.db.exists("Role", role):
+                    user_doc.append("roles", {"role": role})
+            user_doc.username = admin_user
+            user_doc.enabled = 1
+            user_doc.save(ignore_permissions=True)
+        update_password(admin_email, payload["admin_password"])
+
+    admin_doc = frappe.get_doc("User", "Administrator")
+    if "BizHub 所有者" not in {r.role for r in admin_doc.roles}:
+        admin_doc.append("roles", {"role": "BizHub 所有者"})
+        admin_doc.save(ignore_permissions=True)
+
+    # Create a dedicated least-privilege read-only service user for AI reader/director agents
+    # (never grants System Manager write authority).
+    readonly_email = f"bizhub-readonly@{site}"
+    if not frappe.db.exists("User", readonly_email):
+        ro_doc = frappe.get_doc({
+            "doctype": "User",
+            "email": readonly_email,
+            "first_name": "BizHub ReadOnly",
+            "username": "bizhub-readonly",
+            "enabled": 1,
+            "user_type": "System User",
+            "send_welcome_email": 0,
+            "roles": [{"role": "BizHub 只读查询"}],
+        })
+        ro_doc.insert(ignore_permissions=True)
+    else:
+        ro_doc = frappe.get_doc("User", readonly_email)
+        ro_doc.roles = []
+        ro_doc.append("roles", {"role": "BizHub 只读查询"})
+        ro_doc.enabled = 1
+        ro_doc.save(ignore_permissions=True)
+
+    # Generate distinct API keys: Administrator token for gateway User-role verification,
+    # and least-privilege read-only token for reader/director agents.
+    admin_keys = generate_keys("Administrator")
+    admin_api_secret = admin_keys.get("api_secret")
+    admin_api_key = frappe.db.get_value("User", "Administrator", "api_key")
+    if not admin_api_key or not admin_api_secret:
+        raise RuntimeError("failed to generate Administrator API token")
+
+    ro_keys = generate_keys(readonly_email)
+    ro_api_secret = ro_keys.get("api_secret")
+    ro_api_key = frappe.db.get_value("User", readonly_email, "api_key")
+    if not ro_api_key or not ro_api_secret:
+        raise RuntimeError("failed to generate read-only agent API token")
+
+    frappe.db.commit()
+    print(json.dumps({
+        "status": "ok",
+        "site": site,
+        "company": payload["legal_name"],
+        "abbr": payload["abbr"],
+        "installed_apps": installed_apps,
+        "api_token": f"{admin_api_key}:{admin_api_secret}",
+        "reader_api_token": f"{ro_api_key}:{ro_api_secret}",
+    }, ensure_ascii=False))
+finally:
+    frappe.destroy()
+"""
+    inner_payload = json.dumps({
+        "site": site,
+        "legal_name": legal_name,
+        "abbr": abbr,
+        "country": country,
+        "timezone": timezone_name,
+        "currency": currency,
+        "year": year,
+        "admin_username": admin_username,
+        "admin_password": admin_password,
+    })
+    proc = subprocess.run(
+        [BENCH_PY, "-c", inner_script],
+        input=inner_payload,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    if proc.returncode != 0:
+        detail = (proc.stderr or proc.stdout or f"exit {proc.returncode}").strip()
+        raise RuntimeError(f"site setup failed: {detail[-3000:]}")
+    lines = [line for line in proc.stdout.splitlines() if line.strip().startswith("{")]
+    if not lines:
+        raise RuntimeError(f"site setup returned no JSON payload: {proc.stdout[-1000:]}")
+    result = json.loads(lines[-1])
+    result["created_site"] = created_site
+    return result
+
+
+def main() -> int:
+    spec = json.loads(sys.stdin.read())
+    result = bootstrap_site(spec)
+    sys.stdout.write(json.dumps(result, ensure_ascii=False) + "\n")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

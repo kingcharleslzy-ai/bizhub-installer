@@ -1,0 +1,272 @@
+name: bizhub
+
+services:
+  db:
+    image: ${BIZHUB_MARIADB_IMAGE}
+    container_name: bizhub-db
+    networks:
+      - bizhub_net
+    restart: unless-stopped
+    mem_limit: 1536m
+    pids_limit: 256
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_unicode_ci
+      - --skip-character-set-client-handshake
+      - --innodb-snapshot-isolation=OFF
+      - --innodb-buffer-pool-size=${BIZHUB_DB_BUFFER_POOL:-512M}
+    environment:
+      MYSQL_ROOT_PASSWORD: ${DB_ROOT_PASSWORD:?}
+      MARIADB_ROOT_PASSWORD: ${DB_ROOT_PASSWORD:?}
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      start_period: 10s
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    volumes:
+      - db-data:/var/lib/mysql
+
+  redis-cache:
+    image: ${BIZHUB_REDIS_IMAGE}
+    container_name: bizhub-redis-cache
+    networks:
+      - bizhub_net
+    restart: unless-stopped
+    mem_limit: 256m
+    pids_limit: 128
+
+  redis-queue:
+    image: ${BIZHUB_REDIS_IMAGE}
+    container_name: bizhub-redis-queue
+    networks:
+      - bizhub_net
+    restart: unless-stopped
+    mem_limit: 256m
+    pids_limit: 128
+    volumes:
+      - redis-queue-data:/data
+
+  erp-configurator:
+    image: ${BIZHUB_ERP_IMAGE}
+    container_name: bizhub-erp-configurator
+    networks:
+      - bizhub_net
+    restart: "no"
+    mem_limit: 512m
+    pids_limit: 128
+    entrypoint: ["bash", "-c"]
+    command:
+      - >
+        ls -1 apps > sites/apps.txt;
+        bench set-config -g db_host $$DB_HOST;
+        bench set-config -gp db_port $$DB_PORT;
+        bench set-config -g redis_cache "redis://$$REDIS_CACHE";
+        bench set-config -g redis_queue "redis://$$REDIS_QUEUE";
+        bench set-config -g redis_socketio "redis://$$REDIS_QUEUE";
+        bench set-config -gp socketio_port $$SOCKETIO_PORT;
+        bench set-config -g webserver_host $$WEBSERVER_HOST;
+        bench set-config -gp webserver_port $$WEBSERVER_PORT;
+        bench set-config -g server_script_enabled 1;
+    environment:
+      DB_HOST: db
+      DB_PORT: "3306"
+      REDIS_CACHE: redis-cache:6379
+      REDIS_QUEUE: redis-queue:6379
+      SOCKETIO_PORT: "9000"
+      WEBSERVER_HOST: erp-backend
+      WEBSERVER_PORT: "8000"
+    depends_on:
+      db:
+        condition: service_healthy
+      redis-cache:
+        condition: service_started
+      redis-queue:
+        condition: service_started
+    volumes:
+      - sites:/home/frappe/frappe-bench/sites
+      - logs:/home/frappe/frappe-bench/logs
+
+  erp-backend:
+    image: ${BIZHUB_ERP_IMAGE}
+    container_name: bizhub-erp-backend
+    networks:
+      - bizhub_net
+    restart: unless-stopped
+    mem_limit: 2048m
+    pids_limit: 256
+    command:
+      - /home/frappe/frappe-bench/env/bin/gunicorn
+      - --chdir=/home/frappe/frappe-bench/sites
+      - --bind=0.0.0.0:8000
+      - --threads=4
+      - --workers=2
+      - --worker-class=gthread
+      - --worker-tmp-dir=/dev/shm
+      - --timeout=120
+      - --preload
+      - frappe.app:application
+    environment:
+      DB_HOST: db
+      DB_PORT: "3306"
+      MYSQL_ROOT_PASSWORD: ${DB_ROOT_PASSWORD:?}
+      MARIADB_ROOT_PASSWORD: ${DB_ROOT_PASSWORD:?}
+      FORWARDED_ALLOW_IPS: "*"
+    depends_on:
+      erp-configurator:
+        condition: service_completed_successfully
+    volumes:
+      - sites:/home/frappe/frappe-bench/sites
+      - logs:/home/frappe/frappe-bench/logs
+
+  erp-websocket:
+    image: ${BIZHUB_ERP_IMAGE}
+    container_name: bizhub-erp-websocket
+    networks:
+      - bizhub_net
+    restart: unless-stopped
+    mem_limit: 512m
+    pids_limit: 128
+    command:
+      - node
+      - /home/frappe/frappe-bench/apps/frappe/socketio.js
+    environment:
+      FRAPPE_REDIS_CACHE: redis://redis-cache:6379
+      FRAPPE_REDIS_QUEUE: redis://redis-queue:6379
+    depends_on:
+      erp-configurator:
+        condition: service_completed_successfully
+    volumes:
+      - sites:/home/frappe/frappe-bench/sites
+      - logs:/home/frappe/frappe-bench/logs
+
+  erp-worker:
+    image: ${BIZHUB_ERP_IMAGE}
+    container_name: bizhub-erp-worker
+    networks:
+      - bizhub_net
+    restart: unless-stopped
+    mem_limit: 1024m
+    pids_limit: 256
+    command:
+      - bench
+      - worker
+      - --queue
+      - short,default,long
+    environment:
+      FRAPPE_REDIS_CACHE: redis://redis-cache:6379
+      FRAPPE_REDIS_QUEUE: redis://redis-queue:6379
+    depends_on:
+      erp-configurator:
+        condition: service_completed_successfully
+    volumes:
+      - sites:/home/frappe/frappe-bench/sites
+      - logs:/home/frappe/frappe-bench/logs
+
+  erp-scheduler:
+    image: ${BIZHUB_ERP_IMAGE}
+    container_name: bizhub-erp-scheduler
+    networks:
+      - bizhub_net
+    restart: unless-stopped
+    mem_limit: 512m
+    pids_limit: 128
+    command:
+      - bench
+      - schedule
+    depends_on:
+      erp-configurator:
+        condition: service_completed_successfully
+    volumes:
+      - sites:/home/frappe/frappe-bench/sites
+      - logs:/home/frappe/frappe-bench/logs
+
+  erp-frontend:
+    image: ${BIZHUB_ERP_IMAGE}
+    container_name: bizhub-erp-frontend
+    networks:
+      - bizhub_net
+    restart: unless-stopped
+    mem_limit: 256m
+    pids_limit: 128
+    command:
+      - nginx-entrypoint.sh
+    environment:
+      BACKEND: erp-backend:8000
+      SOCKETIO: erp-websocket:9000
+      FRAPPE_SITE_NAME_HEADER: ${ERPNEXT_SITE:?}
+      UPSTREAM_REAL_IP_ADDRESS: 172.16.0.0/12
+      UPSTREAM_REAL_IP_HEADER: X-Forwarded-For
+      UPSTREAM_REAL_IP_RECURSIVE: "off"
+      TRUST_UPSTREAM_FORWARDED_PROTO: "on"
+      PROXY_READ_TIMEOUT: "120"
+      CLIENT_MAX_BODY_SIZE: 50m
+    depends_on:
+      - erp-backend
+      - erp-websocket
+    volumes:
+      - sites:/home/frappe/frappe-bench/sites
+      - logs:/home/frappe/frappe-bench/logs
+
+  bizhub-runtime:
+    image: ${BIZHUB_RUNTIME_IMAGE}
+    container_name: bizhub-runtime
+    networks:
+      - bizhub_net
+    restart: unless-stopped
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: ${BIZHUB_RUNTIME_MEMORY_BYTES:?}
+    memswap_limit: ${BIZHUB_RUNTIME_MEMORY_SWAP_TOTAL_BYTES:?}
+    cpus: ${BIZHUB_RUNTIME_CPUS:?}
+    pids_limit: ${BIZHUB_RUNTIME_PIDS_LIMIT:?}
+    environment:
+      BIZHUB_RUNTIME_PROFILE_ID: generic
+      APP_MODE: live
+      BIZHUB_LEGACY_SQLITE_ENABLED: "0"
+      BIZHUB_RUN_BACKGROUND_LOOPS: "0"
+      BIZHUB_DEPLOY_ROOT: /var/lib/bizhub-runtime
+      BIZHUB_APP_TITLE: ${BIZHUB_APP_TITLE:-BizHub BOS}
+      SECRET_KEY: ${SECRET_KEY:?}
+      ERPNEXT_BASE_URL: http://erp-frontend:8080
+      ERPNEXT_SITE: ${ERPNEXT_SITE:?}
+      ERPNEXT_COMPANY: ${ERPNEXT_COMPANY:?}
+      ERPNEXT_API_TOKEN: ${ERPNEXT_API_TOKEN:?}
+      ERPNEXT_READER_AGENT_API_TOKEN: ${ERPNEXT_READER_AGENT_API_TOKEN:-}
+      ERPNEXT_DIRECTOR_AGENT_API_TOKEN: ${ERPNEXT_DIRECTOR_AGENT_API_TOKEN:-}
+    depends_on:
+      - erp-frontend
+    volumes:
+      - runtime-data:/var/lib/bizhub-runtime
+
+  bizhub-edge:
+    image: ${BIZHUB_EDGE_IMAGE}
+    container_name: bizhub-edge
+    networks:
+      - bizhub_net
+    restart: unless-stopped
+    mem_limit: 256m
+    pids_limit: 128
+    environment:
+      EDGE_PORT: "8080"
+      ERPNEXT_SITE: ${ERPNEXT_SITE:?}
+      ERPNEXT_UPSTREAM: erp-frontend:8080
+      RUNTIME_UPSTREAM: bizhub-runtime:8000
+    depends_on:
+      - erp-frontend
+      - bizhub-runtime
+    ports:
+      - "${BIZHUB_BIND_ADDRESS:?}:${BIZHUB_PORT:?}:8080"
+
+volumes:
+  db-data:
+  redis-queue-data:
+  sites:
+  logs:
+  runtime-data:
+
+networks:
+  bizhub_net:
+    driver: bridge

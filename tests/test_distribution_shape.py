@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-import os
 import re
 import stat
 import unittest
@@ -37,7 +36,7 @@ class DistributionShapeTests(unittest.TestCase):
         skill_root = PLUGIN / "skills"
         skill_dirs = sorted(path.name for path in skill_root.iterdir() if path.is_dir())
         self.assertEqual(skill_dirs, ["bizhub-bootstrap"])
-        skill_files = list(ROOT.rglob("SKILL.md"))
+        skill_files = list((PLUGIN / "skills").rglob("SKILL.md"))
         self.assertEqual(
             skill_files,
             [skill_root / "bizhub-bootstrap" / "SKILL.md"],
@@ -62,10 +61,6 @@ class DistributionShapeTests(unittest.TestCase):
             self.assertTrue(path.stat().st_mode & stat.S_IXUSR)
 
     def test_no_extra_plugin_execution_surfaces(self) -> None:
-        allowed = {
-            PLUGIN / "scripts" / "bizhub_mcp.py",
-            PLUGIN / "skills" / "bizhub-bootstrap" / "SKILL.md",
-        }
         executable_files = {
             path for path in PLUGIN.rglob("*")
             if path.is_file() and path.stat().st_mode & stat.S_IXUSR
@@ -73,22 +68,22 @@ class DistributionShapeTests(unittest.TestCase):
         self.assertEqual(executable_files, {PLUGIN / "scripts" / "bizhub_mcp.py"})
 
     def test_preview_version_is_consistent_across_delivery_surfaces(self) -> None:
-        version = "0.7.0-preview.2"
+        version = "0.8.0-preview.1"
         plugin = json.loads((PLUGIN / ".codex-plugin" / "plugin.json").read_text(encoding="utf-8"))
-        frontend = json.loads((ROOT / "app/frontend/package.json").read_text(encoding="utf-8"))
         bootstrap = (ROOT / "install/bootstrap.yaml").read_text(encoding="utf-8")
         installer = (ROOT / "bizhubctl").read_text(encoding="utf-8")
-        runtime = (ROOT / "app/runtime/bizhub/__init__.py").read_text(encoding="utf-8")
         mcp = (PLUGIN / "scripts/bizhub_mcp.py").read_text(encoding="utf-8")
 
         self.assertEqual(plugin["version"], version)
-        self.assertEqual(frontend["version"], version)
         self.assertRegex(bootstrap, rf"(?m)^status: implementation_preview$")
         self.assertRegex(bootstrap, rf"(?m)^  release_tag: v{re.escape(version)}$")
+        self.assertIn("database: MariaDB 11.8 (ERPNext)", bootstrap)
         self.assertIn(f'VERSION = "{version}"', installer)
-        self.assertIn(f'__version__ = "{version}"', runtime)
         self.assertIn(f'RELEASE_TAG = "v{version}"', mcp)
         self.assertIn('"maturity": "implementation_preview"', mcp)
+
+    def test_legacy_sqlite_demo_app_is_removed(self) -> None:
+        self.assertFalse((ROOT / "app").exists())
 
     def test_release_workflow_derives_preview_version_from_the_tag_and_manifest(self) -> None:
         workflow = (ROOT / ".github/workflows/release-e2e.yml").read_text(encoding="utf-8")

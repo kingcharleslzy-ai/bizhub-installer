@@ -1,21 +1,34 @@
-schema_version: bizhub.public_bootstrap.v1
+schema_version: bizhub.public_bootstrap.v2
 status: implementation_preview
 
 repository:
   id: github://kingcharleslzy-ai/bizhub-installer
   url: https://github.com/kingcharleslzy-ai/bizhub-installer
-  release_tag: v0.7.0-preview.2
+  release_tag: v0.8.0-preview.1
   checksums_path: install/CHECKSUMS.sha256
 
 delivery:
   installer_path: bizhubctl
-  application_path: app
+  compose_path: deploy/compose.generic.yml
+  bootstrap_script_path: deploy/erpnext_bootstrap.py
   plugin_path: plugins/bizhub-core
   mcp_server_id: bizhub-mcp
   mcp_config_path: plugins/bizhub-core/.mcp.json
   bootstrap_skill_id: bizhub-bootstrap
   bootstrap_skill_path: plugins/bizhub-core/skills/bizhub-bootstrap
   customer_extension_guide: docs/customer-skill-extension.md
+
+container_images:
+  core_source_commit: c8f147e8375d1269107730faae5a39c7806fa9ec
+  erp: ghcr.io/kingcharleslzy-ai/bizhub-erp@sha256:1c5411440a4ec88ad32c1f14556feff9ba83a4403b3ef56ebc5ed906c8b4fc67
+  runtime_tag: bizhub-generic-runtime:c8f147e8375d
+  runtime_image_id: sha256:9e933eb4b351095e3209ed4bc28eacd95a0e5d5890cea429803a207ae5e9af1a
+  runtime_bundle_sha256: 5fd484db271a0f7fb910021bc7ec944069916c32dcc037bffb44cc9be19a6368
+  edge_tag: bizhub-generic-edge:c8f147e8375d
+  edge_image_id: sha256:bc47008b3fe2b29957a35a62cb61d97f990cdea5e91ff8f6b6bbf15bb47c5102
+  edge_bundle_sha256: 646e7d6ecbac11f0cbbc79eeefca4111ef924582b0336311194dfbd917ba3636
+  mariadb: mariadb:11.8@sha256:f9c8e1499321d4fef75cd16828bfa6e64a108710ab50c27a27e27812f22afc24
+  redis: redis:6.2-alpine@sha256:3f9c6e23ed6bea3b41d0ef709fc164c1a0b7c00d5a21a60e0e9c33ada5496881
 
 agent_host_setup:
   marketplace_source: kingcharleslzy-ai/bizhub-installer
@@ -30,24 +43,22 @@ agent_host_setup:
 
 supported_target:
   os: Ubuntu 24.04
-  runtime: Docker Engine
-  database: SQLite
+  runtime: Docker Engine + Docker Compose v2
+  database: MariaDB 11.8 (ERPNext)
   tenancy: one_company_one_instance
-  administrator_accounts: 1
+  target_host_frontend_build: false
 
 capabilities:
-  production_backend: true
-  production_frontend: true
-  preview_apply_readback: true
-  csv_json_import: true
+  erpnext_double_entry_ledger: true
+  generic_ai_gateway_runtime: true
+  prebuilt_generic_static_frontend: true
+  rule_map_3x3_zero_private_code: true
+  bot_cluster_catalog: true
   backup_restore: true
+  upgrade_rollback: true
   loopback_only_access: true
   plan_bound_container_resource_limits: true
   effective_linux_cgroup_v2_readback: true
-  external_master_data_identity_readback: true
-  explicit_master_data_reconcile: true
-  explicit_party_successor_identity: true
-  dependency_aware_master_data_bundle: true
   arbitrary_shell_via_mcp: false
   arbitrary_url_via_mcp: false
   database_direct_write: false
@@ -58,6 +69,6 @@ release_gates:
   - run_target_preflight
   - approve_exact_plan_hash
   - verify_install_and_final_access
-  - verify_backup_and_restore_before_customer_data
+  - verify_nine_step_ledger_balance_and_backup_restore
 
 first_question_stage: deployment

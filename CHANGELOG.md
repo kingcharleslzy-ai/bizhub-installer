@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.8.0-preview.1
+
+- Replace the legacy single-container SQLite demo server (`app/frontend`, `app/runtime`, `app/vendor`) with a three-layer immutable public container stack:
+  - ERPNext v16 + generic `bizhub_erp` (`MariaDB 11.8` + `Redis 6.2`) via pinned public GHCR digest;
+  - Generic BOS AI/gateway runtime (`BIZHUB_RUNTIME_PROFILE_ID=generic`, Agno v3 team catalog, 3×3 rule-map with `private_code=0`, zero `erpnext_apps/` source files);
+  - Prebuilt generic static frontend + unified Nginx edge container (`BIZHUB_DESKTOP_PROFILE=generic`, zero target-host Node/Vite build).
+- Upgrade `bizhubctl` for full ERPNext + Generic BOS lifecycle governance (`preflight`, `plan` with 64-char `plan_hash`, TTY-only `install`, `verify` with Linux cgroup v2 readback, MariaDB + site files `backup`/`restore`, `update`/`rollback`, idempotency, and `uninstall --retain-data`).
+- Upgrade `release-e2e.yml` and `tests/ubuntu_release_e2e.py` to rehearse full 9-step procurement/production/sales business flows with `tabGL Entry` debit-credit balance `0.00` on disposable GitHub-hosted Ubuntu 24.04 x86_64 hosts.
+- Preserve `desktop/`, `mobile/`, desktop release workflows, and stable `v0.3.0` unchanged.
+
 ## Unreleased
 
 - Security: upgrade FastAPI to 0.160.0 so Starlette moves from 0.47.3 to

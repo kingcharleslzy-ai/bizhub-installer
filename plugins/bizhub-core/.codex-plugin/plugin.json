@@ -1,19 +1,19 @@
 {
   "name": "bizhub-core",
-  "version": "0.7.0-preview.2",
-  "description": "Install and operate one private BizHub business instance through a bounded MCP bridge.",
+  "version": "0.8.0-preview.1",
+  "description": "Install and operate one private BizHub ERPNext + Generic BOS instance through a bounded MCP bridge.",
   "author": {
     "name": "kingcharleslzy-ai"
   },
   "homepage": "https://github.com/kingcharleslzy-ai/bizhub-installer",
   "repository": "https://github.com/kingcharleslzy-ai/bizhub-installer",
   "license": "MIT",
-  "keywords": ["bizhub", "bootstrap", "mcp", "agent"],
+  "keywords": ["bizhub", "bootstrap", "erpnext", "mcp", "agent"],
   "skills": "./skills/",
   "interface": {
     "displayName": "BizHub Bootstrap",
-    "shortDescription": "Install and operate one private BizHub instance.",
-    "longDescription": "Adds one bounded BizHub MCP server and one bootstrap Skill for an approved Ubuntu installation, instance verification, resource reads, and preview-gated business writes.",
+    "shortDescription": "Install and operate one private BizHub ERPNext + Generic BOS instance.",
+    "longDescription": "Adds one bounded BizHub MCP server and one bootstrap Skill for an approved Ubuntu 24.04 installation of the immutable ERPNext + Generic BOS stack, instance verification, resource reads, and preview-gated business actions.",
     "developerName": "kingcharleslzy-ai",
     "category": "Productivity",
     "capabilities": ["Deployment guidance", "Instance health", "Preview-gated business actions"],
