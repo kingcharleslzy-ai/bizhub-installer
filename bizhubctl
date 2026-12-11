@@ -12,6 +12,7 @@ import re
 import secrets
 import shutil
 import socket
+import string
 import subprocess
 import sys
 import tarfile
@@ -21,6 +22,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 from urllib.error import HTTPError, URLError
+from urllib.parse import quote, unquote, urlsplit
 from urllib.request import Request, urlopen
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -30,6 +32,7 @@ COMPOSE_PROJECT = "bizhub"
 RUNTIME_CONTAINER = "bizhub-runtime"
 EDGE_CONTAINER = "bizhub-edge"
 ERP_BACKEND_CONTAINER = "bizhub-erp-backend"
+READONLY_DB_USER = "bizhub_ai_ro"
 REQUIRED_SERVICES = (
     "db",
     "redis-cache",
@@ -99,6 +102,14 @@ def run(
     input_text: str | None = None,
     env: dict[str, str] | None = None,
 ) -> subprocess.CompletedProcess[str]:
+    if (
+        env is None
+        and len(command) >= 2
+        and command[0] == "docker"
+        and command[1] == "compose"
+        and "ERPNEXT_READONLY_DB_URL" in os.environ
+    ):
+        env = {k: v for k, v in os.environ.items() if k != "ERPNEXT_READONLY_DB_URL"}
     return subprocess.run(command, check=check, text=True, input=input_text, capture_output=True, env=env)
 
 
@@ -891,18 +902,49 @@ def wait_db_healthy(seconds: int = 120) -> None:
     raise RuntimeError("MariaDB container did not become healthy in time")
 
 
-def bootstrap_erpnext_site(plan: dict[str, Any], admin_password: str) -> dict[str, Any]:
-    secrets_values = ensure_secrets_env()
-    spec = {
-        "site": plan["instance"]["erpnext_site"],
-        "db_root_password": secrets_values["DB_ROOT_PASSWORD"],
-        "admin_password": admin_password,
-        "admin_username": plan["administrator"]["username"],
-        "legal_name": plan["company_profile"]["legal_name"],
-        "brand_mark": plan["company_profile"]["brand_mark"],
-        "timezone": plan["company_profile"]["timezone"],
-        "currency": plan["company_profile"]["currency"],
-    }
+def _generate_readonly_db_password() -> str:
+    alphabet = string.ascii_letters + string.digits
+    return "".join(secrets.choice(alphabet) for _ in range(36))
+
+
+def _resolve_readonly_db_password(existing_url: str) -> str:
+    if existing_url:
+        try:
+            parsed = urlsplit(existing_url)
+        except ValueError:
+            parsed = None
+        if (
+            parsed is not None
+            and parsed.scheme in {"mysql", "mysql+pymysql"}
+            and parsed.username == READONLY_DB_USER
+            and parsed.password
+        ):
+            password = unquote(parsed.password)
+            if len(password) >= 16 and not any(ord(ch) < 32 or ord(ch) == 127 for ch in password):
+                return password
+    return _generate_readonly_db_password()
+
+
+def _build_readonly_db_url(db_name: str, ro_password: str) -> str:
+    if not re.fullmatch(r"[A-Za-z0-9_]+", db_name):
+        raise RuntimeError("ERPNext bootstrap did not return a valid read-only database name")
+    encoded_pw = quote(ro_password, safe="")
+    return f"mysql://{READONLY_DB_USER}:{encoded_pw}@db:3306/{db_name}"
+
+
+def _scrub_secrets(text: str, values: list[str]) -> str:
+    cleaned = text
+    for secret in values:
+        if not secret:
+            continue
+        cleaned = cleaned.replace(secret, "***")
+        encoded = quote(secret, safe="")
+        if encoded:
+            cleaned = cleaned.replace(encoded, "***")
+    return cleaned
+
+
+def _run_erpnext_bootstrap(spec: dict[str, Any], *, redact: list[str]) -> dict[str, Any]:
     bootstrap_script = repository_root() / "deploy/erpnext_bootstrap.py"
     proc = run(
         compose_cmd(
@@ -911,19 +953,84 @@ def bootstrap_erpnext_site(plan: dict[str, Any], admin_password: str) -> dict[st
             "--entrypoint", "/home/frappe/frappe-bench/env/bin/python",
             "erp-backend", "/tmp/erpnext_bootstrap.py",
         ),
+        check=False,
         input_text=json.dumps(spec),
     )
+    if proc.returncode != 0:
+        detail = (proc.stderr or proc.stdout or f"exit {proc.returncode}").strip()
+        raise RuntimeError(_scrub_secrets(detail, redact))
     lines = [line for line in proc.stdout.splitlines() if line.strip().startswith("{")]
     if not lines:
-        raise RuntimeError("ERPNext bootstrap produced no JSON summary")
-    result = json.loads(lines[-1])
+        raise RuntimeError("ERPNext bootstrap helper produced no JSON summary")
+    return json.loads(lines[-1])
+
+
+def _persist_readonly_db_url(
+    secrets_values: dict[str, str],
+    readonly_db_url: str,
+    plan_like: dict[str, Any] | None = None,
+) -> None:
+    if secrets_values.get("ERPNEXT_READONLY_DB_URL") != readonly_db_url:
+        secrets_values["ERPNEXT_READONLY_DB_URL"] = readonly_db_url
+        write_secure(ETC / "secrets.env", format_env_file(secrets_values))
+    if plan_like is not None:
+        write_compose_env(plan_like)
+    elif (ETC / "compose.env").is_file():
+        compose_values = read_env_file(ETC / "compose.env")
+        if compose_values.get("ERPNEXT_READONLY_DB_URL") != readonly_db_url:
+            compose_values["ERPNEXT_READONLY_DB_URL"] = readonly_db_url
+            write_secure(ETC / "compose.env", format_env_file(compose_values))
+
+
+def ensure_readonly_db_user_for_site(
+    site: str,
+    *,
+    plan_like: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    secrets_values = ensure_secrets_env()
+    db_root_password = secrets_values["DB_ROOT_PASSWORD"]
+    ro_password = _resolve_readonly_db_password(secrets_values.get("ERPNEXT_READONLY_DB_URL", ""))
+    result = _run_erpnext_bootstrap(
+        {
+            "action": "ensure_readonly_db_user",
+            "site": site,
+            "db_root_password": db_root_password,
+            "ro_password": ro_password,
+        },
+        redact=[db_root_password, ro_password],
+    )
+    db_name = str(result.get("readonly_db_name") or "").strip()
+    readonly_db_url = _build_readonly_db_url(db_name, ro_password)
+    _persist_readonly_db_url(secrets_values, readonly_db_url, plan_like=plan_like)
+    return result
+
+
+def bootstrap_erpnext_site(plan: dict[str, Any], admin_password: str) -> dict[str, Any]:
+    secrets_values = ensure_secrets_env()
+    db_root_password = secrets_values["DB_ROOT_PASSWORD"]
+    ro_password = _resolve_readonly_db_password(secrets_values.get("ERPNEXT_READONLY_DB_URL", ""))
+    spec = {
+        "site": plan["instance"]["erpnext_site"],
+        "db_root_password": db_root_password,
+        "ro_password": ro_password,
+        "admin_password": admin_password,
+        "admin_username": plan["administrator"]["username"],
+        "legal_name": plan["company_profile"]["legal_name"],
+        "brand_mark": plan["company_profile"]["brand_mark"],
+        "timezone": plan["company_profile"]["timezone"],
+        "currency": plan["company_profile"]["currency"],
+    }
+    result = _run_erpnext_bootstrap(spec, redact=[db_root_password, admin_password, ro_password])
     api_token = str(result.pop("api_token", "")).strip()
     reader_api_token = str(result.pop("reader_api_token", "")).strip()
+    db_name = str(result.get("readonly_db_name") or "").strip()
+    readonly_db_url = _build_readonly_db_url(db_name, ro_password)
     if ":" not in api_token or ":" not in reader_api_token:
         raise RuntimeError("ERPNext bootstrap did not return valid API tokens")
     secrets_values["ERPNEXT_API_TOKEN"] = api_token
     secrets_values["ERPNEXT_READER_AGENT_API_TOKEN"] = reader_api_token
     secrets_values["ERPNEXT_DIRECTOR_AGENT_API_TOKEN"] = reader_api_token
+    secrets_values["ERPNEXT_READONLY_DB_URL"] = readonly_db_url
     write_secure(ETC / "secrets.env", format_env_file(secrets_values))
     write_compose_env(plan)
     return result
@@ -1010,6 +1117,8 @@ def install(args: argparse.Namespace) -> dict[str, Any]:
         if len(first) < 8:
             raise RuntimeError("administrator password must be at least 8 characters")
         bootstrap_info = bootstrap_erpnext_site(plan, first)
+    else:
+        ensure_readonly_db_user_for_site(site, plan_like=plan)
 
     run(compose_cmd("up", "-d"))
     health = wait_healthy(plan)
@@ -1170,7 +1279,13 @@ def _ensure_restore_containers_running() -> None:
     run(compose_cmd("up", "-d", "erp-backend"))
 
 
-def _apply_erpnext_restore(site: str, archive_path: Path) -> None:
+def _apply_erpnext_restore(
+    site: str,
+    archive_path: Path,
+    *,
+    plan_like: dict[str, Any] | None = None,
+    strict_readonly_sync: bool = True,
+) -> None:
     _ensure_restore_containers_running()
     with tempfile.TemporaryDirectory() as tmpdir:
         stage = Path(tmpdir)
@@ -1243,6 +1358,11 @@ restore.main(args=args, obj=ctx_obj, standalone_mode=False)
             run(["docker", "exec", ERP_BACKEND_CONTAINER, "bench", "--site", site, "clear-cache"])
         finally:
             run(["docker", "exec", ERP_BACKEND_CONTAINER, "rm", "-rf", container_tmp], check=False)
+    try:
+        ensure_readonly_db_user_for_site(site, plan_like=plan_like)
+    except Exception:
+        if strict_readonly_sync:
+            raise
 
 
 def restore_instance(path: Path) -> dict[str, Any]:
@@ -1255,11 +1375,13 @@ def restore_instance(path: Path) -> dict[str, Any]:
         raise ValueError("backup archive belongs to a different site")
     safety = backup_instance("before-restore")
     try:
-        _apply_erpnext_restore(site, source)
+        _apply_erpnext_restore(site, source, plan_like=state)
+        run(compose_cmd("up", "-d", "--no-deps", "bizhub-runtime"))
         run(compose_cmd("restart", "erp-backend", "erp-worker", "bizhub-runtime"))
         health = wait_healthy({"instance": state["instance"]})
     except Exception as exc:
-        _apply_erpnext_restore(site, Path(safety["host_path"]))
+        _apply_erpnext_restore(site, Path(safety["host_path"]), plan_like=state, strict_readonly_sync=False)
+        run(compose_cmd("up", "-d", "--no-deps", "bizhub-runtime"), check=False)
         run(compose_cmd("restart", "erp-backend", "erp-worker", "bizhub-runtime"), check=False)
         wait_healthy({"instance": state["instance"]})
         raise RuntimeError(f"restore candidate failed verification; current site was recovered: {exc}") from exc
@@ -1315,6 +1437,9 @@ def update_instance(args: argparse.Namespace) -> dict[str, Any]:
         write_compose_env(plan)
         pull_registry_images()
         ensure_bundled_images(plan)
+        run(compose_cmd("up", "-d", "db", "redis-cache", "redis-queue"))
+        wait_db_healthy()
+        ensure_readonly_db_user_for_site(plan["instance"]["erpnext_site"], plan_like=plan)
         run(compose_cmd("up", "-d"))
         health = wait_healthy(plan)
         resources = require_container_resources(plan["instance"])
@@ -1322,7 +1447,12 @@ def update_instance(args: argparse.Namespace) -> dict[str, Any]:
         if profile_transition == "identity_enrichment":
             write_secure(company_path, canonical(existing_company_profile) + b"\n")
         write_compose_env(previous_plan_like)
-        _apply_erpnext_restore(previous["instance"]["erpnext_site"], Path(backup["host_path"]))
+        _apply_erpnext_restore(
+            previous["instance"]["erpnext_site"],
+            Path(backup["host_path"]),
+            plan_like=previous_plan_like,
+            strict_readonly_sync=False,
+        )
         run(compose_cmd("up", "-d"), check=False)
         wait_healthy({"instance": previous["instance"]})
         raise
@@ -1374,25 +1504,32 @@ def rollback_instance(args: argparse.Namespace) -> dict[str, Any]:
     safety: dict[str, Any] | None = None
     if stack_running():
         safety = backup_instance("before-rollback")
+    point_plan_like = {
+        "images": point["images"],
+        "instance": point["instance"],
+        "company_profile": point["company_profile"],
+    }
+    current_plan_like = {
+        "images": current["images"],
+        "instance": current["instance"],
+        "company_profile": current["company_profile"],
+    }
     try:
-        write_compose_env({
-            "images": point["images"],
-            "instance": point["instance"],
-            "company_profile": point["company_profile"],
-        })
-        _apply_erpnext_restore(site, source_path)
+        write_compose_env(point_plan_like)
+        _apply_erpnext_restore(site, source_path, plan_like=point_plan_like)
         run(compose_cmd("up", "-d"))
         run(compose_cmd("restart", "erp-backend", "erp-worker", "bizhub-runtime"))
         health = wait_healthy({"instance": point["instance"]})
         resources = require_container_resources(point["instance"])
     except Exception:
-        write_compose_env({
-            "images": current["images"],
-            "instance": current["instance"],
-            "company_profile": current["company_profile"],
-        })
+        write_compose_env(current_plan_like)
         if safety is not None:
-            _apply_erpnext_restore(site, Path(safety["host_path"]))
+            _apply_erpnext_restore(
+                site,
+                Path(safety["host_path"]),
+                plan_like=current_plan_like,
+                strict_readonly_sync=False,
+            )
         run(compose_cmd("up", "-d"), check=False)
         wait_healthy({"instance": current["instance"]})
         raise
