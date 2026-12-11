@@ -176,11 +176,19 @@ try:
         admin_email = admin_user if "@" in admin_user else f"{admin_user}@{site}"
         desired_roles = (
             "System Manager",
+            "Item Manager",
             "Accounts Manager",
+            "Accounts User",
             "Stock Manager",
+            "Stock User",
             "Purchase Manager",
+            "Purchase Master Manager",
+            "Purchase User",
             "Sales Manager",
+            "Sales Master Manager",
+            "Sales User",
             "Manufacturing Manager",
+            "Manufacturing User",
             "BizHub 所有者",
         )
         if not frappe.db.exists("User", admin_email):

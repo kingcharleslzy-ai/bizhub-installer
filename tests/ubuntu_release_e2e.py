@@ -412,6 +412,8 @@ def run_nine_step_business_flow(api: ErpApi, site: str, company: str, abbr: str)
         "paid_to": payable_account,
         "paid_amount": 1000.0,
         "received_amount": 1000.0,
+        "reference_no": "E2E-PAY-OUT-001",
+        "reference_date": today,
         "docstatus": 1,
         "references": [{
             "reference_doctype": "Purchase Invoice",
@@ -506,6 +508,8 @@ def run_nine_step_business_flow(api: ErpApi, site: str, company: str, abbr: str)
         "paid_to": cash_account,
         "paid_amount": 600.0,
         "received_amount": 600.0,
+        "reference_no": "E2E-PAY-IN-001",
+        "reference_date": today,
         "docstatus": 1,
         "references": [{
             "reference_doctype": "Sales Invoice",
