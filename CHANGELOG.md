@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.8.0-preview.2
+
+- Advance all three immutable public container images in lockstep from generic core commit `873f52c3555b4880dd95628a5f8eb33b20ac5fd1` (CP-5 + Gate-B zero hits across `bizhub-common`, `bizhub-deploy-base`, `bizhub-frontend-generic`, and prebuilt static `dist/`):
+  - **Clean Core Step 3 (`bizhub_erp` `-38.2%`)**: ships the slimmed generic ERPNext extension package (`ghcr.io/kingcharleslzy-ai/bizhub-erp@sha256:698d1e6e04f05f07c296144159cffbda7804cd7af4208a168305dbd25107693e`) with externalized non-blocking soft attention and UI direct-read compatibility.
+  - **Agno v3 Supervisor High-Accuracy Query Upgrade (Batch 1 + Batch 2)**: ships native report catalog/filter discovery (`erp_search_reports`, `erp_get_report_meta`), pooled ERPNext reads, upgraded `readonly_compute` sandbox (`Decimal`/`lambda`/`date`/`print`/`type`), duplicate-call loop guards, and controlled read-only cross-table SQL (`erp_readonly_sql` with `PyMySQL` + `sqlglot` AST whitelist).
+  - **Automatic Least-Privilege MariaDB Read-Only Account (`bizhub_ai_ro`)**: pairs with `#113` so `bizhubctl` automatically provisions and verifies single-DB `SELECT`-only `bizhub_ai_ro@'%'` (zero host `3306` exposure) and refreshes grants across `install`, `update`, `backup`/`restore`, and `rollback`, while preserving empty-`ERPNEXT_READONLY_DB_URL` graceful degradation.
+  - **Group-Message Reliability & Preview Parity**: includes upstream timeout/recall fixes and aligned preview truncation/threshold semantics.
+- Keep `desktop/`, `mobile/`, desktop release workflows, and stable `v0.3.0` untouched.
+
 ## v0.8.0-preview.1
 
 - Replace the legacy single-container SQLite demo server (`app/frontend`, `app/runtime`, `app/vendor`) with a three-layer immutable public container stack:
