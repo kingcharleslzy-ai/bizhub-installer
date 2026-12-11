@@ -159,6 +159,9 @@ try:
         }))
         frappe.db.commit()
 
+    # Enable standard ERPNext username login so configured admin_username works directly
+    frappe.db.set_single_value("System Settings", "allow_login_using_user_name", 1)
+
     # Ensure Administrator password matches the TTY-provided password
     update_password("Administrator", payload["admin_password"])
 
