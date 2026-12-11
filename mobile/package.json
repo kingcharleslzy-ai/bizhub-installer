@@ -1,7 +1,7 @@
 {
   "name": "bizhub-mobile",
   "productName": "BizHub BOS",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "description": "Customer-neutral BizHub BOS mobile shell for iOS, Android, and HarmonyOS NEXT",
   "author": "kingcharleslzy-ai",
   "license": "SEE LICENSE IN ../LICENSE",
