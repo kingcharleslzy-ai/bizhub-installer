@@ -1,4 +1,4 @@
-import { copyFile, mkdir, readFile, rm } from "node:fs/promises";
+import { copyFile, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -9,6 +9,12 @@ const SRC_DIR = path.join(MOBILE_ROOT, "src");
 const WWW_DIR = path.join(MOBILE_ROOT, "www");
 
 export async function buildNeutralShell() {
+  const pkg = JSON.parse(await readFile(path.join(MOBILE_ROOT, "package.json"), "utf8"));
+  const appVersion = String(pkg.version || "").trim();
+  if (!/^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/.test(appVersion)) {
+    throw new Error(`invalid_mobile_package_version:${appVersion}`);
+  }
+
   // Keep www/ purely as the lightweight customer-neutral cloud guide shell.
   // Never embed cross-origin remote business frontend copies under www/app/.
   await rm(path.join(WWW_DIR, "app"), { recursive: true, force: true });
@@ -32,7 +38,19 @@ export async function buildNeutralShell() {
   ];
 
   for (const name of shellFiles) {
-    await copyFile(path.join(SRC_DIR, name), path.join(WWW_DIR, name));
+    if (name === "shell-app.js") {
+      const raw = await readFile(path.join(SRC_DIR, name), "utf8");
+      const injected = raw.replace(
+        /^const APP_VERSION = "[^"]*";$/m,
+        `const APP_VERSION = ${JSON.stringify(appVersion)};`,
+      );
+      if (injected === raw && !raw.includes(`const APP_VERSION = ${JSON.stringify(appVersion)};`)) {
+        throw new Error("shell_app_version_placeholder_missing");
+      }
+      await writeFile(path.join(WWW_DIR, name), injected, "utf8");
+    } else {
+      await copyFile(path.join(SRC_DIR, name), path.join(WWW_DIR, name));
+    }
   }
 
   // Reuse desktop BosMark 532 green icon and neutral account directory / Ed25519 trust store

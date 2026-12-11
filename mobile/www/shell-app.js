@@ -9,7 +9,7 @@ import {
 } from "./workspace-discovery.js";
 import { buildWorkspaceMobileUrl, friendlyError } from "./workspace-session.js";
 
-const APP_VERSION = "0.1.0";
+const APP_VERSION = "0.1.4";
 
 async function loadJsonConfig(url, fallback) {
   try {
