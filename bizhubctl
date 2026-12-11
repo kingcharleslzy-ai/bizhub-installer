@@ -1377,12 +1377,12 @@ def restore_instance(path: Path) -> dict[str, Any]:
     try:
         _apply_erpnext_restore(site, source, plan_like=state)
         run(compose_cmd("up", "-d", "--no-deps", "bizhub-runtime"))
-        run(compose_cmd("restart", "erp-backend", "erp-worker", "bizhub-runtime"))
+        run(compose_cmd("restart", "erp-backend", "erp-worker", "erp-frontend", "bizhub-runtime", "bizhub-edge"))
         health = wait_healthy({"instance": state["instance"]})
     except Exception as exc:
         _apply_erpnext_restore(site, Path(safety["host_path"]), plan_like=state, strict_readonly_sync=False)
         run(compose_cmd("up", "-d", "--no-deps", "bizhub-runtime"), check=False)
-        run(compose_cmd("restart", "erp-backend", "erp-worker", "bizhub-runtime"), check=False)
+        run(compose_cmd("restart", "erp-backend", "erp-worker", "erp-frontend", "bizhub-runtime", "bizhub-edge"), check=False)
         wait_healthy({"instance": state["instance"]})
         raise RuntimeError(f"restore candidate failed verification; current site was recovered: {exc}") from exc
     return {"status": "restored", "source": str(source), "safety_backup": safety, "health": health}
@@ -1441,6 +1441,7 @@ def update_instance(args: argparse.Namespace) -> dict[str, Any]:
         wait_db_healthy()
         ensure_readonly_db_user_for_site(plan["instance"]["erpnext_site"], plan_like=plan)
         run(compose_cmd("up", "-d"))
+        run(compose_cmd("restart", "erp-frontend", "bizhub-edge"))
         health = wait_healthy(plan)
         resources = require_container_resources(plan["instance"])
     except Exception:
@@ -1454,6 +1455,7 @@ def update_instance(args: argparse.Namespace) -> dict[str, Any]:
             strict_readonly_sync=False,
         )
         run(compose_cmd("up", "-d"), check=False)
+        run(compose_cmd("restart", "erp-frontend", "bizhub-edge"), check=False)
         wait_healthy({"instance": previous["instance"]})
         raise
 
@@ -1518,7 +1520,7 @@ def rollback_instance(args: argparse.Namespace) -> dict[str, Any]:
         write_compose_env(point_plan_like)
         _apply_erpnext_restore(site, source_path, plan_like=point_plan_like)
         run(compose_cmd("up", "-d"))
-        run(compose_cmd("restart", "erp-backend", "erp-worker", "bizhub-runtime"))
+        run(compose_cmd("restart", "erp-backend", "erp-worker", "erp-frontend", "bizhub-runtime", "bizhub-edge"))
         health = wait_healthy({"instance": point["instance"]})
         resources = require_container_resources(point["instance"])
     except Exception:
@@ -1531,6 +1533,7 @@ def rollback_instance(args: argparse.Namespace) -> dict[str, Any]:
                 strict_readonly_sync=False,
             )
         run(compose_cmd("up", "-d"), check=False)
+        run(compose_cmd("restart", "erp-frontend", "bizhub-edge"), check=False)
         wait_healthy({"instance": current["instance"]})
         raise
 

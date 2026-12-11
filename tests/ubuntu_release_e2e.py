@@ -41,7 +41,14 @@ def assert_zero_private_terms(repo: Path, label: str, text: str) -> None:
 
 
 def run(command: list[str], *, cwd: Path | None = None, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(command, cwd=cwd, check=True, text=True, capture_output=True, env=env)
+    proc = subprocess.run(command, cwd=cwd, check=False, text=True, capture_output=True, env=env)
+    if proc.returncode != 0:
+        raise RuntimeError(
+            f"command {command!r} failed with exit {proc.returncode}\n"
+            f"--- stdout ---\n{proc.stdout[-3000:]}\n"
+            f"--- stderr ---\n{proc.stderr[-3000:]}"
+        )
+    return proc
 
 
 def install_with_tty(repo: Path, plan: Path, plan_hash: str, password: str) -> str:
