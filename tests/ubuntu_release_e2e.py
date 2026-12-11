@@ -387,6 +387,7 @@ def run_nine_step_business_flow(api: ErpApi, site: str, company: str, abbr: str)
         "supplier": supplier,
         "company": company,
         "posting_date": today,
+        "bill_date": today,
         "due_date": today,
         "docstatus": 1,
         "items": [{
