@@ -929,15 +929,31 @@ def bootstrap_erpnext_site(plan: dict[str, Any], admin_password: str) -> dict[st
     return result
 
 
+def _bundled_image_verified(tag: str, expected_layer: str) -> bool:
+    inspect = run(["docker", "image", "inspect", tag], check=False)
+    if inspect.returncode != 0:
+        return False
+    try:
+        payload = json.loads(inspect.stdout)
+    except json.JSONDecodeError:
+        return False
+    if not isinstance(payload, list) or len(payload) != 1 or not isinstance(payload[0], dict):
+        return False
+    labels = (payload[0].get("Config") or {}).get("Labels") or {}
+    return (
+        labels.get("org.opencontainers.image.revision") == CORE_SOURCE_COMMIT
+        and labels.get("com.bizhub.layer") == expected_layer
+    )
+
+
 def ensure_bundled_images(plan: dict[str, Any]) -> None:
     bundles = plan.get("image_bundles") or {}
     for name, spec in bundles.items():
         tag = str(spec["tag"])
-        expected_id = str(spec["image_id"])
         expected_sha = str(spec["archive_sha256"])
+        expected_layer = f"generic-{name}"
         url = str(spec["url"])
-        existing = run(["docker", "image", "inspect", "-f", "{{.Id}}", tag], check=False)
-        if existing.returncode == 0 and existing.stdout.strip() == expected_id:
+        if _bundled_image_verified(tag, expected_layer):
             continue
         with tempfile.TemporaryDirectory(prefix=f"bizhub-img-{name}-") as tmpdir:
             archive = Path(tmpdir) / f"{name}.tar.gz"
@@ -948,11 +964,8 @@ def ensure_bundled_images(plan: dict[str, Any]) -> None:
                     f"image bundle {name} sha256 mismatch: expected {expected_sha}, got {actual_sha}"
                 )
             run(["docker", "load", "-i", str(archive)])
-        loaded = run(["docker", "image", "inspect", "-f", "{{.Id}}", tag], check=False)
-        if loaded.returncode != 0 or loaded.stdout.strip() != expected_id:
-            raise RuntimeError(
-                f"loaded image {tag} id mismatch: expected {expected_id}, got {loaded.stdout.strip()!r}"
-            )
+        if not _bundled_image_verified(tag, expected_layer):
+            raise RuntimeError(f"loaded image {tag} failed revision/layer label verification")
 
 
 def pull_registry_images() -> None:
