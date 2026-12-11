@@ -1,29 +1,57 @@
 #!/usr/bin/env python3
+"""End-to-end clean Ubuntu 24.04 rehearsal for BizHub ERPNext + Generic BOS installer."""
+
 from __future__ import annotations
 
 import argparse
+import hashlib
 import http.cookiejar
 import json
 import os
 import pty
 import secrets
-import sqlite3
 import subprocess
+from datetime import datetime, timezone
 from pathlib import Path
 from urllib.error import HTTPError
-from urllib.parse import urlparse
+from urllib.parse import quote
 from urllib.request import HTTPCookieProcessor, Request, build_opener
 
 
-def run(command: list[str], *, cwd: Path | None = None) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(command, cwd=cwd, check=True, text=True, capture_output=True)
+PRIVATE_MARKER_KEYS = ("repository", "domain", "profile", "materialA", "materialB", "nameB", "provider")
+
+
+def load_private_markers(repo: Path) -> dict:
+    return json.loads((repo / "desktop/test/support/private-markers.json").read_text(encoding="utf-8"))
+
+
+def assert_zero_private_terms(repo: Path, label: str, text: str) -> None:
+    markers = load_private_markers(repo)
+    lowered = text.casefold()
+    for key in PRIVATE_MARKER_KEYS:
+        marker = markers.get(key)
+        if not marker:
+            continue
+        offset = lowered.find(marker["prefix"])
+        while offset >= 0:
+            candidate = lowered[offset:offset + marker["length"]]
+            if hashlib.sha256(candidate.encode("utf-8")).hexdigest() == marker["sha256"]:
+                raise AssertionError(f"{label} leaked private marker {key!r}")
+            offset = lowered.find(marker["prefix"], offset + 1)
+
+
+def run(command: list[str], *, cwd: Path | None = None, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(command, cwd=cwd, check=True, text=True, capture_output=True, env=env)
 
 
 def install_with_tty(repo: Path, plan: Path, plan_hash: str, password: str) -> str:
     pid, descriptor = pty.fork()
     if pid == 0:
         os.chdir(repo)
-        os.execv(str(repo / "bizhubctl"), [str(repo / "bizhubctl"), "install", "--plan", str(plan), "--approve", plan_hash])
+        os.execv(
+            str(repo / "bizhubctl"),
+            [str(repo / "bizhubctl"), "install", "--plan", str(plan), "--approve", plan_hash],
+        )
     output = bytearray()
     sent_first = False
     sent_second = False
@@ -37,95 +65,92 @@ def install_with_tty(repo: Path, plan: Path, plan_hash: str, password: str) -> s
         output.extend(chunk)
         rendered = output.decode(errors="replace")
         if "Administrator password:" in rendered and not sent_first:
-            os.write(descriptor, (password + "\n").encode()); sent_first = True
+            os.write(descriptor, (password + "\n").encode())
+            sent_first = True
         if "Repeat administrator password:" in rendered and not sent_second:
-            os.write(descriptor, (password + "\n").encode()); sent_second = True
+            os.write(descriptor, (password + "\n").encode())
+            sent_second = True
     _, status = os.waitpid(pid, 0)
     os.close(descriptor)
     text = output.decode(errors="replace")
     if password in text:
         raise RuntimeError("TTY unexpectedly echoed the administrator password")
     if os.waitstatus_to_exitcode(status) != 0:
-        raise RuntimeError("interactive installation failed: " + text[-4000:])
+        raise RuntimeError("interactive installation failed: " + text[-6000:])
     return text
 
 
-class Api:
+class ErpApi:
     def __init__(self, base: str, username: str, password: str):
         self.base = base.rstrip("/")
         self.opener = build_opener(HTTPCookieProcessor(http.cookiejar.CookieJar()))
-        self.call("/api/auth/login", {"username": username, "password": password})
+        self.login(username, password)
 
-    def call(self, path: str, payload: dict | None = None, expected: int = 200):
-        body = json.dumps(payload).encode() if payload is not None else None
-        request = Request(self.base + path, data=body, method="POST" if body is not None else "GET")
-        request.add_header("Accept", "application/json")
-        if body is not None:
-            request.add_header("Content-Type", "application/json")
-            request.add_header("X-BizHub-Request", "1")
+    def login(self, username: str, password: str) -> dict:
+        return self.call("/api/method/login", {"usr": username, "pwd": password})
+
+    def get_text(self, path: str, expected: int = 200) -> str:
+        req = Request(self.base + path, method="GET")
         try:
-            with self.opener.open(request, timeout=10) as response:
-                status = response.status; result = json.loads(response.read())
+            with self.opener.open(req, timeout=20) as resp:
+                status = resp.status
+                text = resp.read().decode("utf-8", errors="replace")
         except HTTPError as exc:
-            status = exc.code; result = json.loads(exc.read())
+            status = exc.code
+            text = exc.read().decode("utf-8", errors="replace")
         if status != expected:
-            raise AssertionError(f"{path}: expected {expected}, got {status}: {result}")
-        return result
+            raise AssertionError(f"GET {path}: expected {expected}, got {status}: {text[:500]}")
+        return text
 
-    def apply(self, action: str, data: dict):
-        preview = self.call("/api/actions/preview", {"action": action, "data": data})
-        return self.call("/api/actions/apply", {"action": action, "data": data, "preview_token": preview["preview_token"], "review_note": "confirmed synthetic E2E action"})
+    def call(
+        self,
+        path: str,
+        payload: dict | None = None,
+        *,
+        method: str | None = None,
+        expected: int = 200,
+    ):
+        body = json.dumps(payload).encode("utf-8") if payload is not None else None
+        req_method = method or ("POST" if body is not None else "GET")
+        req = Request(self.base + path, data=body, method=req_method)
+        req.add_header("Accept", "application/json")
+        if body is not None:
+            req.add_header("Content-Type", "application/json")
+            req.add_header("X-BizHub-Request", "1")
+        try:
+            with self.opener.open(req, timeout=30) as resp:
+                status = resp.status
+                raw = resp.read().decode("utf-8", errors="replace")
+        except HTTPError as exc:
+            status = exc.code
+            raw = exc.read().decode("utf-8", errors="replace")
+        try:
+            parsed = json.loads(raw)
+        except ValueError:
+            parsed = raw
+        if status != expected:
+            raise AssertionError(f"{req_method} {path}: expected {expected}, got {status}: {str(parsed)[:1500]}")
+        return parsed
 
+    def create_doc(self, doctype: str, data: dict) -> dict:
+        return self.call(f"/api/resource/{quote(doctype, safe='')}", data)["data"]
 
-def catalog_ids(api: Api) -> dict[str, int | str]:
-    """往来方、产品、单位的编号由库分配（数字）；地点用自己的地点编号。"""
+    def get_doc(self, doctype: str, name: str) -> dict:
+        return self.call(f"/api/resource/{quote(doctype, safe='')}/{quote(name, safe='')}")["data"]
 
-    catalog = api.call("/api/delivery/catalog")
-    named = {
-        (group, item["canonical_name"]): item["id"]
-        for group in ("parties", "products", "units", "locations")
-        for item in catalog[group]
-    }
-    return {
-        "supplier": named[("parties", "Supplier One")],
-        "customer": named[("parties", "Customer One")],
-        "product": named[("products", "Product One")],
-        "unit": named[("units", "Kilogram")],
-        "location": named[("locations", "Warehouse One")],
-    }
-
-
-def inventory_quantity(api: Api) -> str:
-    ids = catalog_ids(api)
-    return api.call(
-        f"/api/inventory/balance?product_id={ids['product']}&unit_id={ids['unit']}&location_id={ids['location']}"
-    )["quantity"]
-
-
-def apply_inventory_inbound(api: Api, key: str, quantity: str) -> dict:
-    ids = catalog_ids(api)
-    command = {
-        "action": "inbound",
-        "idempotency_key": key,
-        "product_id": ids["product"],
-        "unit_id": ids["unit"],
-        "quantity": quantity,
-        "from_location_id": None,
-        "to_location_id": "warehouse-1",
-        "target_movement_id": None,
-        "actual_quantity": None,
-        "occurred_at": "2026-08-23T13:00:00+00:00",
-        "source_ref": f"synthetic:{key}",
-        "reason": "synthetic lifecycle mutation",
-    }
-    preview = api.call("/api/inventory/preview", command)
-    return api.call("/api/inventory/apply", preview)
+    def list_docs(self, doctype: str, *, fields: list[str] | None = None, filters: dict | list | None = None, limit: int = 50) -> list[dict]:
+        params = [f"limit_page_length={limit}"]
+        if fields:
+            params.append("fields=" + quote(json.dumps(fields)))
+        if filters:
+            params.append("filters=" + quote(json.dumps(filters)))
+        return self.call(f"/api/resource/{quote(doctype, safe='')}?{'&'.join(params)}")["data"]
 
 
 def assert_effective_cgroup_limits(plan: Path) -> None:
     approved = json.loads(plan.read_text(encoding="utf-8"))
     limits = approved["instance"]["resource_limits"]
-    pid = int(run(["docker", "inspect", "-f", "{{.State.Pid}}", "bizhub"]).stdout.strip())
+    pid = int(run(["docker", "inspect", "-f", "{{.State.Pid}}", "bizhub-runtime"]).stdout.strip())
     memberships = Path(f"/proc/{pid}/cgroup").read_text(encoding="utf-8").splitlines()
     unified = [line.partition("::")[2] for line in memberships if line.startswith("0::")]
     assert len(unified) == 1 and unified[0].startswith("/")
@@ -136,341 +161,446 @@ def assert_effective_cgroup_limits(plan: Path) -> None:
     swap = (group / "memory.swap.max").read_text(encoding="utf-8").strip()
     cpu = (group / "cpu.max").read_text(encoding="utf-8").strip().split()
     pids = (group / "pids.max").read_text(encoding="utf-8").strip()
-    assert memory == str(limits["memory_mib"] * 1024 * 1024)
-    assert swap == str(limits["swap_mib"] * 1024 * 1024)
-    assert len(cpu) == 2 and cpu[0] != "max"
-    assert int(cpu[0]) * 1000 == int(cpu[1]) * limits["cpu_millicores"]
-    assert pids == str(limits["pids_limit"])
+    assert memory == str(limits["memory_mib"] * 1024 * 1024), f"memory.max={memory}"
+    assert swap == str(limits["swap_mib"] * 1024 * 1024), f"memory.swap.max={swap}"
+    assert len(cpu) == 2 and cpu[0] != "max", f"cpu.max={cpu}"
+    assert int(cpu[0]) * 1000 == int(cpu[1]) * limits["cpu_millicores"], f"cpu.max={cpu}"
+    assert pids == str(limits["pids_limit"]), f"pids.max={pids}"
 
 
-def exercise_business_flow(api: Api) -> None:
-    drafts = [
-        {"resource_kind": "party", "canonical_name": "Supplier One"},
-        {"resource_kind": "party", "canonical_name": "Customer One"},
-        {"resource_kind": "product", "canonical_name": "Product One"},
-        {"resource_kind": "unit", "canonical_name": "Kilogram", "attributes": {"code": "kg", "dimension": "mass"}},
-        {"resource_kind": "location", "location_id": "warehouse-1", "canonical_name": "Warehouse One"},
-    ]
-    catalog_preview = api.call("/api/master-data/catalog/preview", {"drafts": drafts})
-    catalog = api.call("/api/master-data/catalog/apply", catalog_preview)
-    assert catalog["owner_ref"] == "master_data:catalog-owner"
-    assert api.call("/api/master-data/catalog/apply", catalog_preview)["disposition"] == "idempotent_noop"
-    ids = catalog_ids(api)
+def query_ledger_and_stock(site: str, company: str) -> dict:
+    py_script = r"""
+import json, os, sys
+import frappe
 
-    def apply_typed(path: str, command: dict) -> tuple[dict, dict]:
-        preview = api.call(f"{path}/preview", command)
-        return preview, api.call(f"{path}/apply", preview)
+site, company = sys.argv[1], sys.argv[2]
+os.chdir("/home/frappe/frappe-bench/sites")
+frappe.init(site=site)
+frappe.connect()
+try:
+    gl = frappe.db.sql(
+        '''
+        SELECT
+            COUNT(*) AS cnt,
+            COALESCE(ROUND(SUM(debit), 2), 0) AS total_debit,
+            COALESCE(ROUND(SUM(credit), 2), 0) AS total_credit,
+            COALESCE(ROUND(SUM(debit) - SUM(credit), 2), 0) AS diff
+        FROM `tabGL Entry`
+        WHERE is_cancelled = 0 AND company = %s
+        ''',
+        (company,),
+        as_dict=True,
+    )[0]
+    vouchers = frappe.db.sql(
+        '''
+        SELECT
+            voucher_type,
+            voucher_no,
+            COUNT(*) AS entries,
+            COALESCE(ROUND(SUM(debit), 2), 0) AS total_debit,
+            COALESCE(ROUND(SUM(credit), 2), 0) AS total_credit,
+            COALESCE(ROUND(SUM(debit) - SUM(credit), 2), 0) AS diff
+        FROM `tabGL Entry`
+        WHERE is_cancelled = 0 AND company = %s
+        GROUP BY voucher_type, voucher_no
+        ORDER BY voucher_type, voucher_no
+        ''',
+        (company,),
+        as_dict=True,
+    )
+    sle = frappe.db.sql(
+        '''
+        SELECT item_code, COALESCE(ROUND(SUM(actual_qty), 4), 0) AS qty
+        FROM `tabStock Ledger Entry`
+        WHERE is_cancelled = 0 AND company = %s
+        GROUP BY item_code
+        ORDER BY item_code
+        ''',
+        (company,),
+        as_dict=True,
+    )
+    print(json.dumps({
+        "gl": {
+            "count": int(gl["cnt"]),
+            "total_debit": f"{float(gl['total_debit']):.2f}",
+            "total_credit": f"{float(gl['total_credit']):.2f}",
+            "diff": f"{float(gl['diff']):.2f}",
+        },
+        "vouchers": [
+            {
+                "voucher_type": row["voucher_type"],
+                "voucher_no": row["voucher_no"],
+                "entries": int(row["entries"]),
+                "total_debit": f"{float(row['total_debit']):.2f}",
+                "total_credit": f"{float(row['total_credit']):.2f}",
+                "diff": f"{float(row['diff']):.2f}",
+            }
+            for row in vouchers
+        ],
+        "stock": {row["item_code"]: float(row["qty"]) for row in sle},
+    }))
+finally:
+    frappe.destroy()
+"""
+    proc = run([
+        "docker", "exec", "bizhub-erp-backend",
+        "/home/frappe/frappe-bench/env/bin/python", "-c", py_script, site, company,
+    ])
+    return json.loads(proc.stdout.strip().splitlines()[-1])
 
-    _, purchase = apply_typed("/api/procurement", {
-        "action": "create", "idempotency_key": "po-create", "order_id": "po-1",
-        "supplier_party_id": ids["supplier"], "ordered_at": "2026-08-23T08:00:00+00:00",
-        "lines": [{"line_id": "po-line-1", "product_id": ids["product"], "unit_id": ids["unit"], "quantity": "10", "receive_location_id": "warehouse-1"}],
-        "source_ref": "synthetic:procurement", "evidence_refs": ["evidence:po-1"],
-    })
-    assert purchase["owner_ref"] == "procurement:order-owner"
-    _, received = apply_typed("/api/procurement", {
-        "action": "receive", "idempotency_key": "po-receive", "order_id": "po-1",
-        "target_line_id": "po-line-1", "quantity": "10", "occurred_at": "2026-08-23T09:00:00+00:00",
-        "source_ref": "synthetic:procurement", "evidence_refs": ["evidence:po-1"],
-    })
-    assert received["order"]["status"] == "received"
 
-    _, sale = apply_typed("/api/sales", {
-        "action": "create", "idempotency_key": "so-create", "order_id": "so-1",
-        "customer_party_id": ids["customer"], "ordered_at": "2026-08-23T10:00:00+00:00",
-        "lines": [{"line_id": "so-line-1", "product_id": ids["product"], "unit_id": ids["unit"], "quantity": "10", "ship_from_location_id": "warehouse-1"}],
-        "source_ref": "synthetic:sales", "evidence_refs": ["evidence:so-1"],
-    })
-    assert sale["owner_ref"] == "sales:order-owner"
-    shipped_preview, shipped = apply_typed("/api/sales", {
-        "action": "fulfill", "idempotency_key": "so-ship", "order_id": "so-1",
-        "target_line_id": "so-line-1", "quantity": "6", "occurred_at": "2026-08-23T11:00:00+00:00",
-        "source_ref": "synthetic:sales", "evidence_refs": ["evidence:so-1"],
-    })
-    assert shipped["order"]["status"] == "partially_fulfilled"
-    _, returned = apply_typed("/api/sales", {
-        "action": "return", "idempotency_key": "so-return", "order_id": "so-1",
-        "target_line_id": "so-line-1", "quantity": "2", "occurred_at": "2026-08-23T12:00:00+00:00",
-        "source_ref": "synthetic:sales", "evidence_refs": ["evidence:so-1"],
-    })
-    assert returned["order"]["status"] == "partially_returned"
-    assert api.call("/api/sales/apply", shipped_preview)["disposition"] == "idempotent_noop"
-    assert inventory_quantity(api) == "6"
+def verify_generic_surface(repo: Path, api: ErpApi) -> dict:
+    app_html = api.get_text("/app/")
+    assert "<html" in app_html.lower()
+    assert_zero_private_terms(repo, "/app/", app_html)
 
+    version_json = api.call("/app/version.json")
+    assert version_json.get("profile") == "generic", version_json
 
-def assert_reconciled_master_data(api: Api) -> None:
-    catalog = api.call("/api/resources/catalog")
-    party = next(item for item in catalog["parties"] if item["canonical_name"] == "Reconciled E2E Party")
-    assert party["legal_name"] == "Reconciled E2E Party Limited"
-    assert party["roles"] == ["customer", "supplier"]
-    assert party["status"] == "active"
-    mappings = api.call(
-        "/api/external-records?source_id=e2e-master-data&resource_type=party&limit=10"
-    )["items"]
-    mapping = next(item for item in mappings if item["external_id"] == "party-1")
-    assert mapping["entity_id"] == party["id"]
-    assert len(mapping["payload_digest"]) == 64
+    ping = api.call("/api/method/ping")
+    assert ping.get("message") == "pong", ping
 
-    successor = next(item for item in catalog["parties"] if item["canonical_name"] == "Current E2E Successor")
-    predecessor = next(item for item in catalog["parties"] if item["canonical_name"] == "Former E2E Identity")
-    assert predecessor["status"] == "deprecated"
-    assert predecessor["successor_party_id"] == successor["id"]
-    assert successor["aliases"] == [{"id": 1, "alias": "Former E2E Identity", "status": "active"}]
+    health = api.call("/api/health")
+    assert health.get("status") == "ok", health
 
+    me = api.call("/api/auth/me")
+    assert me.get("authenticated") is True or me.get("erpnext_user") or me.get("role"), me
 
-def master_data_bundle_payload() -> dict:
+    rule_map = api.call("/api/attention/rule-map")
+    assert_zero_private_terms(repo, "/api/attention/rule-map", json.dumps(rule_map, ensure_ascii=False))
+    private_code = (rule_map.get("health_summary") or {}).get("private")
+    matrix_private = sum(
+        int(cell.get("count") or 0)
+        for cell in (rule_map.get("matrix") or [])
+        if isinstance(cell, dict) and cell.get("scope") == "private_code"
+    )
+    assert private_code == 0 and matrix_private == 0, f"expected private_code=0, got {rule_map.get('health_summary')}"
+
+    bots = api.call("/api/bots/catalog")
+    assert_zero_private_terms(repo, "/api/bots/catalog", json.dumps(bots, ensure_ascii=False))
+    assert len(bots.get("bots") or []) >= 1, bots
+
     return {
-        "source_id": "e2e-master-data-bundle",
-        "resources": {
-            "parties": [
-                {
-                    "external_id": "party:bundle-current",
-                    "canonical_name": "Bundle Current E2E Party",
-                    "roles": ["customer"],
-                    "status": "active",
-                },
-                {
-                    "external_id": "party:bundle-former",
-                    "canonical_name": "Bundle Former E2E Party",
-                    "roles": ["customer"],
-                    "status": "deprecated",
-                    "successor_party_external_id": "party:bundle-current",
-                },
-            ],
-            "party_aliases": [
-                {
-                    "external_id": "party_alias:bundle-former",
-                    "party_external_id": "party:bundle-current",
-                    "alias": "Bundle Former E2E Party",
-                    "status": "active",
-                }
-            ],
-        },
+        "rule_map_private_code": private_code,
+        "bots_count": len(bots.get("bots") or []),
+        "frontend_profile": version_json.get("profile"),
     }
 
 
-def assert_bundled_master_data(api: Api) -> None:
-    mappings = api.call(
-        "/api/external-records?source_id=e2e-master-data-bundle&limit=20"
-    )["items"]
-    assert len(mappings) == 3
-    by_external_id = {item["external_id"]: item for item in mappings}
-    catalog = api.call("/api/resources/catalog")
-    current = next(item for item in catalog["parties"] if item["canonical_name"] == "Bundle Current E2E Party")
-    former = next(item for item in catalog["parties"] if item["canonical_name"] == "Bundle Former E2E Party")
-    assert by_external_id["party:bundle-current"]["entity_id"] == current["id"]
-    assert by_external_id["party:bundle-former"]["entity_id"] == former["id"]
-    assert former["successor_party_id"] == current["id"]
-    assert any(item["alias"] == "Bundle Former E2E Party" for item in current["aliases"])
+def run_nine_step_business_flow(api: ErpApi, site: str, company: str, abbr: str) -> dict:
+    today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
 
+    # Resolve default company warehouses and accounts created by official ERPNext setup_complete
+    warehouses = api.list_docs(
+        "Warehouse",
+        fields=["name", "warehouse_name", "is_group"],
+        filters={"company": company, "is_group": 0},
+    )
+    wh_by_name = {w["warehouse_name"]: w["name"] for w in warehouses}
+    raw_wh = wh_by_name.get("Stores") or warehouses[0]["name"]
+    fg_wh = wh_by_name.get("Finished Goods") or raw_wh
 
-def exercise_master_data_bundle(api: Api) -> None:
-    payload = master_data_bundle_payload()
-    preview = api.call("/api/imports/master-data-bundle/preview", payload)
-    assert preview["schema_version"] == "bizhub.master-data-bundle-preview.v1"
-    assert preview["status"] == "ready"
-    assert preview["input_summary"]["resource_counts"] == {"party": 2, "party_alias": 1}
-    assert len(preview["dependency_graph"]["edges"]) == 2
-    assert preview["operations"]["create_count"] == 3
+    company_doc = api.get_doc("Company", company)
+    cash_account = company_doc.get("default_cash_account") or company_doc.get("default_bank_account")
+    payable_account = company_doc.get("default_payable_account")
+    receivable_account = company_doc.get("default_receivable_account")
+    assert cash_account and payable_account and receivable_account, "company accounts missing"
 
-    tampered = json.loads(json.dumps(payload))
-    tampered["resources"]["party_aliases"][0]["alias"] = "Tampered Bundle Alias"
-    api.call(
-        "/api/imports/master-data-bundle/apply",
-        {
-            **tampered,
-            "preview_token": preview["preview_token"],
-            "review_note": "tampered synthetic bundle",
+    # Step 1: Master Data (Items, Supplier, Customer)
+    item_groups = api.list_docs("Item Group", fields=["name"], filters={"is_group": 0}, limit=10)
+    item_group = item_groups[0]["name"] if item_groups else "All Item Groups"
+    uoms = api.list_docs("UOM", fields=["name"], filters={"name": "Nos"}, limit=5)
+    uom = uoms[0]["name"] if uoms else api.list_docs("UOM", fields=["name"], limit=1)[0]["name"]
+
+    api.create_doc("Item", {
+        "item_code": "RAW-MAT-01",
+        "item_name": "Generic Raw Material 01",
+        "item_group": item_group,
+        "stock_uom": uom,
+        "is_stock_item": 1,
+        "valuation_rate": 10.0,
+    })
+    api.create_doc("Item", {
+        "item_code": "FIN-PROD-01",
+        "item_name": "Generic Finished Product 01",
+        "item_group": item_group,
+        "stock_uom": uom,
+        "is_stock_item": 1,
+        "valuation_rate": 20.0,
+    })
+
+    supplier_groups = api.list_docs("Supplier Group", fields=["name"], filters={"is_group": 0}, limit=5)
+    supplier_group = supplier_groups[0]["name"] if supplier_groups else "All Supplier Groups"
+    supplier = api.create_doc("Supplier", {
+        "supplier_name": "Generic E2E Supplier",
+        "supplier_group": supplier_group,
+        "supplier_type": "Company",
+    })["name"]
+
+    customer_groups = api.list_docs("Customer Group", fields=["name"], filters={"is_group": 0}, limit=5)
+    customer_group = customer_groups[0]["name"] if customer_groups else "All Customer Groups"
+    territories = api.list_docs("Territory", fields=["name"], filters={"is_group": 0}, limit=5)
+    territory = territories[0]["name"] if territories else "All Territories"
+    customer = api.create_doc("Customer", {
+        "customer_name": "Generic E2E Customer",
+        "customer_group": customer_group,
+        "territory": territory,
+        "customer_type": "Company",
+    })["name"]
+
+    # Step 2: Purchase Order (100 x 10.00 = 1000.00)
+    po = api.create_doc("Purchase Order", {
+        "supplier": supplier,
+        "company": company,
+        "transaction_date": today,
+        "schedule_date": today,
+        "docstatus": 1,
+        "items": [{
+            "item_code": "RAW-MAT-01",
+            "qty": 100,
+            "rate": 10.0,
+            "schedule_date": today,
+            "warehouse": raw_wh,
+        }],
+    })
+    po_item_name = po["items"][0]["name"]
+
+    # Step 3: Purchase Receipt (receive 100 RAW-MAT-01 into raw_wh)
+    pr = api.create_doc("Purchase Receipt", {
+        "supplier": supplier,
+        "company": company,
+        "posting_date": today,
+        "docstatus": 1,
+        "items": [{
+            "item_code": "RAW-MAT-01",
+            "qty": 100,
+            "rate": 10.0,
+            "warehouse": raw_wh,
+            "purchase_order": po["name"],
+            "purchase_order_item": po_item_name,
+        }],
+    })
+    pr_item_name = pr["items"][0]["name"]
+
+    # Step 4: Purchase Invoice (100 x 10.00 = 1000.00)
+    pinv = api.create_doc("Purchase Invoice", {
+        "supplier": supplier,
+        "company": company,
+        "posting_date": today,
+        "due_date": today,
+        "docstatus": 1,
+        "items": [{
+            "item_code": "RAW-MAT-01",
+            "qty": 100,
+            "rate": 10.0,
+            "warehouse": raw_wh,
+            "purchase_order": po["name"],
+            "po_detail": po_item_name,
+            "purchase_receipt": pr["name"],
+            "pr_detail": pr_item_name,
+        }],
+    })
+
+    # Step 5: Purchase Payment (pay 1000.00 against Purchase Invoice)
+    pay_out = api.create_doc("Payment Entry", {
+        "payment_type": "Pay",
+        "company": company,
+        "posting_date": today,
+        "party_type": "Supplier",
+        "party": supplier,
+        "paid_from": cash_account,
+        "paid_to": payable_account,
+        "paid_amount": 1000.0,
+        "received_amount": 1000.0,
+        "docstatus": 1,
+        "references": [{
+            "reference_doctype": "Purchase Invoice",
+            "reference_name": pinv["name"],
+            "allocated_amount": 1000.0,
+        }],
+    })
+    pinv_after = api.get_doc("Purchase Invoice", pinv["name"])
+    assert float(pinv_after["outstanding_amount"]) == 0.0, pinv_after
+
+    # Step 6: Production / Conversion (Stock Entry Repack: consume 40 RAW-MAT-01 -> produce 20 FIN-PROD-01)
+    se_prod = api.create_doc("Stock Entry", {
+        "stock_entry_type": "Repack",
+        "company": company,
+        "posting_date": today,
+        "docstatus": 1,
+        "items": [
+            {
+                "item_code": "RAW-MAT-01",
+                "s_warehouse": raw_wh,
+                "qty": 40,
+            },
+            {
+                "item_code": "FIN-PROD-01",
+                "t_warehouse": fg_wh,
+                "qty": 20,
+                "basic_rate": 20.0,
+                "is_finished_item": 1,
+            },
+        ],
+    })
+
+    # Step 7: Sales Order (12 x 50.00 = 600.00)
+    so = api.create_doc("Sales Order", {
+        "customer": customer,
+        "company": company,
+        "transaction_date": today,
+        "delivery_date": today,
+        "docstatus": 1,
+        "items": [{
+            "item_code": "FIN-PROD-01",
+            "qty": 12,
+            "rate": 50.0,
+            "delivery_date": today,
+            "warehouse": fg_wh,
+        }],
+    })
+    so_item_name = so["items"][0]["name"]
+
+    # Step 8: Delivery Note (ship 12 FIN-PROD-01 from fg_wh)
+    dn = api.create_doc("Delivery Note", {
+        "customer": customer,
+        "company": company,
+        "posting_date": today,
+        "docstatus": 1,
+        "items": [{
+            "item_code": "FIN-PROD-01",
+            "qty": 12,
+            "rate": 50.0,
+            "warehouse": fg_wh,
+            "against_sales_order": so["name"],
+            "so_detail": so_item_name,
+        }],
+    })
+    dn_item_name = dn["items"][0]["name"]
+
+    # Step 9: Sales Invoice + Payment Entry (600.00 settled to 0.00)
+    sinv = api.create_doc("Sales Invoice", {
+        "customer": customer,
+        "company": company,
+        "posting_date": today,
+        "due_date": today,
+        "docstatus": 1,
+        "items": [{
+            "item_code": "FIN-PROD-01",
+            "qty": 12,
+            "rate": 50.0,
+            "warehouse": fg_wh,
+            "sales_order": so["name"],
+            "so_detail": so_item_name,
+            "delivery_note": dn["name"],
+            "dn_detail": dn_item_name,
+        }],
+    })
+    pay_in = api.create_doc("Payment Entry", {
+        "payment_type": "Receive",
+        "company": company,
+        "posting_date": today,
+        "party_type": "Customer",
+        "party": customer,
+        "paid_from": receivable_account,
+        "paid_to": cash_account,
+        "paid_amount": 600.0,
+        "received_amount": 600.0,
+        "docstatus": 1,
+        "references": [{
+            "reference_doctype": "Sales Invoice",
+            "reference_name": sinv["name"],
+            "allocated_amount": 600.0,
+        }],
+    })
+    sinv_after = api.get_doc("Sales Invoice", sinv["name"])
+    assert float(sinv_after["outstanding_amount"]) == 0.0, sinv_after
+
+    # Verify MariaDB tabGL Entry debit-credit == 0.00, per-voucher balance, and exact stock balances
+    ledger = query_ledger_and_stock(site, company)
+    assert ledger["gl"]["count"] >= 8, ledger
+    assert float(ledger["gl"]["total_debit"]) > 0.0, ledger
+    assert ledger["gl"]["diff"] == "0.00", f"GL imbalance: {ledger}"
+    assert ledger["gl"]["total_debit"] == ledger["gl"]["total_credit"], ledger
+    voucher_map = {(v["voucher_type"], v["voucher_no"]): v for v in ledger["vouchers"]}
+    expected_gl_vouchers = [
+        ("Purchase Invoice", pinv["name"]),
+        ("Payment Entry", pay_out["name"]),
+        ("Sales Invoice", sinv["name"]),
+        ("Payment Entry", pay_in["name"]),
+    ]
+    for vt, vn in expected_gl_vouchers:
+        assert (vt, vn) in voucher_map, f"missing GL entries for {(vt, vn)}: {voucher_map}"
+        vrow = voucher_map[(vt, vn)]
+        assert float(vrow["total_debit"]) > 0.0 and vrow["diff"] == "0.00", vrow
+    assert ledger["stock"].get("RAW-MAT-01") == 60.0, ledger
+    assert ledger["stock"].get("FIN-PROD-01") == 8.0, ledger
+
+    return {
+        "raw_warehouse": raw_wh,
+        "fg_warehouse": fg_wh,
+        "documents": {
+            "purchase_order": po["name"],
+            "purchase_receipt": pr["name"],
+            "purchase_invoice": pinv["name"],
+            "supplier_payment": pay_out["name"],
+            "production_stock_entry": se_prod["name"],
+            "sales_order": so["name"],
+            "delivery_note": dn["name"],
+            "sales_invoice": sinv["name"],
+            "customer_payment": pay_in["name"],
         },
-        expected=409,
-    )
-    assert api.call(
-        "/api/external-records?source_id=e2e-master-data-bundle&limit=20"
-    )["items"] == []
-
-    applied = api.call(
-        "/api/imports/master-data-bundle/apply",
-        {
-            **payload,
-            "preview_token": preview["preview_token"],
-            "review_note": "confirmed synthetic dependency-aware bundle",
-        },
-    )
-    assert applied["status"] == "applied"
-    assert applied["applied_count"] == 3
-    assert len(applied["readback"]) == 3
-    assert len(applied["audit_events"]) == 3
-    assert_bundled_master_data(api)
-
-    replay_preview = api.call("/api/imports/master-data-bundle/preview", payload)
-    assert replay_preview["status"] == "already_satisfied"
-    replay = api.call(
-        "/api/imports/master-data-bundle/apply",
-        {
-            **payload,
-            "preview_token": replay_preview["preview_token"],
-            "review_note": "confirmed synthetic dependency-aware bundle replay",
-        },
-    )
-    assert replay["status"] == "already_satisfied"
-    assert replay["applied_count"] == 0
-    assert replay["state_version_before"] == replay["state_version"]
-    assert replay["audit_events"] == []
-
-
-def exercise_master_data_reconcile(api: Api) -> None:
-    source_id = "e2e-master-data"
-    original = [{
-        "external_id": "party-1",
-        "canonical_name": "Original E2E Party",
-        "legal_name": "Original E2E Party Ltd.",
-        "roles": ["customer"],
-        "status": "active",
-    }]
-    imported = api.call(
-        "/api/imports/json/preview",
-        {"resource": "party", "source_id": source_id, "records": original},
-    )
-    applied_import = api.call(
-        "/api/imports/apply",
-        {
-            "resource": "party",
-            "source_id": source_id,
-            "records": original,
-            "preview_token": imported["preview_token"],
-            "review_note": "confirmed synthetic master-data import",
-        },
-    )
-    assert applied_import["applied_count"] == 1
-
-    desired = [{
-        **original[0],
-        "canonical_name": "Reconciled E2E Party",
-        "legal_name": "Reconciled E2E Party Limited",
-        "roles": ["supplier", "customer"],
-    }]
-    preview = api.call(
-        "/api/imports/reconcile/preview",
-        {"resource": "party", "source_id": source_id, "records": desired},
-    )
-    assert preview["schema_version"] == "bizhub.master-data-reconcile-preview.v1"
-    assert preview["status"] == "ready" and preview["ready_count"] == 1
-    assert {item["field"] for item in preview["changes"][0]["field_diffs"]} == {
-        "canonical_name", "legal_name", "roles",
+        "ledger": ledger,
     }
 
-    tampered = [{**desired[0], "canonical_name": "Tampered E2E Party"}]
-    api.call(
-        "/api/imports/reconcile/apply",
-        {
-            "resource": "party",
-            "source_id": source_id,
-            "records": tampered,
-            "preview_token": preview["preview_token"],
-            "review_note": "tampered synthetic reconcile",
-        },
-        expected=409,
-    )
-    reconciled = api.call(
-        "/api/imports/reconcile/apply",
-        {
-            "resource": "party",
-            "source_id": source_id,
-            "records": desired,
-            "preview_token": preview["preview_token"],
-            "review_note": "confirmed synthetic master-data reconcile",
-        },
-    )
-    assert reconciled["status"] == "applied"
-    assert reconciled["entities"][0]["readback"]["canonical_name"] == "Reconciled E2E Party"
-    assert any(item["action"] == "reconcile:party" for item in api.call("/api/audit?limit=200"))
-    replay = api.call(
-        "/api/imports/reconcile/preview",
-        {"resource": "party", "source_id": source_id, "records": desired},
-    )
-    assert replay["status"] == "already_satisfied"
-    assert replay["changes"] == []
 
-    current = [{
-        "external_id": "party-successor",
-        "canonical_name": "Current E2E Successor",
-        "roles": ["customer"],
-        "status": "active",
-    }]
-    current_preview = api.call(
-        "/api/imports/json/preview",
-        {"resource": "party", "source_id": source_id, "records": current},
-    )
-    api.call(
-        "/api/imports/apply",
-        {
-            "resource": "party",
-            "source_id": source_id,
-            "records": current,
-            "preview_token": current_preview["preview_token"],
-            "review_note": "confirmed synthetic successor",
-        },
-    )
-    mappings = api.call(
-        "/api/external-records?source_id=e2e-master-data&resource_type=party&limit=10"
-    )["items"]
-    successor_id = next(item["entity_id"] for item in mappings if item["external_id"] == "party-successor")
-    predecessor = [{
-        "external_id": "party-predecessor",
-        "canonical_name": "Former E2E Identity",
-        "roles": ["customer"],
-        "status": "deprecated",
-        "successor_party_id": successor_id,
-    }]
-    predecessor_preview = api.call(
-        "/api/imports/json/preview",
-        {"resource": "party", "source_id": source_id, "records": predecessor},
-    )
-    api.call(
-        "/api/imports/apply",
-        {
-            "resource": "party",
-            "source_id": source_id,
-            "records": predecessor,
-            "preview_token": predecessor_preview["preview_token"],
-            "review_note": "confirmed synthetic predecessor",
-        },
-    )
-    alias = [{
-        "external_id": "party-alias-predecessor",
-        "party_id": successor_id,
-        "alias": "Former E2E Identity",
-        "status": "active",
-    }]
-    alias_preview = api.call(
-        "/api/imports/json/preview",
-        {"resource": "party_alias", "source_id": source_id, "records": alias},
-    )
-    api.call(
-        "/api/imports/apply",
-        {
-            "resource": "party_alias",
-            "source_id": source_id,
-            "records": alias,
-            "preview_token": alias_preview["preview_token"],
-            "review_note": "confirmed synthetic predecessor alias",
-        },
-    )
-    assert_reconciled_master_data(api)
+def add_material_receipt(api: ErpApi, company: str, warehouse: str, qty: float) -> str:
+    today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    se = api.create_doc("Stock Entry", {
+        "stock_entry_type": "Material Receipt",
+        "company": company,
+        "posting_date": today,
+        "docstatus": 1,
+        "items": [{
+            "item_code": "RAW-MAT-01",
+            "t_warehouse": warehouse,
+            "qty": qty,
+            "basic_rate": 10.0,
+        }],
+    })
+    return se["name"]
 
 
-def exercise_mcp(repo: Path, instance_url: str, password_file: Path) -> None:
+def exercise_mcp(repo: Path, instance_url: str, username: str, password_file: Path) -> None:
     messages = [
         {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2024-11-05", "capabilities": {}}},
         {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "bizhub_instance_health", "arguments": {}}},
-        {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "bizhub_resource_query", "arguments": {"resource": "inventory"}}},
+        {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "bizhub_resource_query", "arguments": {"resource": "rule_map"}}},
+        {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "bizhub_resource_query", "arguments": {"resource": "bots"}}},
+        {"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "bizhub_resource_query", "arguments": {"resource": "inventory", "limit": 20}}},
     ]
-    environment = {**os.environ, "BIZHUB_INSTANCE_URL": instance_url, "BIZHUB_ADMIN_USERNAME": "admin", "BIZHUB_ADMIN_PASSWORD_FILE": str(password_file)}
-    process = subprocess.run(["python3", str(repo / "plugins/bizhub-core/scripts/bizhub_mcp.py")], input="\n".join(json.dumps(item) for item in messages) + "\n", text=True, capture_output=True, check=True, env=environment)
+    environment = {
+        **os.environ,
+        "BIZHUB_INSTANCE_URL": instance_url,
+        "BIZHUB_ADMIN_USERNAME": username,
+        "BIZHUB_ADMIN_PASSWORD_FILE": str(password_file),
+    }
+    process = subprocess.run(
+        ["python3", str(repo / "plugins/bizhub-core/scripts/bizhub_mcp.py")],
+        input="\n".join(json.dumps(item) for item in messages) + "\n",
+        text=True,
+        capture_output=True,
+        check=True,
+        env=environment,
+    )
     responses = [json.loads(line) for line in process.stdout.splitlines()]
-    assert responses[1]["result"]["structuredContent"]["status"] == "ok"
-    movements = responses[2]["result"]["structuredContent"]["items"]
-    assert len(movements) == 3
+    assert responses[1]["result"]["structuredContent"]["status"] == "ok", responses[1]
+    rule_map = responses[2]["result"]["structuredContent"]
+    assert rule_map["health_summary"]["private"] == 0, rule_map
+    bots = responses[3]["result"]["structuredContent"]
+    assert len(bots.get("bots") or []) >= 1, bots
+    inv = responses[4]["result"]["structuredContent"]
+    assert len(inv.get("data") or []) >= 3, inv
 
 
 def main() -> None:
@@ -480,68 +610,66 @@ def main() -> None:
     parser.add_argument("--plan-hash", required=True)
     parser.add_argument("--instance-url", required=True)
     args = parser.parse_args()
-    password = secrets.token_urlsafe(30)
+
+    original_plan = json.loads(args.plan.read_text(encoding="utf-8"))
+    assert original_plan["instance"]["target_host_frontend_build"] is False
+    site = original_plan["instance"]["erpnext_site"]
+    company = original_plan["company_profile"]["legal_name"]
+    abbr = original_plan["company_profile"]["brand_mark"]
+    admin_user = original_plan["administrator"]["username"]
+
+    password = secrets.token_urlsafe(24) + "!Aa1"
     output = install_with_tty(args.repo.resolve(), args.plan.resolve(), args.plan_hash, password)
-    assert '"status": "installed"' in output
+    assert '"status": "installed"' in output, output[-2000:]
+
     run([str(args.repo / "bizhubctl"), "verify"], cwd=args.repo)
     assert_effective_cgroup_limits(args.plan.resolve())
-    api = Api(args.instance_url, "admin", password)
-    health = api.call("/api/health")
-    common_manifest = json.loads(
-        (args.repo / "app/vendor/bizhub-common-manifest.json").read_text(encoding="utf-8")
-    )
-    assert health["core_artifact_digest"] == common_manifest["core_artifact_digest"]
-    onboarding = api.call("/api/workspace-onboarding/state")
-    assert onboarding["stage"] == "workspace_ready"
-    entered = api.call(
-        "/api/workspace-onboarding/enter",
-        {
-            "schema_version": "bizhub.workspace-onboarding-state.v1",
-            "expected_revision": onboarding["revision"],
-            "idempotency_key": "release-e2e-enter-0001",
-        },
-    )
-    assert entered["stage"] == "enterprise_context_ready"
-    exercise_business_flow(api)
 
-    backup_result = json.loads(run([str(args.repo / "bizhubctl"), "backup", "--label", "e2e-restore"], cwd=args.repo).stdout)
+    api = ErpApi(args.instance_url, admin_user, password)
+    surface = verify_generic_surface(args.repo.resolve(), api)
+    flow = run_nine_step_business_flow(api, site, company, abbr)
+
+    # Backup -> mutate -> restore -> verify ledger and stock returned to exact snapshot
+    backup_result = json.loads(
+        run([str(args.repo / "bizhubctl"), "backup", "--label", "e2e-restore"], cwd=args.repo).stdout
+    )
     backup_path = Path(backup_result["host_path"])
     backup_manifest = Path(backup_result["manifest_host_path"])
-    assert backup_manifest.is_file()
-    apply_inventory_inbound(api, "post-backup", "2")
-    assert inventory_quantity(api) == "8"
+    assert backup_path.is_file() and backup_manifest.is_file()
+    assert (backup_path.stat().st_mode & 0o077) == 0
+
+    add_material_receipt(api, company, flow["raw_warehouse"], 5.0)
+    assert query_ledger_and_stock(site, company)["stock"]["RAW-MAT-01"] == 65.0
+
     run([str(args.repo / "bizhubctl"), "restore", "--backup", str(backup_path)], cwd=args.repo)
-    api = Api(args.instance_url, "admin", password)
-    assert inventory_quantity(api) == "6"
-    run(["docker", "restart", "bizhub"])
     run([str(args.repo / "bizhubctl"), "verify"], cwd=args.repo)
     assert_effective_cgroup_limits(args.plan.resolve())
-    api = Api(args.instance_url, "admin", password)
-    assert inventory_quantity(api) == "6"
+    restored_ledger = query_ledger_and_stock(site, company)
+    assert restored_ledger == flow["ledger"], f"restored ledger mismatch: {restored_ledger} != {flow['ledger']}"
 
+    # MCP end-to-end verification
     password_file = Path("/tmp/bizhub-e2e-mcp-password")
-    password_file.write_text(password + "\n", encoding="utf-8"); password_file.chmod(0o600)
+    password_file.write_text(password + "\n", encoding="utf-8")
+    password_file.chmod(0o600)
     try:
-        exercise_mcp(args.repo, args.instance_url, password_file)
+        exercise_mcp(args.repo, args.instance_url, admin_user, password_file)
     finally:
         password_file.unlink(missing_ok=True)
 
-    host = urlparse(args.instance_url).hostname
-    assert host
-    original_plan = json.loads(args.plan.read_text(encoding="utf-8"))
-    company = original_plan["company_profile"]
+    # Plan update (768 MiB) -> update -> mutate -> rollback -> verify 1024 MiB and 60.0 stock
+    comp = original_plan["company_profile"]
     update_plan = Path("/tmp/bizhub-update-plan.json")
     update_command = [
         str(args.repo / "bizhubctl"), "plan",
         "--access", original_plan["instance"]["access"],
         "--bind-address", original_plan["instance"]["bind_address"],
-        "--profile-id", company["profile_id"],
-        "--legal-name", company["legal_name"],
-        "--display-name", company["display_name"],
-        "--brand-mark", company["brand_mark"],
-        "--timezone", company["timezone"],
-        "--currency", company["currency"],
-        "--admin-username", original_plan["administrator"]["username"],
+        "--profile-id", comp["profile_id"],
+        "--legal-name", comp["legal_name"],
+        "--display-name", comp["display_name"],
+        "--brand-mark", comp["brand_mark"],
+        "--timezone", comp["timezone"],
+        "--currency", comp["currency"],
+        "--admin-username", admin_user,
         "--port", str(original_plan["instance"]["port"]),
         "--memory-mib", "768",
         "--output", str(update_plan),
@@ -552,40 +680,63 @@ def main() -> None:
         update_command.extend(["--hostname", original_plan["instance"]["hostname"]])
     run(update_command, cwd=args.repo)
     update_hash = json.loads(update_plan.read_text(encoding="utf-8"))["plan_hash"]
-    updated = json.loads(run([
-        str(args.repo / "bizhubctl"), "update",
-        "--plan", str(update_plan),
-        "--approve", update_hash,
-    ], cwd=args.repo).stdout)
-    assert updated["status"] == "updated"
-    api = Api(args.instance_url, "admin", password)
-    assert inventory_quantity(api) == "6"
-    apply_inventory_inbound(api, "post-update", "1")
-    assert inventory_quantity(api) == "7"
-    rolled_back = json.loads(run([
-        str(args.repo / "bizhubctl"), "rollback",
-        "--approve", f"rollback:{update_hash}",
-    ], cwd=args.repo).stdout)
-    assert rolled_back["status"] == "rolled_back"
-    api = Api(args.instance_url, "admin", password)
-    assert inventory_quantity(api) == "6"
-    assert_effective_cgroup_limits(args.plan.resolve())
+    updated = json.loads(
+        run([str(args.repo / "bizhubctl"), "update", "--plan", str(update_plan), "--approve", update_hash], cwd=args.repo).stdout
+    )
+    assert updated["status"] == "updated", updated
+    assert_effective_cgroup_limits(update_plan)
 
-    no_op = json.loads(run([str(args.repo / "bizhubctl"), "install", "--plan", str(args.plan), "--approve", args.plan_hash], cwd=args.repo).stdout)
-    assert no_op["status"] == "no_op"
-    update = json.loads(run([str(args.repo / "bizhubctl"), "update", "--plan", str(args.plan), "--approve", args.plan_hash], cwd=args.repo).stdout)
-    assert update["status"] == "no_op"
-    removed = json.loads(run([str(args.repo / "bizhubctl"), "uninstall", "--approve", f"retain-data:{args.plan_hash}"], cwd=args.repo).stdout)
-    assert removed["status"] == "uninstalled_data_retained"
-    assert Path("/var/lib/bizhub/data/bizhub.db").is_file()
-    assert backup_path.is_file()
-    assert backup_manifest.is_file()
-    connection = sqlite3.connect("/var/lib/bizhub/data/bizhub.db")
-    try:
-        assert connection.execute("PRAGMA quick_check").fetchone()[0] == "ok"
-    finally:
-        connection.close()
-    print(json.dumps({"status": "passed", "release_commit": run(["git", "rev-parse", "HEAD"], cwd=args.repo).stdout.strip()}))
+    api = ErpApi(args.instance_url, admin_user, password)
+    add_material_receipt(api, company, flow["raw_warehouse"], 3.0)
+    assert query_ledger_and_stock(site, company)["stock"]["RAW-MAT-01"] == 63.0
+
+    rolled_back = json.loads(
+        run([str(args.repo / "bizhubctl"), "rollback", "--approve", f"rollback:{update_hash}"], cwd=args.repo).stdout
+    )
+    assert rolled_back["status"] == "rolled_back", rolled_back
+    assert_effective_cgroup_limits(args.plan.resolve())
+    rolled_ledger = query_ledger_and_stock(site, company)
+    assert rolled_ledger == flow["ledger"], f"rolled back ledger mismatch: {rolled_ledger} != {flow['ledger']}"
+
+    # Idempotency checks
+    no_op_install = json.loads(
+        run([str(args.repo / "bizhubctl"), "install", "--plan", str(args.plan), "--approve", args.plan_hash], cwd=args.repo).stdout
+    )
+    assert no_op_install["status"] == "no_op", no_op_install
+    no_op_update = json.loads(
+        run([str(args.repo / "bizhubctl"), "update", "--plan", str(args.plan), "--approve", args.plan_hash], cwd=args.repo).stdout
+    )
+    assert no_op_update["status"] == "no_op", no_op_update
+
+    # Uninstall with retain-data and verify containers are gone while volumes & backups remain
+    removed = json.loads(
+        run(
+            [str(args.repo / "bizhubctl"), "uninstall", "--retain-data", "--approve", f"retain-data:{args.plan_hash}"],
+            cwd=args.repo,
+        ).stdout
+    )
+    assert removed["status"] == "uninstalled_data_retained", removed
+    ps_out = run(["docker", "ps", "-a", "--filter", "name=bizhub-", "--format", "{{.Names}}"]).stdout.strip()
+    assert ps_out == "", f"leftover containers after uninstall: {ps_out}"
+    volumes_out = run(["docker", "volume", "ls", "--format", "{{.Name}}"]).stdout.splitlines()
+    assert "bizhub_db-data" in volumes_out, volumes_out
+    assert "bizhub_sites" in volumes_out, volumes_out
+    assert Path("/etc/bizhub/company.json").is_file()
+    assert Path("/var/lib/bizhub/install-state.json").is_file()
+    assert backup_path.is_file() and backup_manifest.is_file()
+
+    print(
+        json.dumps(
+            {
+                "status": "passed",
+                "release_commit": run(["git", "rev-parse", "HEAD"], cwd=args.repo).stdout.strip(),
+                "surface": surface,
+                "nine_step_flow": flow,
+            },
+            ensure_ascii=False,
+            indent=2,
+        )
+    )
 
 
 if __name__ == "__main__":

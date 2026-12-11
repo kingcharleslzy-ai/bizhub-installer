@@ -74,7 +74,7 @@ def test_no_likely_secret_material_is_committed():
 
 
 def test_public_core_does_not_import_from_private_paths():
-    import_roots = [ROOT / "app", ROOT / "bizhubctl", ROOT / "plugins"]
+    import_roots = [ROOT / "deploy", ROOT / "bizhubctl", ROOT / "plugins"]
     text = "\n".join(
         path.read_text(encoding="utf-8", errors="ignore")
         for root in import_roots
@@ -84,3 +84,4 @@ def test_public_core_does_not_import_from_private_paths():
     assert "PYTHONPATH" not in text
     assert "master_data_service" not in text
     assert "schema_migrations" not in text
+    assert not (ROOT / "erpnext_apps").exists()

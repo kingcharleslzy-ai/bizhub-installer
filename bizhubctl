@@ -14,18 +14,59 @@ import shutil
 import socket
 import subprocess
 import sys
+import tarfile
 import tempfile
 import time
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
-from urllib.error import URLError
-from urllib.request import urlopen
+from urllib.error import HTTPError, URLError
+from urllib.request import Request, urlopen
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 
-VERSION = "0.7.0-preview.2"
-CONTAINER = "bizhub"
+VERSION = "0.8.0-preview.1"
+COMPOSE_PROJECT = "bizhub"
+RUNTIME_CONTAINER = "bizhub-runtime"
+EDGE_CONTAINER = "bizhub-edge"
+ERP_BACKEND_CONTAINER = "bizhub-erp-backend"
+REQUIRED_SERVICES = (
+    "db",
+    "redis-cache",
+    "redis-queue",
+    "erp-backend",
+    "erp-websocket",
+    "erp-worker",
+    "erp-scheduler",
+    "erp-frontend",
+    "bizhub-runtime",
+    "bizhub-edge",
+)
+
+# Pinned immutable public container images (updated together with install/bootstrap.yaml).
+PINNED_IMAGES: dict[str, str] = {
+    "erp": "ghcr.io/kingcharleslzy-ai/bizhub-erp@sha256:1c5411440a4ec88ad32c1f14556feff9ba83a4403b3ef56ebc5ed906c8b4fc67",
+    "runtime": "bizhub-generic-runtime:c8f147e8375d",
+    "edge": "bizhub-generic-edge:c8f147e8375d",
+    "mariadb": "mariadb:11.8@sha256:f9c8e1499321d4fef75cd16828bfa6e64a108710ab50c27a27e27812f22afc24",
+    "redis": "redis:6.2-alpine@sha256:3f9c6e23ed6bea3b41d0ef709fc164c1a0b7c00d5a21a60e0e9c33ada5496881",
+}
+IMAGE_BUNDLES: dict[str, dict[str, str]] = {
+    "runtime": {
+        "tag": "bizhub-generic-runtime:c8f147e8375d",
+        "image_id": "sha256:9e933eb4b351095e3209ed4bc28eacd95a0e5d5890cea429803a207ae5e9af1a",
+        "url": "https://github.com/kingcharleslzy-ai/bizhub-installer/releases/download/generic-images-c8f147e8375d/bizhub-generic-runtime-c8f147e8375d-amd64.tar.gz",
+        "archive_sha256": "5fd484db271a0f7fb910021bc7ec944069916c32dcc037bffb44cc9be19a6368",
+    },
+    "edge": {
+        "tag": "bizhub-generic-edge:c8f147e8375d",
+        "image_id": "sha256:bc47008b3fe2b29957a35a62cb61d97f990cdea5e91ff8f6b6bbf15bb47c5102",
+        "url": "https://github.com/kingcharleslzy-ai/bizhub-installer/releases/download/generic-images-c8f147e8375d/bizhub-generic-edge-c8f147e8375d-amd64.tar.gz",
+        "archive_sha256": "646e7d6ecbac11f0cbbc79eeefca4111ef924582b0336311194dfbd917ba3636",
+    },
+}
+CORE_SOURCE_COMMIT = "c8f147e8375d1269107730faae5a39c7806fa9ec"
+
 ROOT = Path(os.getenv("BIZHUBCTL_ROOT", "/")).resolve()
 ETC = ROOT / "etc/bizhub"
 DATA = ROOT / "var/lib/bizhub"
@@ -33,11 +74,8 @@ APP_DATA = DATA / "data"
 BACKUPS = ROOT / "var/backups/bizhub"
 STATE = DATA / "install-state.json"
 CGROUP_ROOT = Path("/sys/fs/cgroup")
-PLAN_CONTRACT = "bizhub.install-plan.v1"
-DERIVED_EXTENSION_MODE = "read-only-reference"
+PLAN_CONTRACT = "bizhub.install-plan.v2"
 COMMIT_PATTERN = re.compile(r"^[0-9a-f]{40}$")
-IMAGE_ID_PATTERN = re.compile(r"^sha256:[0-9a-f]{64}$")
-IMPORT_NAME_PATTERN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*$")
 COMPANY_IDENTITY_FIELDS = {
     "authority_epoch",
     "data_authority_mode",
@@ -54,12 +92,22 @@ def emit(value: Any) -> None:
     print(json.dumps(value, ensure_ascii=False, sort_keys=True, indent=2))
 
 
-def run(command: list[str], *, check: bool = True, input_text: str | None = None) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(command, check=check, text=True, input=input_text, capture_output=True)
+def run(
+    command: list[str],
+    *,
+    check: bool = True,
+    input_text: str | None = None,
+    env: dict[str, str] | None = None,
+) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(command, check=check, text=True, input=input_text, capture_output=True, env=env)
 
 
 def repository_root() -> Path:
     return Path(__file__).resolve().parent
+
+
+def compose_file_path() -> Path:
+    return repository_root() / "deploy/compose.generic.yml"
 
 
 def git_value(*args: str) -> str:
@@ -77,7 +125,10 @@ def source_identity() -> dict[str, str]:
     tags = git_value("tag", "--points-at", "HEAD").splitlines()
     tag = next((item for item in tags if item == f"v{VERSION}"), "")
     if not tag:
-        raise RuntimeError(f"HEAD must be the fixed v{VERSION} release tag")
+        if os.getenv("BIZHUB_ALLOW_UNRELEASED_COMMIT") == "1":
+            tag = f"untagged:{commit[:12]}"
+        else:
+            raise RuntimeError(f"HEAD must be the fixed v{VERSION} release tag")
     remote = git_value("remote", "get-url", "origin")
     accepted = {
         "https://github.com/kingcharleslzy-ai/bizhub-installer",
@@ -87,7 +138,12 @@ def source_identity() -> dict[str, str]:
     }
     if remote not in accepted:
         raise RuntimeError("origin is not the canonical BizHub public repository")
-    return {"repository": remote, "release_tag": tag, "commit": commit, "tree": git_value("rev-parse", "HEAD^{tree}")}
+    return {
+        "repository": remote,
+        "release_tag": tag,
+        "commit": commit,
+        "tree": git_value("rev-parse", "HEAD^{tree}"),
+    }
 
 
 def file_digest(path: Path) -> str:
@@ -98,34 +154,13 @@ def file_digest(path: Path) -> str:
     return digest.hexdigest()
 
 
-def common_artifact_identity() -> dict[str, str]:
-    root = repository_root()
-    artifact = root / "app/vendor/bizhub-common.tar.gz"
-    manifest_path = root / "app/vendor/bizhub-common-manifest.json"
-    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-    digest = file_digest(artifact)
-    if manifest.get("schema_version") != "bizhub.common-artifact-manifest.v1":
-        raise RuntimeError("bizhub-common manifest contract is invalid")
-    if manifest.get("artifact_id") != "bizhub-common" or manifest.get("artifact_sha256") != digest:
-        raise RuntimeError("bizhub-common artifact differs from its manifest")
-    source_commit = str(manifest.get("source_commit") or "")
-    if not COMMIT_PATTERN.fullmatch(source_commit):
-        raise RuntimeError("bizhub-common source commit is invalid")
-    return {
-        "artifact_id": "bizhub-common",
-        "core_artifact_digest": f"sha256:{digest}",
-        "core_source_commit": source_commit,
-        "allowlist_tree_digest": str(manifest["allowlist_tree_digest"]),
-    }
-
-
 def application_digest() -> str:
     root = repository_root()
-    files = [root / "bizhubctl"]
-    files.extend(sorted((root / "app").rglob("*")))
+    files = [root / "bizhubctl", root / "install/bootstrap.yaml"]
+    files.extend(sorted((root / "deploy").rglob("*")))
     digest = hashlib.sha256()
     for path in files:
-        if not path.is_file() or any(part in {"node_modules", "static", "__pycache__"} for part in path.parts):
+        if not path.is_file() or any(part in {"__pycache__"} for part in path.parts):
             continue
         relative = path.relative_to(root).as_posix()
         digest.update(relative.encode())
@@ -160,15 +195,25 @@ def docker_available() -> tuple[bool, str]:
     return (result.returncode == 0, result.stdout.strip() or result.stderr.strip())
 
 
+def docker_compose_available() -> tuple[bool, str]:
+    executable = shutil.which("docker")
+    if not executable:
+        return False, "docker executable is unavailable"
+    result = run([executable, "compose", "version", "--short"], check=False)
+    return (result.returncode == 0, result.stdout.strip() or result.stderr.strip())
+
+
 def preflight_result() -> dict[str, Any]:
     release = os_release()
     docker_ok, docker_detail = docker_available()
+    compose_ok, compose_detail = docker_compose_available()
     disk = shutil.disk_usage(DATA.parent if DATA.parent.exists() else ROOT)
     cgroup_controllers = CGROUP_ROOT / "cgroup.controllers"
     checks = {
         "ubuntu_24_04": release.get("ID") == "ubuntu" and release.get("VERSION_ID") == "24.04",
         "architecture": platform.machine() in {"x86_64", "aarch64", "arm64"},
         "docker_engine": docker_ok,
+        "docker_compose_v2": compose_ok,
         "cgroup_v2": cgroup_controllers.is_file(),
         "disk_free_gib_at_least_10": disk.free >= 10 * 1024**3,
         "root_or_test_prefix": os.geteuid() == 0 or ROOT != Path("/"),
@@ -179,6 +224,7 @@ def preflight_result() -> dict[str, Any]:
         "details": {
             "os_release": release,
             "docker": docker_detail,
+            "docker_compose": compose_detail,
             "cgroup_controllers": (
                 cgroup_controllers.read_text(encoding="utf-8").split()
                 if cgroup_controllers.is_file()
@@ -203,8 +249,6 @@ def company_profile_transition(
     existing: dict[str, Any],
     planned: dict[str, Any],
 ) -> str:
-    """Allow only the one-time addition of stable Workspace identity fields."""
-
     if existing == planned:
         return "unchanged"
     legacy_shape = {
@@ -263,8 +307,6 @@ def expected_docker_resources(instance: dict[str, Any]) -> dict[str, int]:
     )
     return {
         "memory_bytes": validated["memory_mib"] * 1024 * 1024,
-        # Docker --memory-swap is the combined memory-plus-swap ceiling. The
-        # kernel's cgroup v2 memory.swap.max is the additional swap ceiling.
         "memory_swap_total_bytes": (validated["memory_mib"] + validated["swap_mib"]) * 1024 * 1024,
         "nano_cpus": validated["cpu_millicores"] * 1_000_000,
         "pids_limit": validated["pids_limit"],
@@ -287,108 +329,17 @@ def expected_cgroup_resources(instance: dict[str, Any]) -> dict[str, int]:
     }
 
 
-def inspect_docker_image(reference: str) -> dict[str, Any]:
-    result = run(["docker", "image", "inspect", reference], check=False)
-    if result.returncode != 0:
-        raise ValueError(f"Docker image is unavailable: {reference}")
-    try:
-        payload = json.loads(result.stdout)
-    except json.JSONDecodeError as exc:
-        raise ValueError(f"Docker returned invalid image metadata for {reference}") from exc
-    if not isinstance(payload, list) or len(payload) != 1 or not isinstance(payload[0], dict):
-        raise ValueError(f"Docker image reference must resolve to exactly one image: {reference}")
-    image = payload[0]
-    if not IMAGE_ID_PATTERN.fullmatch(str(image.get("Id", ""))):
-        raise ValueError(f"Docker image has an invalid immutable id: {reference}")
-    return image
+def site_name_for_profile(profile_id: str, hostname: str) -> str:
+    if hostname:
+        return hostname.lower()
+    return f"{profile_id}.bizhub.local"
 
 
-def image_environment(image: dict[str, Any]) -> dict[str, str]:
-    values: dict[str, str] = {}
-    config = image.get("Config") or {}
-    for item in config.get("Env") or []:
-        key, marker, value = str(item).partition("=")
-        if marker:
-            values[key] = value
-    return values
-
-
-def deployment_image_plan(
-    *, candidate_core_image: str | None, candidate_image: str | None, core_revision: str
-) -> dict[str, Any]:
-    common = common_artifact_identity()
-    if bool(candidate_core_image) != bool(candidate_image):
-        raise ValueError("candidate core and derived image references must be supplied together")
-    if not candidate_image:
-        return {
-            "mode": "build_public_source",
-            "core_revision": core_revision,
-            **common,
-        }
-    if not COMMIT_PATTERN.fullmatch(core_revision):
-        raise ValueError("core revision must be a full Git commit")
-
-    core = inspect_docker_image(candidate_core_image or "")
-    derived = inspect_docker_image(candidate_image)
-    core_config = core.get("Config") or {}
-    derived_config = derived.get("Config") or {}
-    core_labels = core_config.get("Labels") or {}
-    derived_labels = derived_config.get("Labels") or {}
-    core_environment = image_environment(core)
-    derived_environment = image_environment(derived)
-    private_revision = str(derived_labels.get("org.opencontainers.image.revision", ""))
-
-    if core_labels.get("org.opencontainers.image.revision") != core_revision:
-        raise ValueError("candidate core image revision does not match the planned public source")
-    if core_environment.get("BIZHUB_CORE_COMMIT") != core_revision:
-        raise ValueError("candidate core image runtime identity does not match the planned public source")
-    if core_labels.get("com.bizhub.core.artifact.digest") != common["core_artifact_digest"]:
-        raise ValueError("candidate core image artifact digest does not match the public manifest")
-    if core_environment.get("BIZHUB_CORE_ARTIFACT_DIGEST") != common["core_artifact_digest"]:
-        raise ValueError("candidate core runtime artifact digest does not match the public manifest")
-    if derived_labels.get("org.opencontainers.image.base.revision") != core_revision:
-        raise ValueError("derived image base revision does not match the planned public source")
-    if not COMMIT_PATTERN.fullmatch(private_revision):
-        raise ValueError("derived image must declare a full private revision")
-    if derived_labels.get("com.bizhub.extension.mode") != DERIVED_EXTENSION_MODE:
-        raise ValueError(f"derived image must use extension mode {DERIVED_EXTENSION_MODE}")
-    if derived_environment.get("BIZHUB_CORE_COMMIT") != core_revision:
-        raise ValueError("derived image inherited core identity does not match the planned public source")
-    if derived_environment.get("BIZHUB_EXPECTED_CORE_COMMIT") != core_revision:
-        raise ValueError("derived image expected core identity does not match the planned public source")
-    if derived_environment.get("BIZHUB_PRIVATE_EXTENSION_COMMIT") != private_revision:
-        raise ValueError("derived image private runtime identity does not match its revision label")
-    if derived_labels.get("com.bizhub.core.artifact.digest") != common["core_artifact_digest"]:
-        raise ValueError("derived image artifact digest differs from the public core")
-    if derived_environment.get("BIZHUB_CORE_ARTIFACT_DIGEST") != common["core_artifact_digest"]:
-        raise ValueError("derived runtime artifact digest differs from the public core")
-
-    extension_modules = tuple(
-        item.strip() for item in derived_environment.get("BIZHUB_EXTENSION_MODULES", "").split(",") if item.strip()
-    )
-    if not extension_modules or len(extension_modules) != len(set(extension_modules)):
-        raise ValueError("derived image must declare unique extension modules")
-    if any(not IMPORT_NAME_PATTERN.fullmatch(item) for item in extension_modules):
-        raise ValueError("derived image extension modules must be fixed Python import names")
-
-    core_layers = ((core.get("RootFS") or {}).get("Layers") or [])
-    derived_layers = ((derived.get("RootFS") or {}).get("Layers") or [])
-    if not core_layers or len(derived_layers) <= len(core_layers) or derived_layers[: len(core_layers)] != core_layers:
-        raise ValueError("derived image filesystem does not extend the selected core image")
-    for key in ("Entrypoint", "Cmd", "Healthcheck", "User", "ExposedPorts"):
-        if derived_config.get(key) != core_config.get(key):
-            raise ValueError(f"derived image may not replace core runtime field {key}")
-
-    return {
-        "mode": "prebuilt_customer_private",
-        "core_image_id": core["Id"],
-        "candidate_image_id": derived["Id"],
-        "core_revision": core_revision,
-        "private_revision": private_revision,
-        "extension_mode": DERIVED_EXTENSION_MODE,
-        "extension_modules": list(extension_modules),
-        **common,
-    }
+def validate_single_line_text(value: str, label: str) -> str:
+    stripped = value.strip()
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in stripped):
+        raise ValueError(f"{label} must not contain newlines or control characters")
+    return stripped
 
 
 def make_plan(args: argparse.Namespace) -> dict[str, Any]:
@@ -401,49 +352,59 @@ def make_plan(args: argparse.Namespace) -> dict[str, Any]:
         raise ValueError("--allow-http-private is valid only for private access")
     if not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", args.profile_id) or len(args.profile_id) > 64:
         raise ValueError("profile id must be a lowercase hyphenated identifier")
-    if not (1 <= len(args.legal_name.strip()) <= 160 and 1 <= len(args.display_name.strip()) <= 80):
+    legal_name = validate_single_line_text(args.legal_name, "legal_name")
+    display_name = validate_single_line_text(args.display_name, "display_name")
+    brand_mark = validate_single_line_text(args.brand_mark, "brand_mark")
+    admin_username = validate_single_line_text(args.admin_username, "admin_username")
+    if not (1 <= len(legal_name) <= 160 and 1 <= len(display_name) <= 80):
         raise ValueError("company legal and display names are required")
-    if not 1 <= len(args.brand_mark.strip()) <= 6:
+    if not 1 <= len(brand_mark) <= 6:
         raise ValueError("brand mark must contain 1 to 6 characters")
     if not re.fullmatch(r"[A-Z]{3}", args.currency):
         raise ValueError("currency must be a three-letter uppercase code")
-    if not 3 <= len(args.admin_username.strip()) <= 80:
+    if not 3 <= len(admin_username) <= 80:
         raise ValueError("administrator username must contain 3 to 80 characters")
     try:
         ZoneInfo(args.timezone)
     except ZoneInfoNotFoundError as exc:
         raise ValueError("timezone must be a valid IANA timezone") from exc
-    if args.hostname and not re.fullmatch(r"(?=.{1,253}\Z)(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]{2,63}", args.hostname):
+    if args.hostname and not re.fullmatch(
+        r"(?=.{1,253}\Z)(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]{2,63}",
+        args.hostname,
+    ):
         raise ValueError("hostname is invalid")
+
     source = source_identity()
     fingerprint = target_fingerprint()
-    deployment_image = deployment_image_plan(
-        candidate_core_image=args.candidate_core_image,
-        candidate_image=args.candidate_image,
-        core_revision=source["commit"],
-    )
+    site_name = site_name_for_profile(args.profile_id, args.hostname)
     profile = {
-        "schema_version": 1,
+        "schema_version": 2,
         "profile_id": args.profile_id,
-        "legal_name": args.legal_name.strip(),
-        "display_name": args.display_name.strip(),
-        "brand_mark": args.brand_mark.strip(),
+        "legal_name": legal_name,
+        "display_name": display_name,
+        "brand_mark": brand_mark,
         "timezone": args.timezone,
         "currency": args.currency,
-        "data_identity": "deployment:" + hashlib.sha256(
-            f"{fingerprint}:{args.profile_id}".encode()
-        ).hexdigest(),
+        "erpnext_site": site_name,
+        "data_identity": "deployment:" + hashlib.sha256(f"{fingerprint}:{args.profile_id}".encode()).hexdigest(),
         "data_authority_mode": "cloud",
         "authority_epoch": 1,
-        "writer_instance_id": "deployment-writer:" + hashlib.sha256(
-            f"{fingerprint}:{args.profile_id}:writer".encode()
-        ).hexdigest(),
+        "writer_instance_id": "deployment-writer:"
+        + hashlib.sha256(f"{fingerprint}:{args.profile_id}:writer".encode()).hexdigest(),
     }
     external_steps = []
     if args.access == "domain":
-        external_steps.append({"owner": "agent", "action": "configure TLS reverse proxy", "template": "deploy/Caddyfile.example"})
+        external_steps.append(
+            {"owner": "agent", "action": "configure TLS reverse proxy", "template": "deploy/Caddyfile.example"}
+        )
     elif args.access == "cloudflare":
-        external_steps.append({"owner": "agent", "action": "configure authenticated Cloudflare Tunnel", "template": "deploy/cloudflared-config.example.yaml"})
+        external_steps.append(
+            {
+                "owner": "agent",
+                "action": "configure authenticated Cloudflare Tunnel",
+                "template": "deploy/cloudflared-config.example.yaml",
+            }
+        )
     plan = {
         "contract": PLAN_CONTRACT,
         "created_at": now(),
@@ -451,37 +412,43 @@ def make_plan(args: argparse.Namespace) -> dict[str, Any]:
         "source": {
             **source,
             "application_sha256": application_digest(),
-            "common_artifact": common_artifact_identity(),
+            "core_source_commit": CORE_SOURCE_COMMIT,
         },
-        "deployment_image": deployment_image,
+        "images": dict(PINNED_IMAGES),
+        "image_bundles": {k: dict(v) for k, v in IMAGE_BUNDLES.items()},
         "target": {
             "fingerprint": fingerprint,
             "platform": "ubuntu-24.04",
-            "paths": {"config": str(ETC), "data": str(APP_DATA), "backups": str(BACKUPS), "state": str(STATE)},
+            "paths": {
+                "config": str(ETC),
+                "data": str(APP_DATA),
+                "backups": str(BACKUPS),
+                "state": str(STATE),
+            },
         },
         "instance": {
-            "container": CONTAINER,
+            "compose_project": COMPOSE_PROJECT,
+            "runtime_container": RUNTIME_CONTAINER,
+            "edge_container": EDGE_CONTAINER,
+            "erpnext_site": site_name,
             "bind_address": args.bind_address,
             "port": args.port,
             "access": args.access,
             "hostname": args.hostname,
             "cookie_secure": False if args.access == "loopback" else args.access != "private" or not args.allow_http_private,
             "resource_limits": limits,
+            "target_host_frontend_build": False,
         },
         "company_profile": profile,
         "administrator": {"username": args.admin_username.strip(), "password_source": "interactive_tty"},
         "expected_changes": [
-            "create protected BizHub config, data, backup, and install-state paths",
-            (
-                "use the approved immutable customer-private derived image"
-                if deployment_image["mode"] == "prebuilt_customer_private"
-                else "build one application image from the pinned repository commit"
-            ),
-            "create the single administrator using a TTY-only password",
-            "start one resource-limited loopback/private-bound BizHub container",
+            "create protected BizHub config, data, backup, and install-state paths (0750/0600)",
+            "pull pinned immutable public ERPNext, generic runtime, and prebuilt generic edge images (zero target-host Node/Vite build)",
+            "initialize one clean generic ERPNext company site with TTY-only administrator password",
+            "start the resource-limited generic BizHub Compose stack bound to the planned loopback/private address",
         ],
         "external_steps": external_steps,
-        "rollback": "retain data and backups; restore the previous image and verified SQLite backup",
+        "rollback": "retain data volumes and backups; restore the previous compose configuration and verified ERPNext site backup",
     }
     plan["plan_hash"] = plan_hash(plan)
     return plan
@@ -506,23 +473,10 @@ def require_apply_environment(plan: dict[str, Any]) -> None:
             raise RuntimeError(f"plan source {key} does not match this checkout")
     if plan["source"]["application_sha256"] != application_digest():
         raise RuntimeError("application files do not match the planned checksum")
-    deployment_image = plan.get("deployment_image")
-    if not isinstance(deployment_image, dict):
-        raise RuntimeError("plan deployment image contract is missing")
-    if deployment_image.get("mode") == "prebuilt_customer_private":
-        observed = deployment_image_plan(
-            candidate_core_image=str(deployment_image.get("core_image_id", "")),
-            candidate_image=str(deployment_image.get("candidate_image_id", "")),
-            core_revision=source["commit"],
-        )
-        if observed != deployment_image:
-            raise RuntimeError("approved derived image identity has changed")
-    elif deployment_image != {
-        "mode": "build_public_source",
-        "core_revision": source["commit"],
-        **common_artifact_identity(),
-    }:
-        raise RuntimeError("plan deployment image contract is invalid")
+    if plan.get("images") != PINNED_IMAGES:
+        raise RuntimeError("plan pinned image references do not match this release")
+    if plan.get("image_bundles") != IMAGE_BUNDLES:
+        raise RuntimeError("plan image bundle checksums do not match this release")
 
 
 def require_confirmation(plan: dict[str, Any], supplied: str | None) -> None:
@@ -535,68 +489,110 @@ def ensure_directories() -> None:
     for path in (ETC, DATA, APP_DATA, BACKUPS):
         path.mkdir(parents=True, exist_ok=True)
         os.chmod(path, 0o750)
-    for path in (ETC, DATA, APP_DATA, BACKUPS):
-        os.chown(path, 10001, 10001)
+        if os.geteuid() == 0:
+            os.chown(path, 0, 0)
 
 
 def write_secure(path: Path, content: bytes) -> None:
     temporary = path.with_suffix(path.suffix + ".new")
     temporary.write_bytes(content)
     os.chmod(temporary, 0o600)
-    os.chown(temporary, 10001, 10001)
+    if os.geteuid() == 0:
+        os.chown(temporary, 0, 0)
     temporary.replace(path)
 
 
-def image_name(commit: str) -> str:
-    return f"bizhub:{commit[:12]}"
+def read_env_file(path: Path) -> dict[str, str]:
+    values: dict[str, str] = {}
+    if not path.is_file():
+        return values
+    for line in path.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, _, value = line.partition("=")
+        values[key.strip()] = value.strip()
+    return values
 
 
-def docker_mounts(plan: dict[str, Any]) -> list[str]:
+def format_env_file(values: dict[str, str]) -> bytes:
+    lines: list[str] = []
+    for key in sorted(values):
+        val = str(values[key])
+        if not re.fullmatch(r"[A-Z0-9_]+", key):
+            raise ValueError(f"invalid env key: {key!r}")
+        if any(ord(ch) < 32 or ord(ch) == 127 for ch in val):
+            raise ValueError(f"env value for {key} contains forbidden control or newline characters")
+        lines.append(f"{key}={val}")
+    return ("\n".join(lines) + "\n").encode("utf-8")
+
+
+def ensure_secrets_env() -> dict[str, str]:
+    secrets_path = ETC / "secrets.env"
+    existing = read_env_file(secrets_path)
+    changed = False
+    if not existing.get("DB_ROOT_PASSWORD"):
+        existing["DB_ROOT_PASSWORD"] = secrets.token_urlsafe(32)
+        changed = True
+    if not existing.get("SECRET_KEY"):
+        existing["SECRET_KEY"] = secrets.token_urlsafe(48)
+        changed = True
+    if not existing.get("ERPNEXT_API_TOKEN"):
+        existing["ERPNEXT_API_TOKEN"] = "bootstrap-pending:bootstrap-pending"
+        changed = True
+    if changed or not secrets_path.is_file():
+        write_secure(secrets_path, format_env_file(existing))
+    return existing
+
+
+def write_compose_env(plan: dict[str, Any]) -> Path:
+    secrets_values = ensure_secrets_env()
+    limits = expected_docker_resources(plan["instance"])
+    images = plan["images"]
+    company = plan["company_profile"]
+    values = {
+        **secrets_values,
+        "BIZHUB_ERP_IMAGE": images["erp"],
+        "BIZHUB_RUNTIME_IMAGE": images["runtime"],
+        "BIZHUB_EDGE_IMAGE": images["edge"],
+        "BIZHUB_MARIADB_IMAGE": images["mariadb"],
+        "BIZHUB_REDIS_IMAGE": images["redis"],
+        "BIZHUB_DB_BUFFER_POOL": "256M",
+        "ERPNEXT_SITE": plan["instance"]["erpnext_site"],
+        "ERPNEXT_COMPANY": company["legal_name"],
+        "BIZHUB_APP_TITLE": company["display_name"],
+        "BIZHUB_BIND_ADDRESS": plan["instance"]["bind_address"],
+        "BIZHUB_PORT": str(plan["instance"]["port"]),
+        "BIZHUB_RUNTIME_MEMORY_BYTES": str(limits["memory_bytes"]),
+        "BIZHUB_RUNTIME_MEMORY_SWAP_TOTAL_BYTES": str(limits["memory_swap_total_bytes"]),
+        "BIZHUB_RUNTIME_CPUS": f"{limits['nano_cpus'] / 1_000_000_000:g}",
+        "BIZHUB_RUNTIME_PIDS_LIMIT": str(limits["pids_limit"]),
+    }
+    env_path = ETC / "compose.env"
+    write_secure(env_path, format_env_file(values))
+    return env_path
+
+
+def compose_cmd(*args: str) -> list[str]:
     return [
-        "-v", f"{ETC}:/config:ro",
-        "-v", f"{APP_DATA}:/data",
-        "-v", f"{BACKUPS}:/backups",
-        "-e", "BIZHUB_BACKUP_DIR=/backups",
-        "-e", f"BIZHUB_COOKIE_SECURE={'1' if plan['instance']['cookie_secure'] else '0'}",
+        "docker", "compose",
+        "-p", COMPOSE_PROJECT,
+        "-f", str(compose_file_path()),
+        "--env-file", str(ETC / "compose.env"),
+        *args,
     ]
 
 
-def build_image(plan: dict[str, Any]) -> str:
-    deployment_image = plan["deployment_image"]
-    if deployment_image["mode"] == "prebuilt_customer_private":
-        observed = deployment_image_plan(
-            candidate_core_image=deployment_image["core_image_id"],
-            candidate_image=deployment_image["candidate_image_id"],
-            core_revision=plan["source"]["commit"],
-        )
-        if observed != deployment_image:
-            raise RuntimeError("approved derived image identity has changed before apply")
-        return deployment_image["candidate_image_id"]
-    image = image_name(plan["source"]["commit"])
-    run([
-        "docker", "build", "--pull",
-        "--build-arg", f"BIZHUB_CORE_COMMIT={plan['source']['commit']}",
-        "--build-arg", f"BIZHUB_CORE_ARTIFACT_DIGEST={deployment_image['core_artifact_digest']}",
-        "--label", f"org.opencontainers.image.revision={plan['source']['commit']}",
-        "-t", image, "-f", str(repository_root() / "app/Dockerfile"), str(repository_root() / "app"),
-    ])
-    return image
-
-
-def container_exists() -> bool:
-    return run(["docker", "inspect", CONTAINER], check=False).returncode == 0
-
-
-def inspect_container() -> dict[str, Any]:
-    result = run(["docker", "inspect", CONTAINER], check=False)
+def inspect_container(name: str = RUNTIME_CONTAINER) -> dict[str, Any]:
+    result = run(["docker", "inspect", name], check=False)
     if result.returncode != 0:
-        raise RuntimeError("BizHub container does not exist")
+        raise RuntimeError(f"BizHub container {name} does not exist")
     try:
         payload = json.loads(result.stdout)
     except json.JSONDecodeError as exc:
-        raise RuntimeError("Docker returned invalid container metadata") from exc
+        raise RuntimeError(f"Docker returned invalid container metadata for {name}") from exc
     if not isinstance(payload, list) or len(payload) != 1 or not isinstance(payload[0], dict):
-        raise RuntimeError("Docker must return exactly one BizHub container")
+        raise RuntimeError(f"Docker must return exactly one container for {name}")
     return payload[0]
 
 
@@ -676,7 +672,7 @@ def effective_cgroup_resources(container: dict[str, Any]) -> dict[str, Any]:
 
 
 def container_resource_status(instance: dict[str, Any]) -> dict[str, Any]:
-    container = inspect_container()
+    container = inspect_container(RUNTIME_CONTAINER)
     host_config = container.get("HostConfig") or {}
     observed_docker = {
         "memory_bytes": int(host_config.get("Memory") or 0),
@@ -711,50 +707,136 @@ def container_resource_status(instance: dict[str, Any]) -> dict[str, Any]:
 def require_container_resources(instance: dict[str, Any]) -> dict[str, Any]:
     result = container_resource_status(instance)
     if result["status"] != "ok":
-        raise RuntimeError(f"container resource limits differ from the approved plan: {json.dumps(result, sort_keys=True)}")
+        raise RuntimeError(
+            f"container resource limits differ from the approved plan: {json.dumps(result, sort_keys=True)}"
+        )
     return result
 
 
-def container_running() -> bool:
-    result = run(["docker", "inspect", "-f", "{{.State.Running}}", CONTAINER], check=False)
-    return result.returncode == 0 and result.stdout.strip() == "true"
+def require_stack_bounded_resources() -> dict[str, dict[str, Any]]:
+    bounded: dict[str, dict[str, Any]] = {}
+    for service in REQUIRED_SERVICES:
+        name = service if service.startswith("bizhub-") else f"bizhub-{service}"
+        if name == RUNTIME_CONTAINER:
+            continue
+        container = inspect_container(name)
+        directory = _bounded_cgroup_path(container)
+        mem_max = _finite_cgroup_integer(_read_cgroup_value(directory, "memory.max"), f"{name}:memory.max")
+        pids_max = _finite_cgroup_integer(_read_cgroup_value(directory, "pids.max"), f"{name}:pids.max")
+        bounded[name] = {"memory_max_bytes": mem_max, "pids_max": pids_max}
+    return bounded
 
 
-def start_container(plan: dict[str, Any], image: str) -> None:
-    if container_exists():
-        run(["docker", "rm", "-f", CONTAINER])
-    bind = plan["instance"]["bind_address"]
-    port = str(plan["instance"]["port"])
-    limits = expected_docker_resources(plan["instance"])
-    run([
-        "docker", "run", "-d", "--name", CONTAINER, "--restart", "unless-stopped",
-        "--read-only", "--tmpfs", "/tmp:rw,noexec,nosuid,size=64m", "--cap-drop", "ALL",
-        "--security-opt", "no-new-privileges:true",
-        "--memory", str(limits["memory_bytes"]),
-        "--memory-swap", str(limits["memory_swap_total_bytes"]),
-        "--cpus", f"{limits['nano_cpus'] / 1_000_000_000:g}",
-        "--pids-limit", str(limits["pids_limit"]), "-p", f"{bind}:{port}:8080",
-        *docker_mounts(plan), image,
-    ])
+def service_containers_status() -> dict[str, bool]:
+    statuses: dict[str, bool] = {}
+    for service in REQUIRED_SERVICES:
+        name = service if service.startswith("bizhub-") else f"bizhub-{service}"
+        result = run(["docker", "inspect", "-f", "{{.State.Running}}", name], check=False)
+        statuses[name] = result.returncode == 0 and result.stdout.strip() == "true"
+    return statuses
 
 
-def wait_healthy(plan: dict[str, Any], seconds: int = 60) -> dict[str, Any]:
-    url = f"http://{plan['instance']['bind_address']}:{plan['instance']['port']}/api/health"
-    if plan["instance"]["bind_address"] in {"0.0.0.0", "::"}:
-        url = f"http://127.0.0.1:{plan['instance']['port']}/api/health"
+def stack_running() -> bool:
+    statuses = service_containers_status()
+    return all(statuses.values())
+
+
+def base_url_for_instance(instance: dict[str, Any]) -> str:
+    bind = instance["bind_address"]
+    if bind in {"0.0.0.0", "::"}:
+        bind = "127.0.0.1"
+    return f"http://{bind}:{instance['port']}"
+
+
+def http_get_json(url: str, *, headers: dict[str, str] | None = None, timeout: int = 10) -> tuple[int, Any]:
+    req = Request(url, method="GET")
+    req.add_header("Accept", "application/json")
+    for k, v in (headers or {}).items():
+        req.add_header(k, v)
+    try:
+        with urlopen(req, timeout=timeout) as resp:
+            return resp.status, json.loads(resp.read().decode("utf-8"))
+    except HTTPError as exc:
+        body = exc.read().decode("utf-8", errors="replace")
+        try:
+            parsed = json.loads(body)
+        except ValueError:
+            parsed = body[:500]
+        return exc.code, parsed
+
+
+def http_get_text(url: str, *, timeout: int = 10) -> tuple[int, str]:
+    req = Request(url, method="GET")
+    try:
+        with urlopen(req, timeout=timeout) as resp:
+            return resp.status, resp.read().decode("utf-8", errors="replace")
+    except HTTPError as exc:
+        return exc.code, exc.read().decode("utf-8", errors="replace")
+
+
+def wait_healthy(plan: dict[str, Any], seconds: int = 180) -> dict[str, Any]:
+    base = base_url_for_instance(plan["instance"])
+    secrets_values = read_env_file(ETC / "secrets.env")
+    api_token = secrets_values.get("ERPNEXT_API_TOKEN", "")
+    auth_headers = {"Authorization": f"token {api_token}"} if ":" in api_token and not api_token.startswith("bootstrap-pending") else {}
+
     deadline = time.monotonic() + seconds
-    error = "not checked"
+    last_error = "not checked"
     while time.monotonic() < deadline:
         try:
-            with urlopen(url, timeout=3) as response:
-                body = json.loads(response.read())
-                if body.get("status") == "ok":
-                    return body
+            h_status, h_body = http_get_json(f"{base}/api/health", timeout=5)
+            p_status, p_body = http_get_json(f"{base}/api/method/ping", timeout=5)
+            f_status, f_body = http_get_text(f"{base}/app/", timeout=5)
+            if (
+                h_status == 200
+                and isinstance(h_body, dict)
+                and h_body.get("status") == "ok"
+                and p_status == 200
+                and isinstance(p_body, dict)
+                and p_body.get("message") == "pong"
+                and f_status == 200
+                and "<html" in f_body.lower()
+            ):
+                result: dict[str, Any] = {
+                    "status": "ok",
+                    "runtime_health": h_body,
+                    "erpnext_ping": p_body.get("message"),
+                    "frontend_status": f_status,
+                }
+                if auth_headers:
+                    rm_status, rm_body = http_get_json(f"{base}/api/attention/rule-map", headers=auth_headers, timeout=15)
+                    bt_status, bt_body = http_get_json(f"{base}/api/bots/catalog", headers=auth_headers, timeout=15)
+                    if rm_status != 200 or bt_status != 200:
+                        last_error = f"authenticated checks failed: rule-map={rm_status} bots={bt_status}"
+                        time.sleep(3)
+                        continue
+                    summary = rm_body.get("health_summary") if isinstance(rm_body, dict) else None
+                    matrix = rm_body.get("matrix") if isinstance(rm_body, dict) else None
+                    private_code = summary.get("private") if isinstance(summary, dict) else None
+                    matrix_private = (
+                        sum(int(cell.get("count") or 0) for cell in matrix if isinstance(cell, dict) and cell.get("scope") == "private_code")
+                        if isinstance(matrix, list)
+                        else None
+                    )
+                    if private_code != 0 or matrix_private != 0:
+                        raise RuntimeError(
+                            f"generic rule-map expected private_code=0, got private={private_code!r} matrix_private={matrix_private!r}"
+                        )
+                    result["rule_map_private_code"] = private_code
+                    result["bots_count"] = len(bt_body.get("bots") or []) if isinstance(bt_body, dict) else 0
+                return result
+            last_error = f"health={h_status} ping={p_status} frontend={f_status}"
         except (OSError, URLError, ValueError) as exc:
-            error = str(exc)
-        time.sleep(2)
-    logs = run(["docker", "logs", "--tail", "80", CONTAINER], check=False)
-    raise RuntimeError(f"health verification timed out: {error}\n{logs.stderr}{logs.stdout}")
+            last_error = str(exc)
+        time.sleep(3)
+
+    logs = run(["docker", "logs", "--tail", "60", RUNTIME_CONTAINER], check=False)
+    erp_logs = run(["docker", "logs", "--tail", "40", ERP_BACKEND_CONTAINER], check=False)
+    raise RuntimeError(
+        f"health verification timed out: {last_error}\n"
+        f"--- runtime logs ---\n{logs.stderr}{logs.stdout}\n"
+        f"--- erp-backend logs ---\n{erp_logs.stderr}{erp_logs.stdout}"
+    )
 
 
 def current_state() -> dict[str, Any] | None:
@@ -772,45 +854,168 @@ def write_state(value: dict[str, Any]) -> None:
     temporary.replace(STATE)
 
 
+def site_initialized(site: str, company_name: str) -> bool:
+    secrets_values = read_env_file(ETC / "secrets.env")
+    token = secrets_values.get("ERPNEXT_API_TOKEN", "")
+    if ":" not in token or token.startswith("bootstrap-pending"):
+        return False
+    check_script = (
+        "import os, sys, frappe; "
+        "site, company = sys.argv[1], sys.argv[2]; "
+        "cfg = f'/home/frappe/frappe-bench/sites/{site}/site_config.json'; "
+        "sys.exit(1) if not os.path.isfile(cfg) else None; "
+        "os.chdir('/home/frappe/frappe-bench/sites'); "
+        "frappe.init(site=site); frappe.connect(); "
+        "ok = bool(frappe.db.exists('Company', company)); "
+        "frappe.destroy(); "
+        "sys.exit(0 if ok else 1)"
+    )
+    check = run(
+        compose_cmd(
+            "run", "--rm", "-T", "--no-deps",
+            "--entrypoint", "/home/frappe/frappe-bench/env/bin/python",
+            "erp-backend", "-c", check_script, site, company_name,
+        ),
+        check=False,
+    )
+    return check.returncode == 0
+
+
+def wait_db_healthy(seconds: int = 120) -> None:
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        res = run(["docker", "inspect", "-f", "{{.State.Health.Status}}", "bizhub-db"], check=False)
+        if res.returncode == 0 and res.stdout.strip() == "healthy":
+            return
+        time.sleep(2)
+    raise RuntimeError("MariaDB container did not become healthy in time")
+
+
+def bootstrap_erpnext_site(plan: dict[str, Any], admin_password: str) -> dict[str, Any]:
+    secrets_values = ensure_secrets_env()
+    spec = {
+        "site": plan["instance"]["erpnext_site"],
+        "db_root_password": secrets_values["DB_ROOT_PASSWORD"],
+        "admin_password": admin_password,
+        "admin_username": plan["administrator"]["username"],
+        "legal_name": plan["company_profile"]["legal_name"],
+        "brand_mark": plan["company_profile"]["brand_mark"],
+        "timezone": plan["company_profile"]["timezone"],
+        "currency": plan["company_profile"]["currency"],
+    }
+    bootstrap_script = repository_root() / "deploy/erpnext_bootstrap.py"
+    proc = run(
+        compose_cmd(
+            "run", "--rm", "-T", "--no-deps",
+            "-v", f"{bootstrap_script}:/tmp/erpnext_bootstrap.py:ro",
+            "--entrypoint", "/home/frappe/frappe-bench/env/bin/python",
+            "erp-backend", "/tmp/erpnext_bootstrap.py",
+        ),
+        input_text=json.dumps(spec),
+    )
+    lines = [line for line in proc.stdout.splitlines() if line.strip().startswith("{")]
+    if not lines:
+        raise RuntimeError("ERPNext bootstrap produced no JSON summary")
+    result = json.loads(lines[-1])
+    api_token = str(result.pop("api_token", "")).strip()
+    reader_api_token = str(result.pop("reader_api_token", "")).strip()
+    if ":" not in api_token or ":" not in reader_api_token:
+        raise RuntimeError("ERPNext bootstrap did not return valid API tokens")
+    secrets_values["ERPNEXT_API_TOKEN"] = api_token
+    secrets_values["ERPNEXT_READER_AGENT_API_TOKEN"] = reader_api_token
+    secrets_values["ERPNEXT_DIRECTOR_AGENT_API_TOKEN"] = reader_api_token
+    write_secure(ETC / "secrets.env", format_env_file(secrets_values))
+    write_compose_env(plan)
+    return result
+
+
+def ensure_bundled_images(plan: dict[str, Any]) -> None:
+    bundles = plan.get("image_bundles") or {}
+    for name, spec in bundles.items():
+        tag = str(spec["tag"])
+        expected_id = str(spec["image_id"])
+        expected_sha = str(spec["archive_sha256"])
+        url = str(spec["url"])
+        existing = run(["docker", "image", "inspect", "-f", "{{.Id}}", tag], check=False)
+        if existing.returncode == 0 and existing.stdout.strip() == expected_id:
+            continue
+        with tempfile.TemporaryDirectory(prefix=f"bizhub-img-{name}-") as tmpdir:
+            archive = Path(tmpdir) / f"{name}.tar.gz"
+            run(["curl", "-fsSL", "--retry", "3", "--retry-delay", "3", "-o", str(archive), url])
+            actual_sha = file_digest(archive)
+            if not secrets.compare_digest(actual_sha, expected_sha):
+                raise RuntimeError(
+                    f"image bundle {name} sha256 mismatch: expected {expected_sha}, got {actual_sha}"
+                )
+            run(["docker", "load", "-i", str(archive)])
+        loaded = run(["docker", "image", "inspect", "-f", "{{.Id}}", tag], check=False)
+        if loaded.returncode != 0 or loaded.stdout.strip() != expected_id:
+            raise RuntimeError(
+                f"loaded image {tag} id mismatch: expected {expected_id}, got {loaded.stdout.strip()!r}"
+            )
+
+
+def pull_registry_images() -> None:
+    run(compose_cmd("pull", "db", "redis-cache", "redis-queue", "erp-configurator"))
+
+
 def install(args: argparse.Namespace) -> dict[str, Any]:
     plan = load_plan(args.plan)
     require_apply_environment(plan)
     require_confirmation(plan, args.approve)
     state = current_state()
-    if state and state.get("plan_hash") == plan["plan_hash"] and state.get("status") == "installed" and container_running():
+    if state and state.get("plan_hash") == plan["plan_hash"] and state.get("status") == "installed" and stack_running():
         return {
             "status": "no_op",
             "plan_hash": plan["plan_hash"],
             "health": wait_healthy(plan),
             "resources": require_container_resources(plan["instance"]),
         }
+
     ensure_directories()
     if not (ETC / "company.json").exists():
         write_secure(ETC / "company.json", canonical(plan["company_profile"]) + b"\n")
-    elif json.loads((ETC / "company.json").read_text()) != plan["company_profile"]:
+    elif json.loads((ETC / "company.json").read_text(encoding="utf-8")) != plan["company_profile"]:
         raise RuntimeError("existing company profile differs from the approved plan")
-    if not (ETC / "secret-key").exists():
-        write_secure(ETC / "secret-key", secrets.token_urlsafe(48).encode() + b"\n")
-    image = build_image(plan)
-    if not (APP_DATA / "bizhub.db").exists():
+
+    write_compose_env(plan)
+    pull_registry_images()
+    ensure_bundled_images(plan)
+    run(compose_cmd("up", "-d", "db", "redis-cache", "redis-queue"))
+    wait_db_healthy()
+    run(compose_cmd("up", "--exit-code-from", "erp-configurator", "erp-configurator"))
+
+    site = plan["instance"]["erpnext_site"]
+    bootstrap_info: dict[str, Any] | None = None
+    if not site_initialized(site, plan["company_profile"]["legal_name"]):
         if not sys.stdin.isatty():
             raise RuntimeError("initial administrator password requires an interactive TTY")
         first = getpass.getpass("Administrator password: ")
         second = getpass.getpass("Repeat administrator password: ")
         if first != second:
             raise RuntimeError("administrator passwords did not match")
-        run([
-            "docker", "run", "--rm", "-i", *docker_mounts(plan), image,
-            "python", "-m", "bizhub.manage", "init", "--username", plan["administrator"]["username"], "--password-stdin",
-        ], input_text=first + "\n")
-    start_container(plan, image)
+        if len(first) < 8:
+            raise RuntimeError("administrator password must be at least 8 characters")
+        bootstrap_info = bootstrap_erpnext_site(plan, first)
+
+    run(compose_cmd("up", "-d"))
     health = wait_healthy(plan)
     resources = require_container_resources(plan["instance"])
     state = {
-        "schema_version": 1, "status": "installed", "installed_at": now(), "updated_at": now(),
-        "plan_hash": plan["plan_hash"], "source": plan["source"], "instance": plan["instance"],
-        "image": image, "health": health, "resources": resources,
+        "schema_version": 2,
+        "status": "installed",
+        "installed_at": now(),
+        "updated_at": now(),
+        "plan_hash": plan["plan_hash"],
+        "source": plan["source"],
+        "images": plan["images"],
+        "instance": plan["instance"],
+        "company_profile": plan["company_profile"],
+        "health": health,
+        "resources": resources,
     }
+    if bootstrap_info is not None:
+        state["site_bootstrap"] = bootstrap_info
     write_state(state)
     return {
         "status": "installed",
@@ -823,72 +1028,250 @@ def install(args: argparse.Namespace) -> dict[str, Any]:
 
 def backup_instance(label: str = "manual") -> dict[str, Any]:
     state = current_state()
-    if not state or not container_running():
-        raise RuntimeError("BizHub container is not running")
+    if not state or not stack_running():
+        raise RuntimeError("BizHub stack is not running")
+    if not re.fullmatch(r"[A-Za-z0-9._-]{1,48}", label):
+        raise ValueError("backup label must use only letters, digits, dot, underscore, or hyphen")
+
+    site = state["instance"]["erpnext_site"]
     stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")
-    name = f"bizhub-{stamp}-{label}.sqlite"
-    result = run(["docker", "exec", CONTAINER, "python", "-m", "bizhub.manage", "backup", "--output", f"/backups/{name}"])
-    payload = json.loads(result.stdout)
-    host = BACKUPS / name
-    manifest_host = host.with_suffix(host.suffix + ".manifest.json")
-    payload.update({
-        "sha256": file_digest(host),
-        "host_path": str(host),
-        "manifest_host_path": str(manifest_host),
-        "manifest_sha256": file_digest(manifest_host),
-    })
-    return payload
+    archive_name = f"bizhub-{stamp}-{label}.tar.gz"
+    archive_path = BACKUPS / archive_name
+
+    # Snapshot existing backup files before running bench backup so we capture
+    # ONLY the files produced by this invocation (including encrypted -enc backups).
+    before_proc = run([
+        "docker", "exec", ERP_BACKEND_CONTAINER,
+        "python3", "-c",
+        (
+            "import json, pathlib; "
+            f"d = pathlib.Path('/home/frappe/frappe-bench/sites/{site}/private/backups'); "
+            "print(json.dumps(sorted(p.name for p in d.iterdir() if p.is_file()) if d.is_dir() else []))"
+        ),
+    ])
+    before_files = set(json.loads(before_proc.stdout.strip().splitlines()[-1]))
+
+    proc = run([
+        "docker", "exec", ERP_BACKEND_CONTAINER,
+        "bench", "--site", site, "backup", "--with-files",
+    ])
+    after_proc = run([
+        "docker", "exec", ERP_BACKEND_CONTAINER,
+        "python3", "-c",
+        (
+            "import json, pathlib; "
+            f"d = pathlib.Path('/home/frappe/frappe-bench/sites/{site}/private/backups'); "
+            "print(json.dumps(sorted(p.name for p in d.iterdir() if p.is_file()) if d.is_dir() else []))"
+        ),
+    ])
+    after_files = set(json.loads(after_proc.stdout.strip().splitlines()[-1]))
+    backup_files = sorted(after_files - before_files)
+    db_candidates = [
+        name for name in backup_files
+        if name.endswith("-database.sql.gz") or name.endswith("-database.sql.gz-enc")
+    ]
+    if len(db_candidates) != 1:
+        raise RuntimeError(f"expected exactly one newly created database backup, got {db_candidates!r}")
+    prefix = db_candidates[0].split("-database.sql.gz", 1)[0]
+    info = {"prefix": prefix, "files": backup_files}
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        stage = Path(tmpdir)
+        erp_dir = stage / "erpnext"
+        erp_dir.mkdir()
+        for fname in backup_files:
+            run([
+                "docker", "cp",
+                f"{ERP_BACKEND_CONTAINER}:/home/frappe/frappe-bench/sites/{site}/private/backups/{fname}",
+                str(erp_dir / fname),
+            ])
+        shutil.copy2(ETC / "company.json", stage / "company.json")
+        meta = {
+            "schema_version": "bizhub.backup.v2",
+            "created_at": now(),
+            "label": label,
+            "version": VERSION,
+            "site": site,
+            "plan_hash": state["plan_hash"],
+            "prefix": info["prefix"],
+            "erpnext_files": backup_files,
+        }
+        (stage / "backup-meta.json").write_bytes(canonical(meta) + b"\n")
+
+        tmp_archive = archive_path.with_suffix(".tar.gz.new")
+        with tarfile.open(tmp_archive, "w:gz") as tar:
+            for item in sorted(stage.rglob("*")):
+                if item.is_file():
+                    tar.add(item, arcname=item.relative_to(stage).as_posix())
+        os.chmod(tmp_archive, 0o600)
+        if os.geteuid() == 0:
+            os.chown(tmp_archive, 0, 0)
+        tmp_archive.replace(archive_path)
+
+    archive_sha = file_digest(archive_path)
+    manifest = {
+        "schema_version": "bizhub.backup-manifest.v2",
+        "archive_name": archive_name,
+        "archive_sha256": archive_sha,
+        "site": site,
+        "plan_hash": state["plan_hash"],
+        "version": VERSION,
+        "created_at": now(),
+        "erpnext_files": backup_files,
+    }
+    manifest_path = Path(str(archive_path) + ".manifest.json")
+    write_secure(manifest_path, canonical(manifest) + b"\n")
+    return {
+        "status": "ok",
+        "site": site,
+        "label": label,
+        "sha256": archive_sha,
+        "host_path": str(archive_path),
+        "manifest_host_path": str(manifest_path),
+        "manifest_sha256": file_digest(manifest_path),
+        "erpnext_files": backup_files,
+        "bench_output_lines": len(proc.stdout.splitlines()),
+    }
 
 
-def verify_instance() -> dict[str, Any]:
-    state = current_state()
-    if not state:
-        raise RuntimeError("install state does not exist")
-    result = run(["docker", "exec", CONTAINER, "python", "-m", "bizhub.manage", "verify"])
-    health = wait_healthy({"instance": state["instance"]})
-    resources = require_container_resources(state["instance"])
-    return {"status": "ok", "database": json.loads(result.stdout), "health": health, "resources": resources, "state": state}
+def validate_backup_archive(source: Path) -> tuple[Path, dict[str, Any]]:
+    resolved = source.resolve()
+    if resolved.parent != BACKUPS.resolve() or not resolved.is_file():
+        raise ValueError("restore source must be a regular file directly inside the BizHub backup directory")
+    manifest_path = Path(str(resolved) + ".manifest.json")
+    if not manifest_path.is_file():
+        raise ValueError("restore source manifest is missing")
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    if manifest.get("schema_version") != "bizhub.backup-manifest.v2":
+        raise ValueError("restore manifest schema is invalid")
+    actual = file_digest(resolved)
+    if not secrets.compare_digest(actual, str(manifest.get("archive_sha256") or "")):
+        raise ValueError("backup archive checksum does not match its manifest")
+    return resolved, manifest
+
+
+def _ensure_restore_containers_running() -> None:
+    run(compose_cmd("up", "-d", "db", "redis-cache", "redis-queue"))
+    wait_db_healthy()
+    run(compose_cmd("up", "--exit-code-from", "erp-configurator", "erp-configurator"))
+    run(compose_cmd("up", "-d", "erp-backend"))
+
+
+def _apply_erpnext_restore(site: str, archive_path: Path) -> None:
+    _ensure_restore_containers_running()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        stage = Path(tmpdir)
+        with tarfile.open(archive_path, "r:gz") as tar:
+            for member in tar.getmembers():
+                member_path = Path(member.name)
+                if member_path.is_absolute() or ".." in member_path.parts or member.issym() or member.islnk():
+                    raise RuntimeError(f"unsafe backup member path: {member.name}")
+            tar.extractall(stage, filter="data")
+
+        erp_dir = stage / "erpnext"
+        db_files = sorted(
+            p for p in erp_dir.iterdir()
+            if p.is_file() and (p.name.endswith("-database.sql.gz") or p.name.endswith("-database.sql.gz-enc"))
+        )
+        if len(db_files) != 1:
+            raise RuntimeError("backup archive must contain exactly one database.sql.gz")
+        pub_files = sorted(
+            p for p in erp_dir.iterdir()
+            if p.is_file() and p.name.endswith("-files.tar") and not p.name.endswith("-private-files.tar")
+        )
+        priv_files = sorted(
+            p for p in erp_dir.iterdir()
+            if p.is_file() and p.name.endswith("-private-files.tar")
+        )
+
+        container_tmp = f"/tmp/bizhub-restore-{secrets.token_hex(6)}"
+        run(["docker", "exec", ERP_BACKEND_CONTAINER, "mkdir", "-p", container_tmp])
+        try:
+            for item in erp_dir.iterdir():
+                if item.is_file():
+                    run(["docker", "cp", str(item), f"{ERP_BACKEND_CONTAINER}:{container_tmp}/{item.name}"])
+
+            restore_script = r"""
+import json, os, sys
+import frappe
+from frappe.commands.site import restore
+
+payload = json.loads(sys.stdin.read())
+db_root_pw = os.environ.get("MYSQL_ROOT_PASSWORD") or ""
+if not db_root_pw:
+    raise RuntimeError("missing MYSQL_ROOT_PASSWORD in container environment")
+os.chdir("/home/frappe/frappe-bench/sites")
+args = [
+    payload["sql_file"],
+    "--db-root-username", "root",
+    "--db-root-password", db_root_pw,
+    "--force",
+]
+if payload.get("public_files"):
+    args.extend(["--with-public-files", payload["public_files"]])
+if payload.get("private_files"):
+    args.extend(["--with-private-files", payload["private_files"]])
+ctx_obj = frappe._dict(sites=[payload["site"]], force=True, verbose=False, profile=False)
+restore.main(args=args, obj=ctx_obj, standalone_mode=False)
+"""
+            restore_payload = json.dumps({
+                "site": site,
+                "sql_file": f"{container_tmp}/{db_files[0].name}",
+                "public_files": f"{container_tmp}/{pub_files[0].name}" if pub_files else "",
+                "private_files": f"{container_tmp}/{priv_files[0].name}" if priv_files else "",
+            })
+            run(
+                [
+                    "docker", "exec", "-i", ERP_BACKEND_CONTAINER,
+                    "/home/frappe/frappe-bench/env/bin/python", "-c", restore_script,
+                ],
+                input_text=restore_payload,
+            )
+            run(["docker", "exec", ERP_BACKEND_CONTAINER, "bench", "--site", site, "clear-cache"])
+        finally:
+            run(["docker", "exec", ERP_BACKEND_CONTAINER, "rm", "-rf", container_tmp], check=False)
 
 
 def restore_instance(path: Path) -> dict[str, Any]:
     state = current_state()
     if not state:
         raise RuntimeError("install state does not exist")
-    source = path.resolve()
-    if source.parent != BACKUPS.resolve() or not source.is_file():
-        raise ValueError("restore source must be a regular file directly inside the BizHub backup directory")
-    manifest = source.with_suffix(source.suffix + ".manifest.json")
-    if not manifest.is_file():
-        raise ValueError("restore source manifest is missing")
-    run([
-        "docker", "exec", CONTAINER,
-        "python", "-m", "bizhub.manage", "validate-backup",
-        "--backup", f"/backups/{source.name}",
-        "--manifest", f"/backups/{manifest.name}",
-    ])
+    source, manifest = validate_backup_archive(path)
+    site = state["instance"]["erpnext_site"]
+    if manifest.get("site") != site:
+        raise ValueError("backup archive belongs to a different site")
     safety = backup_instance("before-restore")
-    run(["docker", "stop", CONTAINER])
-    destination = APP_DATA / "bizhub.db"
-    for sidecar in (APP_DATA / "bizhub.db-wal", APP_DATA / "bizhub.db-shm"):
-        if sidecar.exists():
-            sidecar.unlink()
-    temporary = APP_DATA / "bizhub.db.restore"
-    shutil.copy2(source, temporary)
-    os.chown(temporary, 10001, 10001)
-    os.chmod(temporary, 0o600)
-    temporary.replace(destination)
-    run(["docker", "start", CONTAINER])
     try:
+        _apply_erpnext_restore(site, source)
+        run(compose_cmd("restart", "erp-backend", "erp-worker", "bizhub-runtime"))
         health = wait_healthy({"instance": state["instance"]})
     except Exception as exc:
-        run(["docker", "stop", CONTAINER], check=False)
-        shutil.copy2(Path(safety["host_path"]), destination)
-        os.chown(destination, 10001, 10001)
-        os.chmod(destination, 0o600)
-        run(["docker", "start", CONTAINER])
+        _apply_erpnext_restore(site, Path(safety["host_path"]))
+        run(compose_cmd("restart", "erp-backend", "erp-worker", "bizhub-runtime"), check=False)
         wait_healthy({"instance": state["instance"]})
-        raise RuntimeError(f"restore candidate failed verification; current database was recovered: {exc}") from exc
+        raise RuntimeError(f"restore candidate failed verification; current site was recovered: {exc}") from exc
     return {"status": "restored", "source": str(source), "safety_backup": safety, "health": health}
+
+
+def verify_instance() -> dict[str, Any]:
+    state = current_state()
+    if not state:
+        raise RuntimeError("install state does not exist")
+    services = service_containers_status()
+    down = [name for name, up in services.items() if not up]
+    if down:
+        raise RuntimeError(f"required containers are not running: {', '.join(down)}")
+    health = wait_healthy({"instance": state["instance"]})
+    resources = require_container_resources(state["instance"])
+    stack_bounds = require_stack_bounded_resources()
+    return {
+        "status": "ok",
+        "services": services,
+        "health": health,
+        "resources": resources,
+        "stack_resource_bounds": stack_bounds,
+        "state": state,
+    }
 
 
 def update_instance(args: argparse.Namespace) -> dict[str, Any]:
@@ -898,7 +1281,7 @@ def update_instance(args: argparse.Namespace) -> dict[str, Any]:
     previous = current_state()
     if not previous:
         raise RuntimeError("install BizHub before updating")
-    if previous.get("plan_hash") == plan["plan_hash"] and container_running():
+    if previous.get("plan_hash") == plan["plan_hash"] and stack_running():
         return {
             "status": "no_op",
             "health": wait_healthy(plan),
@@ -906,41 +1289,37 @@ def update_instance(args: argparse.Namespace) -> dict[str, Any]:
         }
     company_path = ETC / "company.json"
     existing_company_profile = json.loads(company_path.read_text(encoding="utf-8"))
-    profile_transition = company_profile_transition(
-        existing_company_profile,
-        plan["company_profile"],
-    )
+    profile_transition = company_profile_transition(existing_company_profile, plan["company_profile"])
     backup = backup_instance("before-update")
-    old_image = previous["image"]
-    image = build_image(plan)
+    previous_plan_like = {
+        "images": previous["images"],
+        "instance": previous["instance"],
+        "company_profile": previous["company_profile"],
+    }
     try:
         if profile_transition == "identity_enrichment":
             write_secure(company_path, canonical(plan["company_profile"]) + b"\n")
-        start_container(plan, image)
+        write_compose_env(plan)
+        pull_registry_images()
+        ensure_bundled_images(plan)
+        run(compose_cmd("up", "-d"))
         health = wait_healthy(plan)
         resources = require_container_resources(plan["instance"])
     except Exception:
-        if container_exists():
-            run(["docker", "rm", "-f", CONTAINER])
-        source = Path(backup["host_path"])
-        destination = APP_DATA / "bizhub.db"
-        for sidecar in (APP_DATA / "bizhub.db-wal", APP_DATA / "bizhub.db-shm"):
-            if sidecar.exists():
-                sidecar.unlink()
-        shutil.copy2(source, destination)
-        os.chown(destination, 10001, 10001)
-        os.chmod(destination, 0o600)
         if profile_transition == "identity_enrichment":
             write_secure(company_path, canonical(existing_company_profile) + b"\n")
-        rollback_instance = {**previous["instance"], "resource_limits": plan["instance"]["resource_limits"]}
-        start_container({"instance": rollback_instance}, old_image)
+        write_compose_env(previous_plan_like)
+        _apply_erpnext_restore(previous["instance"]["erpnext_site"], Path(backup["host_path"]))
+        run(compose_cmd("up", "-d"), check=False)
         wait_healthy({"instance": previous["instance"]})
         raise
+
     rollback_point = {
         "plan_hash": previous["plan_hash"],
         "source": previous["source"],
+        "images": previous["images"],
         "instance": previous["instance"],
-        "image": old_image,
+        "company_profile": previous["company_profile"],
         "backup": backup,
     }
     updated = {
@@ -949,8 +1328,9 @@ def update_instance(args: argparse.Namespace) -> dict[str, Any]:
         "updated_at": now(),
         "plan_hash": plan["plan_hash"],
         "source": plan["source"],
+        "images": plan["images"],
         "instance": plan["instance"],
-        "image": image,
+        "company_profile": plan["company_profile"],
         "health": health,
         "resources": resources,
         "rollback_point": rollback_point,
@@ -967,8 +1347,8 @@ def update_instance(args: argparse.Namespace) -> dict[str, Any]:
 
 def rollback_instance(args: argparse.Namespace) -> dict[str, Any]:
     current = current_state()
-    if not current or not container_running():
-        raise RuntimeError("BizHub container is not running")
+    if not current:
+        raise RuntimeError("install state does not exist")
     point = current.get("rollback_point")
     if not isinstance(point, dict):
         raise RuntimeError("no verified rollback point is available")
@@ -976,47 +1356,43 @@ def rollback_instance(args: argparse.Namespace) -> dict[str, Any]:
     supplied = args.approve or input(f"Type {expected} to restore the previous release: ").strip()
     if not secrets.compare_digest(expected, supplied):
         raise RuntimeError("rollback confirmation did not match")
-    source = Path(str((point.get("backup") or {}).get("host_path") or "")).resolve()
-    manifest = source.with_suffix(source.suffix + ".manifest.json")
-    if source.parent != BACKUPS.resolve() or not source.is_file() or not manifest.is_file():
-        raise RuntimeError("verified rollback backup is unavailable")
-    run([
-        "docker", "exec", CONTAINER,
-        "python", "-m", "bizhub.manage", "validate-backup",
-        "--backup", f"/backups/{source.name}",
-        "--manifest", f"/backups/{manifest.name}",
-    ])
-    safety = backup_instance("before-rollback")
-    run(["docker", "stop", CONTAINER])
-    destination = APP_DATA / "bizhub.db"
-    for sidecar in (APP_DATA / "bizhub.db-wal", APP_DATA / "bizhub.db-shm"):
-        sidecar.unlink(missing_ok=True)
-    temporary = APP_DATA / "bizhub.db.rollback"
-    shutil.copy2(source, temporary)
-    os.chown(temporary, 10001, 10001)
-    os.chmod(temporary, 0o600)
-    temporary.replace(destination)
+    source_path, _manifest = validate_backup_archive(Path(str((point.get("backup") or {}).get("host_path") or "")))
+    site = current["instance"]["erpnext_site"]
+    safety: dict[str, Any] | None = None
+    if stack_running():
+        safety = backup_instance("before-rollback")
     try:
-        start_container({"instance": point["instance"]}, str(point["image"]))
+        write_compose_env({
+            "images": point["images"],
+            "instance": point["instance"],
+            "company_profile": point["company_profile"],
+        })
+        _apply_erpnext_restore(site, source_path)
+        run(compose_cmd("up", "-d"))
+        run(compose_cmd("restart", "erp-backend", "erp-worker", "bizhub-runtime"))
         health = wait_healthy({"instance": point["instance"]})
         resources = require_container_resources(point["instance"])
     except Exception:
-        if container_exists():
-            run(["docker", "rm", "-f", CONTAINER], check=False)
-        shutil.copy2(Path(safety["host_path"]), destination)
-        os.chown(destination, 10001, 10001)
-        os.chmod(destination, 0o600)
-        start_container({"instance": current["instance"]}, str(current["image"]))
+        write_compose_env({
+            "images": current["images"],
+            "instance": current["instance"],
+            "company_profile": current["company_profile"],
+        })
+        if safety is not None:
+            _apply_erpnext_restore(site, Path(safety["host_path"]))
+        run(compose_cmd("up", "-d"), check=False)
         wait_healthy({"instance": current["instance"]})
         raise
+
     restored = {
         **current,
         "status": "installed",
         "updated_at": now(),
         "plan_hash": point["plan_hash"],
         "source": point["source"],
+        "images": point["images"],
         "instance": point["instance"],
-        "image": point["image"],
+        "company_profile": point["company_profile"],
         "health": health,
         "resources": resources,
         "rolled_back_from": current["plan_hash"],
@@ -1027,7 +1403,7 @@ def rollback_instance(args: argparse.Namespace) -> dict[str, Any]:
     return {
         "status": "rolled_back",
         "plan_hash": restored["plan_hash"],
-        "restored_backup": str(source),
+        "restored_backup": str(source_path),
         "safety_backup": safety,
         "health": health,
         "resources": resources,
@@ -1039,18 +1415,32 @@ def uninstall(args: argparse.Namespace) -> dict[str, Any]:
     if not state:
         return {"status": "no_op", "retained": [str(DATA), str(BACKUPS)]}
     expected = f"retain-data:{state['plan_hash']}"
-    supplied = args.approve or input(f"Type {expected} to stop and remove the application container: ").strip()
+    supplied = args.approve or input(f"Type {expected} to stop and remove BizHub containers while retaining data: ").strip()
     if not secrets.compare_digest(expected, supplied):
         raise RuntimeError("uninstall confirmation did not match")
-    if container_exists():
-        run(["docker", "rm", "-f", CONTAINER])
+    if (ETC / "compose.env").is_file():
+        run(compose_cmd("down", "--remove-orphans"), check=False)
+    else:
+        for service in REQUIRED_SERVICES:
+            name = service if service.startswith("bizhub-") else f"bizhub-{service}"
+            run(["docker", "rm", "-f", name], check=False)
     state.update({"status": "uninstalled_data_retained", "updated_at": now()})
     write_state(state)
-    return {"status": "uninstalled_data_retained", "retained": [str(ETC), str(DATA), str(BACKUPS)]}
+    return {
+        "status": "uninstalled_data_retained",
+        "retained": [str(ETC), str(DATA), str(BACKUPS)],
+        "retained_volumes": [
+            f"{COMPOSE_PROJECT}_db-data",
+            f"{COMPOSE_PROJECT}_sites",
+            f"{COMPOSE_PROJECT}_redis-queue-data",
+            f"{COMPOSE_PROJECT}_logs",
+            f"{COMPOSE_PROJECT}_runtime-data",
+        ],
+    }
 
 
 def parser() -> argparse.ArgumentParser:
-    root = argparse.ArgumentParser(prog="bizhubctl", description="BizHub single-instance installer")
+    root = argparse.ArgumentParser(prog="bizhubctl", description="BizHub single-instance ERPNext + Generic BOS installer")
     root.add_argument("--version", action="version", version=VERSION)
     commands = root.add_subparsers(dest="command", required=True)
     commands.add_parser("preflight")
@@ -1077,18 +1467,11 @@ def parser() -> argparse.ArgumentParser:
     )
     plan.add_argument("--cpu-millicores", type=int, default=1000)
     plan.add_argument("--pids-limit", type=int, default=256)
-    plan.add_argument(
-        "--candidate-core-image",
-        help="local public core image reference used to prove derived filesystem ancestry",
-    )
-    plan.add_argument(
-        "--candidate-image",
-        help="local prebuilt customer-private image reference; requires --candidate-core-image",
-    )
+
     for name in ("install", "update"):
         action = commands.add_parser(name)
         action.add_argument("--plan", type=Path, required=True)
-        action.add_argument("--approve")
+        action.add_argument("--approve", "--plan-hash", dest="approve")
     commands.add_parser("verify")
     commands.add_parser("status")
     backup = commands.add_parser("backup")
@@ -1098,6 +1481,7 @@ def parser() -> argparse.ArgumentParser:
     rollback = commands.add_parser("rollback")
     rollback.add_argument("--approve")
     uninstall_parser = commands.add_parser("uninstall")
+    uninstall_parser.add_argument("--retain-data", action="store_true", default=True)
     uninstall_parser.add_argument("--approve")
     return root
 
@@ -1120,10 +1504,11 @@ def main() -> None:
             if state is None:
                 result = {"status": "absent"}
             else:
-                running = container_running()
+                running = stack_running()
                 result = {
                     "status": state["status"],
-                    "container_running": running,
+                    "stack_running": running,
+                    "services": service_containers_status(),
                     "resources": container_resource_status(state["instance"]) if running else None,
                     "state": state,
                 }

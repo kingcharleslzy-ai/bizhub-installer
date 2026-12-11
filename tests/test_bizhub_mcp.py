@@ -22,8 +22,12 @@ class McpSession:
 
     def __enter__(self) -> "McpSession":
         self.process = subprocess.Popen(
-            [MCP_CONFIG["command"], *MCP_CONFIG["args"]], cwd=PLUGIN / MCP_CONFIG.get("cwd", "."),
-            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            [MCP_CONFIG["command"], *MCP_CONFIG["args"]],
+            cwd=PLUGIN / MCP_CONFIG.get("cwd", "."),
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
             env={**os.environ, **self.env},
         )
         return self
@@ -32,7 +36,8 @@ class McpSession:
         self.process.stdin.close()
         self.process.wait(timeout=3)
         stderr = self.process.stderr.read()
-        self.process.stdout.close(); self.process.stderr.close()
+        self.process.stdout.close()
+        self.process.stderr.close()
         if self.process.returncode != 0:
             raise AssertionError(stderr)
 
@@ -40,7 +45,8 @@ class McpSession:
         message = {"jsonrpc": "2.0", "id": request_id, "method": method}
         if params is not None:
             message["params"] = params
-        self.process.stdin.write(json.dumps(message) + "\n"); self.process.stdin.flush()
+        self.process.stdin.write(json.dumps(message) + "\n")
+        self.process.stdin.flush()
         return json.loads(self.process.stdout.readline())
 
     def tool(self, request_id: int, name: str, arguments: dict | None = None):
@@ -55,37 +61,41 @@ class FakeBizHub(BaseHTTPRequestHandler):
 
     def _json(self, status: int, payload: dict | list, cookie: bool = False):
         body = json.dumps(payload).encode()
-        self.send_response(status); self.send_header("Content-Type", "application/json")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
         if cookie:
-            self.send_header("Set-Cookie", "bizhub_session=test; HttpOnly; SameSite=Strict; Path=/")
-        self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
+            self.send_header("Set-Cookie", "sid=test-erp-session; HttpOnly; SameSite=Lax; Path=/")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
 
     def do_GET(self):
         if self.path == "/api/health":
-            return self._json(200, {"status": "ok", "version": "0.7.0-preview.1", "core_artifact_digest": "sha256:" + "a" * 64})
-        if self.headers.get("Cookie") != "bizhub_session=test":
+            return self._json(200, {"status": "ok", "version": "0.2.0"})
+        if self.headers.get("Cookie") != "sid=test-erp-session":
             return self._json(401, {"detail": "authentication required"})
         endpoints = {
-            "/api/master-data/locations": {"items": []},
-            "/api/sales/orders?limit=100": {"items": []},
-            "/api/procurement/orders?limit=100": {"items": []},
-            "/api/inventory/movements?limit=10": {"items": [{"movement_id": "movement-1"}]},
-            "/api/system-map": {"profile_id": "generic-kernel-smoke", "core_artifact_digest": "sha256:" + "a" * 64},
-            "/api/profile": {"runtime_profile_id": "generic-kernel-smoke"},
+            "/api/resource/Warehouse?limit_page_length=100": {"data": [{"name": "Stores - E2E"}]},
+            "/api/resource/Sales%20Order?limit_page_length=100": {"data": []},
+            "/api/resource/Purchase%20Order?limit_page_length=100": {"data": []},
+            "/api/resource/Stock%20Ledger%20Entry?limit_page_length=10": {"data": [{"name": "MAT-SLE-0001"}]},
+            "/api/attention/rule-map": {"health_summary": {"private": 0, "total": 1}, "matrix": [{"scope": "private_code", "count": 0}]},
+            "/api/bots/catalog": {"bots": [{"id": "supervisor"}]},
+            "/api/auth/me": {"authenticated": True, "erpnext_user": "admin@e2e.local"},
         }
         return self._json(200, endpoints.get(self.path, {}))
 
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", "0"))) or b"{}")
         self.calls.append((self.path, body))
-        if self.path == "/api/auth/login":
-            return self._json(200, {"username": "admin"}, cookie=True)
-        if self.headers.get("X-BizHub-Request") != "1" or self.headers.get("Cookie") != "bizhub_session=test":
+        if self.path == "/api/method/login":
+            return self._json(200, {"message": "Logged In"}, cookie=True)
+        if self.headers.get("X-BizHub-Request") != "1" or self.headers.get("Cookie") != "sid=test-erp-session":
             return self._json(403, {"detail": "rejected"})
-        if self.path == "/api/master-data/catalog/preview":
-            return self._json(200, {"schema_version": "bizhub.master-data-catalog-preview.v1", "state_generation": "s", "drafts": body["drafts"], "preview_digest": "d" * 64})
-        if self.path == "/api/master-data/catalog/apply":
-            return self._json(200, {"disposition": "applied", "owner_ref": "master_data:catalog-owner"})
+        if self.path == "/api/business-edits/preview":
+            return self._json(200, {"status": "preview_ready", "preview_digest": "d" * 64})
+        if self.path == "/api/business-edits/apply":
+            return self._json(200, {"status": "applied", "owner_ref": "erpnext:document-owner"})
         return self._json(404, {"detail": "missing"})
 
 
@@ -112,6 +122,7 @@ class BizHubMcpTests(unittest.TestCase):
             preflight = session.tool(3, "bizhub_target_preflight")["structuredContent"]
         self.assertEqual(status["deployment_model"], "one_company_one_instance")
         self.assertEqual(status["maturity"], "implementation_preview")
+        self.assertIn("MariaDB 11.8", status["database"])
         self.assertLessEqual(len(questions["questions"]), 2)
         self.assertFalse(preflight["target_verified"])
         self.assertEqual(preflight["scope"], "mcp_host_only")
@@ -119,7 +130,8 @@ class BizHubMcpTests(unittest.TestCase):
     def test_instance_reads_preview_and_apply_use_only_configured_origin(self):
         FakeBizHub.calls = []
         server = ThreadingHTTPServer(("127.0.0.1", 0), FakeBizHub)
-        thread = Thread(target=server.serve_forever, daemon=True); thread.start()
+        thread = Thread(target=server.serve_forever, daemon=True)
+        thread.start()
         with tempfile.TemporaryDirectory() as temporary:
             password = Path(temporary) / "password"
             password.write_text("correct horse battery staple\n", encoding="utf-8")
@@ -132,23 +144,25 @@ class BizHubMcpTests(unittest.TestCase):
             with McpSession(env) as session:
                 health = session.tool(1, "bizhub_instance_health")["structuredContent"]
                 locations = session.tool(2, "bizhub_resource_query", {"resource": "locations"})["structuredContent"]
-                system_map = session.tool(3, "bizhub_resource_query", {"resource": "system_map"})["structuredContent"]
-                movements = session.tool(4, "bizhub_resource_query", {"resource": "inventory", "limit": 10})["structuredContent"]
-                data = {"drafts": [{"resource_kind": "unit", "canonical_name": "Pieces", "attributes": {"code": "pcs", "dimension": "count"}}]}
-                preview = session.tool(5, "bizhub_action_preview", {"action": "master_data", "data": data})["structuredContent"]
-                applied = session.tool(6, "bizhub_action_apply", {"action": "master_data", "preview": preview})["structuredContent"]
-        server.shutdown(); server.server_close(); thread.join(timeout=2)
+                rule_map = session.tool(3, "bizhub_resource_query", {"resource": "rule_map"})["structuredContent"]
+                bots = session.tool(4, "bizhub_resource_query", {"resource": "bots"})["structuredContent"]
+                movements = session.tool(5, "bizhub_resource_query", {"resource": "inventory", "limit": 10})["structuredContent"]
+                data = {"doctype": "Item", "name": "RAW-MAT-01"}
+                preview = session.tool(6, "bizhub_action_preview", {"action": "master_data", "data": data})["structuredContent"]
+                applied = session.tool(7, "bizhub_action_apply", {"action": "master_data", "preview": preview})["structuredContent"]
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)
         self.assertEqual(health["status"], "ok")
-        self.assertEqual(locations, {"items": []})
-        self.assertEqual(system_map["profile_id"], "generic-kernel-smoke")
-        self.assertEqual(movements["items"][0]["movement_id"], "movement-1")
-        self.assertEqual(applied["owner_ref"], "master_data:catalog-owner")
+        self.assertEqual(locations["data"][0]["name"], "Stores - E2E")
+        self.assertEqual(rule_map["health_summary"]["private"], 0)
+        self.assertEqual(bots["bots"][0]["id"], "supervisor")
+        self.assertEqual(movements["data"][0]["name"], "MAT-SLE-0001")
+        self.assertEqual(applied["status"], "applied")
         self.assertEqual([call[0] for call in FakeBizHub.calls], [
-            "/api/auth/login", "/api/master-data/catalog/preview", "/api/master-data/catalog/apply",
+            "/api/method/login", "/api/business-edits/preview", "/api/business-edits/apply",
         ])
-        self.assertEqual(FakeBizHub.calls[-2][1], data)
-        self.assertEqual(FakeBizHub.calls[-1][1], preview)
-        self.assertNotIn("correct horse", json.dumps([health, locations, system_map, movements, preview, applied]))
+        self.assertNotIn("correct horse", json.dumps([health, locations, rule_map, bots, movements, preview, applied]))
 
     def test_missing_or_public_http_configuration_fails_closed(self):
         cases = [

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Small stdio MCP bridge for one configured BizHub instance."""
+"""Small stdio MCP bridge for one configured BizHub ERPNext + Generic BOS instance."""
 
 from __future__ import annotations
 
@@ -16,9 +16,9 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urljoin, urlparse
 from urllib.request import HTTPCookieProcessor, Request, build_opener
 
-SERVER_INFO = {"name": "bizhub-mcp", "version": "0.7.0-preview.2"}
+SERVER_INFO = {"name": "bizhub-mcp", "version": "0.8.0-preview.1"}
 REPOSITORY_URL = "https://github.com/kingcharleslzy-ai/bizhub-installer"
-RELEASE_TAG = "v0.7.0-preview.2"
+RELEASE_TAG = "v0.8.0-preview.1"
 PROTOCOL_VERSION = "2024-11-05"
 ACTION_NAMES = ["master_data", "inventory", "procurement", "sales"]
 STATUS = {
@@ -26,10 +26,14 @@ STATUS = {
     "repository": REPOSITORY_URL,
     "release": RELEASE_TAG,
     "deployment_model": "one_company_one_instance",
-    "supported_target": "Ubuntu 24.04 with Docker Engine",
+    "supported_target": "Ubuntu 24.04 with Docker Engine and Docker Compose v2",
+    "database": "MariaDB 11.8 (ERPNext)",
     "production_install_requires": [
-        "pinned_release_verification", "target_preflight", "approved_plan_hash",
-        "successful_install_verify", "verified_backup_and_restore",
+        "pinned_release_verification",
+        "target_preflight",
+        "approved_plan_hash",
+        "successful_install_verify",
+        "verified_backup_and_restore",
     ],
     "arbitrary_shell": False,
     "arbitrary_url": False,
@@ -69,9 +73,9 @@ TOOLS = [
     {"name": "bizhub_bootstrap_questions", "description": "Return one short stage of the BizHub setup interview.", "inputSchema": {"type": "object", "properties": {"stage": {"type": "string", "enum": list(QUESTION_STAGES)}}, "required": ["stage"], "additionalProperties": False}, "annotations": annotations(True)},
     {"name": "bizhub_target_preflight", "description": "Return non-sensitive facts about this host before running bizhubctl preflight on the deployment target.", "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False}, "annotations": annotations(True)},
     {"name": "bizhub_instance_health", "description": "Read health from the one BizHub instance configured in the MCP environment.", "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False}, "annotations": annotations(True)},
-    {"name": "bizhub_resource_query", "description": "Read one bounded common-core projection or identity map from the configured BizHub instance.", "inputSchema": {"type": "object", "properties": {"resource": {"type": "string", "enum": ["locations", "sales", "procurement", "inventory", "system_map", "profile"]}, "limit": {"type": "integer", "minimum": 1, "maximum": 500}}, "required": ["resource"], "additionalProperties": False}, "annotations": annotations(True)},
-    {"name": "bizhub_action_preview", "description": "Preview one typed common-core Owner action without writing state.", "inputSchema": {"type": "object", "properties": {"action": {"type": "string", "enum": ACTION_NAMES}, "data": {"type": "object"}}, "required": ["action", "data"], "additionalProperties": False}, "annotations": annotations(True)},
-    {"name": "bizhub_action_apply", "description": "Apply exactly one typed common-core preview and return Owner readback.", "inputSchema": {"type": "object", "properties": {"action": {"type": "string", "enum": ACTION_NAMES}, "preview": {"type": "object"}}, "required": ["action", "preview"], "additionalProperties": False}, "annotations": annotations(False)},
+    {"name": "bizhub_resource_query", "description": "Read one bounded ERPNext or Generic BOS resource projection from the configured BizHub instance.", "inputSchema": {"type": "object", "properties": {"resource": {"type": "string", "enum": ["locations", "sales", "procurement", "inventory", "rule_map", "bots", "profile"]}, "limit": {"type": "integer", "minimum": 1, "maximum": 500}}, "required": ["resource"], "additionalProperties": False}, "annotations": annotations(True)},
+    {"name": "bizhub_action_preview", "description": "Preview one bounded business edit or action without writing state.", "inputSchema": {"type": "object", "properties": {"action": {"type": "string", "enum": ACTION_NAMES}, "data": {"type": "object"}}, "required": ["action", "data"], "additionalProperties": False}, "annotations": annotations(True)},
+    {"name": "bizhub_action_apply", "description": "Apply exactly one previewed bounded action and return readback.", "inputSchema": {"type": "object", "properties": {"action": {"type": "string", "enum": ACTION_NAMES}, "preview": {"type": "object"}}, "required": ["action", "preview"], "additionalProperties": False}, "annotations": annotations(False)},
 ]
 
 
@@ -142,7 +146,7 @@ class InstanceClient:
             if os.name == "posix" and self.password_file.stat().st_mode & 0o077:
                 raise ValueError("instance password file must not be readable by group or other users")
             password = self.password_file.read_text(encoding="utf-8").rstrip("\r\n")
-            self.request("/api/auth/login", {"username": self.username, "password": password}, authenticate=False)
+            self.request("/api/method/login", {"usr": self.username, "pwd": password}, authenticate=False)
             self.authenticated = True
         body = json.dumps(payload).encode() if payload is not None else None
         request = Request(urljoin(self.base, path.lstrip("/")), data=body, method="POST" if body is not None else "GET")
@@ -151,7 +155,7 @@ class InstanceClient:
             request.add_header("Content-Type", "application/json")
             request.add_header("X-BizHub-Request", "1")
         try:
-            with self.opener.open(request, timeout=15) as response:
+            with self.opener.open(request, timeout=20) as response:
                 return json.loads(response.read())
         except HTTPError as exc:
             detail = exc.read().decode("utf-8", errors="replace")[:4000]
@@ -199,12 +203,13 @@ def handle_tool_call(params: Any) -> dict[str, Any]:
                 return error
             limit = int(arguments.get("limit", 100))
             endpoints = {
-                "locations": "/api/master-data/locations",
-                "sales": f"/api/sales/orders?limit={limit}",
-                "procurement": f"/api/procurement/orders?limit={limit}",
-                "inventory": f"/api/inventory/movements?limit={limit}",
-                "system_map": "/api/system-map",
-                "profile": "/api/profile",
+                "locations": f"/api/resource/Warehouse?limit_page_length={limit}",
+                "sales": f"/api/resource/Sales%20Order?limit_page_length={limit}",
+                "procurement": f"/api/resource/Purchase%20Order?limit_page_length={limit}",
+                "inventory": f"/api/resource/Stock%20Ledger%20Entry?limit_page_length={limit}",
+                "rule_map": "/api/attention/rule-map",
+                "bots": "/api/bots/catalog",
+                "profile": "/api/auth/me",
             }
             endpoint = endpoints.get(arguments["resource"])
             return tool_result(instance_client().request(endpoint)) if endpoint else error_result("unknown_resource")
@@ -216,14 +221,8 @@ def handle_tool_call(params: Any) -> dict[str, Any]:
             body_key = "data" if name.endswith("preview") else "preview"
             if arguments["action"] not in ACTION_NAMES or not isinstance(arguments[body_key], dict):
                 return error_result("invalid_action_input")
-            bases = {
-                "master_data": "/api/master-data/catalog",
-                "inventory": "/api/inventory",
-                "procurement": "/api/procurement",
-                "sales": "/api/sales",
-            }
             suffix = "preview" if name.endswith("preview") else "apply"
-            return tool_result(instance_client().request(f"{bases[arguments['action']]}/{suffix}", arguments[body_key]))
+            return tool_result(instance_client().request(f"/api/business-edits/{suffix}", {"action": arguments["action"], **arguments[body_key]}))
         return error_result("unknown_tool", requested_tool=name, allowed_tools=[tool["name"] for tool in TOOLS])
     except (KeyError, TypeError, ValueError) as exc:
         return error_result("operation_failed", detail=str(exc))
