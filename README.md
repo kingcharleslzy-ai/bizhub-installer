@@ -15,7 +15,7 @@ Never install from `main` or another moving branch.
 | Channel | Fixed release | Identity | Use |
 | --- | --- | --- | --- |
 | Stable | [`v0.3.0`](https://github.com/kingcharleslzy-ai/bizhub-installer/releases/tag/v0.3.0) | `1782417f4b05bb8abf657066f217453410128b92` | Legacy single-company deployment |
-| Preview | [`v0.8.0-preview.1`](https://github.com/kingcharleslzy-ai/bizhub-installer/releases/tag/v0.8.0-preview.1) | Resolve and verify the fixed tag | Immutable ERPNext + Generic BOS + prebuilt generic static frontend one-command stack (generic base `c8f147e8375d`) |
+| Preview | [`v0.8.0-preview.2`](https://github.com/kingcharleslzy-ai/bizhub-installer/releases/tag/v0.8.0-preview.2) | Resolve and verify the fixed tag | Immutable ERPNext + Generic BOS + prebuilt generic static frontend one-command stack (generic base `873f52c3555b`) |
 
 The stable release passed a clean Ubuntu 24.04 installation, business-flow
 test, backup/restore rehearsal, sensitive-information scan, and fresh-Agent
