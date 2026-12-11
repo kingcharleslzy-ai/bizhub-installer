@@ -43,10 +43,11 @@ def assert_zero_private_terms(repo: Path, label: str, text: str) -> None:
 def run(command: list[str], *, cwd: Path | None = None, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
     proc = subprocess.run(command, cwd=cwd, check=False, text=True, capture_output=True, env=env)
     if proc.returncode != 0:
+        stdout_preview = proc.stdout if len(proc.stdout) <= 4000 else f"{proc.stdout[:1500]}\n...<truncated>...\n{proc.stdout[-2500:]}"
         raise RuntimeError(
             f"command {command!r} failed with exit {proc.returncode}\n"
-            f"--- stdout ---\n{proc.stdout[-3000:]}\n"
-            f"--- stderr ---\n{proc.stderr[-3000:]}"
+            f"--- stdout ---\n{stdout_preview}\n"
+            f"--- stderr ---\n{proc.stderr[-2000:]}"
         )
     return proc
 

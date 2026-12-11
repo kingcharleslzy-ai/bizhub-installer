@@ -841,12 +841,17 @@ def wait_healthy(plan: dict[str, Any], seconds: int = 180) -> dict[str, Any]:
             last_error = str(exc)
         time.sleep(3)
 
-    logs = run(["docker", "logs", "--tail", "60", RUNTIME_CONTAINER], check=False)
-    erp_logs = run(["docker", "logs", "--tail", "40", ERP_BACKEND_CONTAINER], check=False)
+    logs = run(["docker", "logs", "--tail", "40", RUNTIME_CONTAINER], check=False)
+    erp_logs = run(["docker", "logs", "--tail", "30", ERP_BACKEND_CONTAINER], check=False)
+    fe_logs = run(["docker", "logs", "--tail", "20", "bizhub-erp-frontend"], check=False)
+    edge_logs = run(["docker", "logs", "--tail", "20", EDGE_CONTAINER], check=False)
     raise RuntimeError(
         f"health verification timed out: {last_error}\n"
         f"--- runtime logs ---\n{logs.stderr}{logs.stdout}\n"
-        f"--- erp-backend logs ---\n{erp_logs.stderr}{erp_logs.stdout}"
+        f"--- erp-backend logs ---\n{erp_logs.stderr}{erp_logs.stdout}\n"
+        f"--- erp-frontend logs ---\n{fe_logs.stderr}{fe_logs.stdout}\n"
+        f"--- edge logs ---\n{edge_logs.stderr}{edge_logs.stdout}\n"
+        f"--- last_error ---\n{last_error}"
     )
 
 
@@ -1365,6 +1370,13 @@ restore.main(args=args, obj=ctx_obj, standalone_mode=False)
             raise
 
 
+def _restart_stack_ordered(*, include_backends: bool = True, check: bool = True) -> None:
+    if include_backends:
+        run(compose_cmd("restart", "erp-backend", "erp-worker", "bizhub-runtime"), check=check)
+    run(compose_cmd("restart", "erp-frontend"), check=check)
+    run(compose_cmd("restart", "bizhub-edge"), check=check)
+
+
 def restore_instance(path: Path) -> dict[str, Any]:
     state = current_state()
     if not state:
@@ -1377,12 +1389,12 @@ def restore_instance(path: Path) -> dict[str, Any]:
     try:
         _apply_erpnext_restore(site, source, plan_like=state)
         run(compose_cmd("up", "-d", "--no-deps", "bizhub-runtime"))
-        run(compose_cmd("restart", "erp-backend", "erp-worker", "erp-frontend", "bizhub-runtime", "bizhub-edge"))
+        _restart_stack_ordered(include_backends=True, check=True)
         health = wait_healthy({"instance": state["instance"]})
     except Exception as exc:
         _apply_erpnext_restore(site, Path(safety["host_path"]), plan_like=state, strict_readonly_sync=False)
         run(compose_cmd("up", "-d", "--no-deps", "bizhub-runtime"), check=False)
-        run(compose_cmd("restart", "erp-backend", "erp-worker", "erp-frontend", "bizhub-runtime", "bizhub-edge"), check=False)
+        _restart_stack_ordered(include_backends=True, check=False)
         wait_healthy({"instance": state["instance"]})
         raise RuntimeError(f"restore candidate failed verification; current site was recovered: {exc}") from exc
     return {"status": "restored", "source": str(source), "safety_backup": safety, "health": health}
@@ -1441,7 +1453,7 @@ def update_instance(args: argparse.Namespace) -> dict[str, Any]:
         wait_db_healthy()
         ensure_readonly_db_user_for_site(plan["instance"]["erpnext_site"], plan_like=plan)
         run(compose_cmd("up", "-d"))
-        run(compose_cmd("restart", "erp-frontend", "bizhub-edge"))
+        _restart_stack_ordered(include_backends=False, check=True)
         health = wait_healthy(plan)
         resources = require_container_resources(plan["instance"])
     except Exception:
@@ -1455,7 +1467,7 @@ def update_instance(args: argparse.Namespace) -> dict[str, Any]:
             strict_readonly_sync=False,
         )
         run(compose_cmd("up", "-d"), check=False)
-        run(compose_cmd("restart", "erp-frontend", "bizhub-edge"), check=False)
+        _restart_stack_ordered(include_backends=False, check=False)
         wait_healthy({"instance": previous["instance"]})
         raise
 
@@ -1520,7 +1532,7 @@ def rollback_instance(args: argparse.Namespace) -> dict[str, Any]:
         write_compose_env(point_plan_like)
         _apply_erpnext_restore(site, source_path, plan_like=point_plan_like)
         run(compose_cmd("up", "-d"))
-        run(compose_cmd("restart", "erp-backend", "erp-worker", "erp-frontend", "bizhub-runtime", "bizhub-edge"))
+        _restart_stack_ordered(include_backends=True, check=True)
         health = wait_healthy({"instance": point["instance"]})
         resources = require_container_resources(point["instance"])
     except Exception:
@@ -1533,7 +1545,7 @@ def rollback_instance(args: argparse.Namespace) -> dict[str, Any]:
                 strict_readonly_sync=False,
             )
         run(compose_cmd("up", "-d"), check=False)
-        run(compose_cmd("restart", "erp-frontend", "bizhub-edge"), check=False)
+        _restart_stack_ordered(include_backends=False, check=False)
         wait_healthy({"instance": current["instance"]})
         raise
 
