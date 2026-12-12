@@ -1,0 +1,55 @@
+{
+  "schema": "bizhub.sample-expected-period-end.v1",
+  "method": "hand_calculated_from_blueprint_6_5_independent_formulas; never derived from a run",
+  "assumptions": [
+    "customer A payments are fully allocated and the return credit note is applied to the original invoice",
+    "no other bank charges; no VAT settlement posted in the sample month",
+    "13% is a sample-only tax rate assumption and not tax advice"
+  ],
+  "controls": {
+    "bank": {"value": "10161.00", "terms": ["10000.00", "-300.00", "500.00", "-504.00", "300.00", "225.00", "-60.00"]},
+    "wechat": {"value": "0.00", "terms": ["226.00", "-1.00", "-225.00"]},
+    "alipay": {"value": "113.00", "terms": ["113.00"]},
+    "funds_total": {"value": "10274.00", "terms": ["10161.00", "0.00", "113.00"]},
+    "funds_increase": {"value": "274.00", "terms": ["10274.00", "-10000.00"]},
+    "receivable": {"value": "39.00", "terms": ["500.00", "-500.00", "904.00", "-226.00", "-300.00", "-226.00", "-113.00"]},
+    "payable": {"value": "400.00", "terms": ["300.00", "904.00", "-300.00", "-504.00"]},
+    "sales_tax_invoices_net": {"value": "678.00", "terms": ["904.00", "-226.00"]},
+    "purchase_tax_invoices": {"value": "904.00", "terms": ["904.00"]},
+    "unallocated_tax_invoices": {"value": "0.00", "terms": []},
+    "stock_value": {"value": "960.00", "terms": ["540.00", "180.00", "240.00"]},
+    "sales_net": {"value": "600.00", "terms": ["800.00", "-200.00"]},
+    "cost_of_sales": {"value": "240.00", "terms": ["320.00", "-80.00"]},
+    "gross_profit": {"value": "360.00", "terms": ["600.00", "-240.00"]},
+    "office_expense": {"value": "60.00", "terms": ["60.00"]},
+    "bank_charges": {"value": "1.00", "terms": ["1.00"]},
+    "net_result": {"value": "299.00", "terms": ["360.00", "-60.00", "-1.00"]},
+    "input_tax": {"value": "104.00", "terms": ["104.00"]},
+    "output_tax": {"value": "78.00", "terms": ["104.00", "-26.00"]},
+    "assets_side": {"value": "11377.00", "terms": ["10274.00", "39.00", "960.00", "104.00"]},
+    "liabilities_equity_side": {"value": "11377.00", "terms": ["400.00", "78.00", "10600.00", "299.00"]},
+    "cash_bridge": {"value": "274.00", "terms": ["299.00", "461.00", "-560.00", "100.00", "-26.00"]}
+  },
+  "stock_detail": [
+    {"item": "A", "qty": 18, "rate": "30.00", "value": "540.00"},
+    {"item": "B", "qty": 36, "rate": "5.00", "value": "180.00"},
+    {"item": "C", "qty": 6, "rate": "40.00", "value": "240.00"}
+  ],
+  "customer_a_trace": {
+    "party": "样板门店甲",
+    "value": "39.00",
+    "steps": [
+      {"day": 13, "kind": "sales_invoice", "amount": "904.00"},
+      {"day": 15, "kind": "return_credit_note", "amount": "-226.00"},
+      {"day": 17, "kind": "bank_receipt", "amount": "-300.00"},
+      {"day": 18, "kind": "wechat_receipt", "amount": "-226.00"},
+      {"day": 19, "kind": "alipay_receipt", "amount": "-113.00"}
+    ]
+  },
+  "counts": {
+    "account_transactions": {"total": 10, "bank": 6, "wechat": 3, "alipay": 1},
+    "open_reviews": {"total": 2, "items": ["receipt_amount_mismatch_301", "ambiguous_purchase_two_candidates"]},
+    "open_attention": {"total": 1, "items": ["customer_a_39_overdue_more_than_7_days"]}
+  },
+  "second_pass": {"formal_amount_delta": "0.00", "formal_qty_delta": 0, "new_documents": 0, "new_account_transactions": 0, "new_reviews": 0, "new_attention": 0}
+}

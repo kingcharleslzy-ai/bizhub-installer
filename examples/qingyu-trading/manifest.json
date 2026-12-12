@@ -1,0 +1,560 @@
+{
+  "anchors": {
+    "currency": "CNY",
+    "money_decimals": 2,
+    "opening_date": "2026-03-31",
+    "period_end": "2026-04-30",
+    "period_start": "2026-04-01",
+    "shift": "whole_month_to_target_fiscal_year; opening and ageing shift together; printed evidence dates are illustrative",
+    "timezone": "Asia/Shanghai"
+  },
+  "budgets": {
+    "model_paid_calls": 0,
+    "try_bundle_data_gzip_kib": 250,
+    "try_first_screen_gzip_kib": 350
+  },
+  "company": "青屿样板商贸（QY）",
+  "config": {
+    "perpetual_inventory": true,
+    "preset": "trading_light_assembly",
+    "sample_tax_rate_percent": 13,
+    "tax_note": "sample assumption only, not tax advice",
+    "valuation_method": "Moving Average"
+  },
+  "content_seed": "qy-2026-sample-1",
+  "expected_disabled": [
+    "hrms",
+    "cloud_duty",
+    "external_channels"
+  ],
+  "expected_enabled": [
+    "selling",
+    "buying",
+    "stock",
+    "accounts",
+    "bank_reconciliation"
+  ],
+  "files": [
+    {
+      "bytes": 14040,
+      "media_type": "application/jsonl",
+      "path": "events/events.jsonl",
+      "role": "events",
+      "sha256": "c1de827ac20cadf08217da756581847acf7301f1f6b693fd8d0dd31f923ac1ff"
+    },
+    {
+      "bytes": 11077,
+      "media_type": "image/png",
+      "path": "evidence/d02-purchase-order.png",
+      "public_image": false,
+      "role": "evidence",
+      "sha256": "9a65bfae72fc2615e0a52a2e6fe3ee67b00110150f3e98e63a6d3fbe7f0b510e"
+    },
+    {
+      "bytes": 18279,
+      "media_type": "image/jpeg",
+      "path": "evidence/d03-delivery-p1.jpg",
+      "public_image": false,
+      "role": "evidence",
+      "sha256": "76fcf79a00863632d3a78bce55d0deb8676b8783ad23c13b05cd184158d1ce84"
+    },
+    {
+      "bytes": 15790,
+      "media_type": "image/jpeg",
+      "path": "evidence/d03-delivery-p2.jpg",
+      "public_image": false,
+      "role": "evidence",
+      "sha256": "18832c8c7d6cff41a951f37a0853f8e8871bc5ed2d4e0dcfd4f6c8c7c1b3eda5"
+    },
+    {
+      "bytes": 1400,
+      "media_type": "application/pdf",
+      "path": "evidence/d04-delivery-wrong.pdf",
+      "role": "evidence",
+      "sha256": "21e5ba1e2912928f1b2217bef0c75a160423326c0c715148bd040567f70ecb71"
+    },
+    {
+      "bytes": 1392,
+      "media_type": "application/pdf",
+      "path": "evidence/d04-delivery.pdf",
+      "role": "evidence",
+      "sha256": "6c0a915e36f2b27e134e8af5b517007488dcc881672430f942655e15849fb9fc"
+    },
+    {
+      "bytes": 2589,
+      "media_type": "message/rfc822",
+      "path": "evidence/d04-mail.eml",
+      "role": "evidence",
+      "sha256": "dd398b26b777b697ba540c3fca2ea0c4ccc452e594910a9adfb9189d8097d67f"
+    },
+    {
+      "bytes": 15616,
+      "media_type": "image/jpeg",
+      "path": "evidence/d05-settlement.jpg",
+      "public_image": false,
+      "role": "evidence",
+      "sha256": "37619521e973a89e307e4ca7be4c92c190eb007e8d80a99b0fa3325a78d5a047"
+    },
+    {
+      "bytes": 1468,
+      "media_type": "application/pdf",
+      "path": "evidence/d06-invoice-in.pdf",
+      "role": "evidence",
+      "sha256": "f4277c24a86b823cdde092dba6cfb473e6d8ed6bcb03d88f9dc38b9c2485ab10"
+    },
+    {
+      "bytes": 1162,
+      "media_type": "application/xml",
+      "path": "evidence/d06-invoice-in.xml",
+      "role": "evidence",
+      "sha256": "e49092501ce0a5ce66a1be0aca7634b6b5b2532c164a8e9427a676290ba1e6ee"
+    },
+    {
+      "bytes": 9429,
+      "media_type": "image/png",
+      "path": "evidence/d07-bank-payment.png",
+      "public_image": false,
+      "role": "evidence",
+      "sha256": "f08045c20deff2e4bbec6889eff2314b8861efc97a9d6d633043603909b6a470"
+    },
+    {
+      "bytes": 9105,
+      "media_type": "image/png",
+      "path": "evidence/d08-customer-receipt.png",
+      "public_image": false,
+      "role": "evidence",
+      "sha256": "45145525adf7852a1e212fc469d4d239bdbdcbd2d06f5865e40eab9d5a055c23"
+    },
+    {
+      "bytes": 9404,
+      "media_type": "image/png",
+      "path": "evidence/d09-bank-payment.png",
+      "public_image": false,
+      "role": "evidence",
+      "sha256": "a38cd1c477a59a4b234862847808ea21b04677cc65b6626ee0e23202c7539247"
+    },
+    {
+      "bytes": 18615,
+      "media_type": "image/jpeg",
+      "path": "evidence/d10-repack-count.jpg",
+      "public_image": false,
+      "role": "evidence",
+      "sha256": "ceed139df5abbc16d1ffc2f132d477053a9aa289920eb15d68384692930984a7"
+    },
+    {
+      "bytes": 1728,
+      "media_type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+      "path": "evidence/d11-customer-order.xlsx",
+      "role": "evidence",
+      "sha256": "a3eafbee7b6f8c60c9d043cfbca102d05771df8b258c31a277d3cebf1acc71ef"
+    },
+    {
+      "bytes": 5882,
+      "media_type": "image/png",
+      "path": "evidence/d12-delivery-note.png",
+      "public_image": false,
+      "role": "evidence",
+      "sha256": "3fc9cc6fd65922858d7dc52c67798e197f0a1f8ab02d923e23bc7cdaba171d7c"
+    },
+    {
+      "bytes": 14866,
+      "media_type": "image/jpeg",
+      "path": "evidence/d12-signoff.jpg",
+      "public_image": true,
+      "role": "evidence",
+      "sha256": "0ee8a83bc604aa3325bc531ef73263fa3924c979cf103bec78359e754f6c5a57"
+    },
+    {
+      "bytes": 6948,
+      "media_type": "image/png",
+      "path": "evidence/d12-waybill.png",
+      "public_image": false,
+      "role": "evidence",
+      "sha256": "e1bfa13a51398bf679f41aa8691850e5b868c6331d180596b072ef7dca1a74f6"
+    },
+    {
+      "bytes": 2496,
+      "media_type": "application/ofd",
+      "path": "evidence/d13-invoice-out.ofd",
+      "role": "evidence",
+      "sha256": "a3593baeab1a34dabe82981d40f3e33e1ec24e27a3358f81a25147931dea9265"
+    },
+    {
+      "bytes": 999,
+      "media_type": "application/xml",
+      "path": "evidence/d13-invoice-out.xml",
+      "role": "evidence",
+      "sha256": "b82936d9a1d01c57fcfd852bbb3518e8b7ceca7e1d49fe04e6ce15ed81eff421"
+    },
+    {
+      "bytes": 1496,
+      "media_type": "application/pdf",
+      "path": "evidence/d13-settlement.pdf",
+      "role": "evidence",
+      "sha256": "326008911dca0f4d8721de3d26b33c5156d91d72cf24cf993ae32be61e00a55f"
+    },
+    {
+      "bytes": 15034,
+      "media_type": "image/jpeg",
+      "path": "evidence/d14-return.jpg",
+      "public_image": true,
+      "role": "evidence",
+      "sha256": "5d045fcc807362f0dae5b1bfee708f57cf2fc370afc9ae9f9029745aecc5a2fb"
+    },
+    {
+      "bytes": 1480,
+      "media_type": "application/pdf",
+      "path": "evidence/d15-credit-note.pdf",
+      "role": "evidence",
+      "sha256": "49c8fa1052d10ae492de134d54fb05b71aa59421cc1a74e60f705e0becd4055e"
+    },
+    {
+      "bytes": 1055,
+      "media_type": "application/xml",
+      "path": "evidence/d15-red-invoice.xml",
+      "role": "evidence",
+      "sha256": "6a5a50018b4b1930fb69043fde4660730f3511f4133e7a0ec5038d72d63a182f"
+    },
+    {
+      "bytes": 7576,
+      "media_type": "image/png",
+      "path": "evidence/d16-return-request.png",
+      "public_image": false,
+      "role": "evidence",
+      "sha256": "dcd517c55a6248b6ad45f2c62b43031b955af49769a16c454afa876574bc5cea"
+    },
+    {
+      "bytes": 7599,
+      "media_type": "image/png",
+      "path": "evidence/d17-bank-receipt.png",
+      "public_image": true,
+      "role": "evidence",
+      "sha256": "aad3b9c8f77121020eb1c691532990685788ae9d88b3efd51a5cdd89adbf2eba"
+    },
+    {
+      "bytes": 9130,
+      "media_type": "image/png",
+      "path": "evidence/d18-wechat-receipt.png",
+      "public_image": true,
+      "role": "evidence",
+      "sha256": "917e3218c34be86268196eb4c4a964d779e3a12d7bd16fb3ece6f86cd5ef2a30"
+    },
+    {
+      "bytes": 100,
+      "media_type": "text/csv",
+      "path": "evidence/d19-alipay-receipt.csv",
+      "role": "evidence",
+      "sha256": "efd43206c6d519271be8d39cffc821a1bbbfa26f07a0c26688d0922a600a367c"
+    },
+    {
+      "bytes": 100,
+      "media_type": "text/csv",
+      "path": "evidence/d20-alipay-statement.csv",
+      "role": "evidence",
+      "sha256": "efd43206c6d519271be8d39cffc821a1bbbfa26f07a0c26688d0922a600a367c"
+    },
+    {
+      "bytes": 6875,
+      "media_type": "image/png",
+      "path": "evidence/d20-pending-order.png",
+      "public_image": false,
+      "role": "evidence",
+      "sha256": "ab9bc8fcf05079e5ceecd7cefbace1adb3eb045d16192674db33349d9514605c"
+    },
+    {
+      "bytes": 167,
+      "media_type": "text/csv",
+      "path": "evidence/d20-wechat-statement.csv",
+      "role": "evidence",
+      "sha256": "059ede2919364359fc083d3e05479f445e2911cf1e2a7c41ba68ad9d02dba44a"
+    },
+    {
+      "bytes": 98,
+      "media_type": "text/csv",
+      "path": "evidence/d21-wechat-fee.csv",
+      "role": "evidence",
+      "sha256": "de0fc1cd8a61d24c96b136481fad5a2dc2bad76ac6e1f41c3d74d8dcdb2e5442"
+    },
+    {
+      "bytes": 6924,
+      "media_type": "image/png",
+      "path": "evidence/d22-bank-credit.png",
+      "public_image": false,
+      "role": "evidence",
+      "sha256": "a1c19eb5ccbb092b377ef2d823c33c4341430cbb0919db00e942323eb2243eca"
+    },
+    {
+      "bytes": 7531,
+      "media_type": "image/png",
+      "path": "evidence/d22-withdraw.png",
+      "public_image": false,
+      "role": "evidence",
+      "sha256": "d3f1c5c6d1ec24022ae57b92d266774a320ff357cb7b99696852dc5783f9238e"
+    },
+    {
+      "bytes": 13971,
+      "media_type": "image/jpeg",
+      "path": "evidence/d23-office-receipt.jpg",
+      "public_image": false,
+      "role": "evidence",
+      "sha256": "5eddaa89a0bfdafc05089dba6e358ebe706e1db87c8c2c1e96f9db8d52c7ac2c"
+    },
+    {
+      "bytes": 51244,
+      "media_type": "audio/wav",
+      "path": "evidence/d23-voice.wav",
+      "role": "evidence",
+      "sha256": "60c759505435d17b0ca2bdc3c2d3c0cd043a3f415bbe02b08b346c33c72d39ce"
+    },
+    {
+      "bytes": 108,
+      "media_type": "text/plain",
+      "path": "evidence/d25-daily-report.txt",
+      "role": "evidence",
+      "sha256": "1a432b6c12bc8b951f15dbb1d767a0935f7c5f8c0e8b840381294eb28a6279c2"
+    },
+    {
+      "bytes": 100,
+      "media_type": "text/csv",
+      "path": "evidence/d26-alipay-statement.csv",
+      "role": "evidence",
+      "sha256": "efd43206c6d519271be8d39cffc821a1bbbfa26f07a0c26688d0922a600a367c"
+    },
+    {
+      "bytes": 409,
+      "media_type": "text/csv",
+      "path": "evidence/d26-bank-statement.csv",
+      "role": "evidence",
+      "sha256": "b27d1487547d041af9dfa121d4425a4c4ddce60aa815380dbc08a690dadf26cd"
+    },
+    {
+      "bytes": 1854,
+      "media_type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+      "path": "evidence/d26-wechat-statement.xlsx",
+      "role": "evidence",
+      "sha256": "bd19541498a44d353eb865046375862876525589e6e003354a5513817abfd2d8"
+    },
+    {
+      "bytes": 409,
+      "media_type": "text/csv",
+      "path": "evidence/d27-bank-statement-reordered.csv",
+      "role": "evidence",
+      "sha256": "8c2b9fbe0d22e087609830ce83ff1d5466ced09de3087b05863fcb113ae96034"
+    },
+    {
+      "bytes": 6734,
+      "media_type": "image/png",
+      "path": "evidence/d27-wrong-receipt.png",
+      "public_image": false,
+      "role": "evidence",
+      "sha256": "97dd09fbb377021d2ddd253f4286bc29b8b63fd39089d483cae46510d7ba5639"
+    },
+    {
+      "bytes": 6357,
+      "media_type": "image/jpeg",
+      "path": "evidence/d29-blurry-purchase.jpg",
+      "public_image": true,
+      "role": "evidence",
+      "sha256": "5bb2b39dd15668cedf044971a1cfb0435d803d3f925d296698235bec2391513c"
+    },
+    {
+      "bytes": 6119,
+      "media_type": "application/json",
+      "path": "expected/daily.json",
+      "role": "expected",
+      "sha256": "d355b558407cb28cf3f1bac8e1ba2b44b3677ef486f65c67582f6f3ecf90acde"
+    },
+    {
+      "bytes": 3330,
+      "media_type": "application/json",
+      "path": "expected/period-end.json",
+      "role": "expected",
+      "sha256": "ef0a8d38f3a60711467e17dcdb9a442490783815e77c3a6a750d7c72e60c7979"
+    },
+    {
+      "bytes": 807,
+      "media_type": "text/csv",
+      "path": "masters/accounts.csv",
+      "role": "master",
+      "sha256": "36f4e05711cde91ee6d03b1b47d0489e6e992d770e7fff0bdd9d55abe7ba405b"
+    },
+    {
+      "bytes": 79,
+      "media_type": "text/csv",
+      "path": "masters/bom.csv",
+      "role": "master",
+      "sha256": "f751cd042cc20687a6153b741906e407360a4a5d4c0965df207ae16b680874d5"
+    },
+    {
+      "bytes": 335,
+      "media_type": "application/json",
+      "path": "masters/company.json",
+      "role": "master",
+      "sha256": "51132b7e6ff054c87177fd8dae2682bb44bfb0546c2d29ef86ae393b687edfed"
+    },
+    {
+      "bytes": 184,
+      "media_type": "text/csv",
+      "path": "masters/customer.csv",
+      "role": "master",
+      "sha256": "60ac1f8c20c397c02aee8d70dc2604efe54836883b1f457ebf296ae0f274c611"
+    },
+    {
+      "bytes": 79,
+      "media_type": "text/csv",
+      "path": "masters/employee.csv",
+      "role": "master",
+      "sha256": "e27295654192f98b5ebd993571dd1212903b0bb4e267c4967449920c11e978cd"
+    },
+    {
+      "bytes": 130,
+      "media_type": "text/csv",
+      "path": "masters/item-price.csv",
+      "role": "master",
+      "sha256": "abae63a699c7bfb00539ffc2480eae98c3e26ec44163c72ea107406a7ee17bc2"
+    },
+    {
+      "bytes": 177,
+      "media_type": "text/csv",
+      "path": "masters/item.csv",
+      "role": "master",
+      "sha256": "b6aa8081f35be92e568649f1637dc1016a1630f21a24b049ccb3b762fda451bb"
+    },
+    {
+      "bytes": 104,
+      "media_type": "text/csv",
+      "path": "masters/supplier.csv",
+      "role": "master",
+      "sha256": "e8876bf49575f747ce461c058af219f627bc8770eb36387a8f103ac120a11e7e"
+    },
+    {
+      "bytes": 169,
+      "media_type": "text/csv",
+      "path": "masters/tax.csv",
+      "role": "master",
+      "sha256": "aa8abf2bbc2982db7d8268bc877a0aff5f2cf6896231ced2cf56d7e3f1784c96"
+    },
+    {
+      "bytes": 42,
+      "media_type": "text/csv",
+      "path": "masters/uom.csv",
+      "role": "master",
+      "sha256": "37c60f36d8d6544cc0d59ad8e4543cad0a44ed729b89d28a04e6a6d8f9fae451"
+    },
+    {
+      "bytes": 150,
+      "media_type": "text/csv",
+      "path": "masters/warehouse.csv",
+      "role": "master",
+      "sha256": "2932508760131b1b42a565651a9e3b26153a3e1016093de2978b0ebaac4d11b2"
+    },
+    {
+      "bytes": 179,
+      "media_type": "text/csv",
+      "path": "opening/opening-balances.csv",
+      "role": "opening",
+      "sha256": "d1c260f2187c8f6288d6c11ab5b895edba9188216148fa954725542fe9f0feac"
+    },
+    {
+      "bytes": 204,
+      "media_type": "text/csv",
+      "path": "opening/opening-invoices-bad-row.csv",
+      "role": "opening",
+      "sha256": "58743a567ed7fdb45ecaa024c305725506a217749d5fd4870949107c6bc39bf1"
+    },
+    {
+      "bytes": 189,
+      "media_type": "text/csv",
+      "path": "opening/opening-invoices.csv",
+      "role": "opening",
+      "sha256": "40b8bc6d730b4684c39d31f2a8e7a475e967e123b9295e7b0baa7800db023db6"
+    },
+    {
+      "bytes": 116,
+      "media_type": "text/csv",
+      "path": "opening/stock-reconciliation.csv",
+      "role": "opening",
+      "sha256": "a5b1ea5b0e89841131dc1236e6218f528c0ff92b6c1702501aa933bbf6c6aa90"
+    },
+    {
+      "bytes": 188,
+      "media_type": "text/csv",
+      "path": "opening/trial-balance.csv",
+      "role": "opening",
+      "sha256": "2a6de485497457cfe66406a022823884f8cbb8201544e04e2d8d690fe211a823"
+    },
+    {
+      "bytes": 1392,
+      "media_type": "application/jsonl",
+      "path": "variants/partial-receipt-25/events.jsonl",
+      "role": "variant",
+      "sha256": "9be42983d02a8b6d13ad38488152590f4b01875fc790cc7308f477fce0726c59"
+    },
+    {
+      "bytes": 7932,
+      "media_type": "image/png",
+      "path": "variants/partial-receipt-25/evidence/v-purchase-order.png",
+      "role": "variant",
+      "sha256": "d2053e1242f88745e4dc5cd3c33e837816af1e74d098642948437b0f249550fe"
+    },
+    {
+      "bytes": 14144,
+      "media_type": "image/jpeg",
+      "path": "variants/partial-receipt-25/evidence/v-receipt-1.jpg",
+      "role": "variant",
+      "sha256": "cf459c0eb1ad58f07747454ad507523c1d5b955aa32ea3caa40cbecd2cb00bd2"
+    },
+    {
+      "bytes": 11140,
+      "media_type": "image/jpeg",
+      "path": "variants/partial-receipt-25/evidence/v-receipt-20.jpg",
+      "role": "variant",
+      "sha256": "56f4f648732ad837c38d90999d571b53d69a4253f80a3c72f452e7b4b944a876"
+    },
+    {
+      "bytes": 11150,
+      "media_type": "image/jpeg",
+      "path": "variants/partial-receipt-25/evidence/v-receipt-5.jpg",
+      "role": "variant",
+      "sha256": "c4c888d501f0ac84e91eed21a7b67f715e146bd04562c1917d737ed4a3a990e9"
+    },
+    {
+      "bytes": 865,
+      "media_type": "application/json",
+      "path": "variants/partial-receipt-25/expected.json",
+      "role": "variant",
+      "sha256": "e6a915d938dada4aec1f81139106e2ee4d07041a9a5b67402bea54c33a266df3"
+    }
+  ],
+  "forbidden_egress": [
+    "wecom",
+    "feishu",
+    "dingtalk",
+    "real_email_account",
+    "payment_gateway",
+    "public_url"
+  ],
+  "label": "虚构样本，不可报销",
+  "offline_decision_version": "qy-decisions-1",
+  "pack_id": "qingyu-trading",
+  "pack_version": "1.0.0",
+  "requires": {
+    "capabilities": [
+      "data_import",
+      "stock_reconciliation_opening",
+      "opening_invoice_tool",
+      "purchase_receipt_partial",
+      "stock_entry_repack",
+      "delivery_note_return",
+      "sales_invoice_return",
+      "payment_entry_internal_transfer",
+      "bank_statement_import",
+      "journal_entry"
+    ],
+    "core_source_commit": "3b94d5fce13c52c63245ce73523aaa94433a68ae",
+    "installer_min_version": "0.8.0-preview.3",
+    "ledger": "ERPNext v16 official doctypes"
+  },
+  "schema": "bizhub.sample-pack.v1",
+  "synthetic": true
+}
