@@ -20,6 +20,7 @@ SERVICE_FIELDS = {
                       "reference_doctype", "reference_name"},
 }
 LIST_METHOD = "/api/method/frappe.client.get_list"
+PERMISSION_METHOD = "/api/method/frappe.client.has_permission"
 COMMENT_METHOD = "frappe.desk.form.utils.add_comment"
 
 
@@ -162,6 +163,48 @@ def task_request(frappe, request, user):
 DIRECT_INBOX = "bizhub:submissions"
 
 
+def unique_company(frappe, company):
+    # Never filter a second visible company out of the result.
+    rows = frappe.get_list("Company", fields=["name"], limit_page_length=2)
+    if rows != [{"name": company}]:
+        raise frappe.PermissionError
+    return rows
+
+
+def readonly_method(frappe, request):
+    """Serve only name lookups and native read checks. Never dispatch arbitrary RPC arguments."""
+    from werkzeug.wrappers import Response
+
+    args = frappe.form_dict
+    kind = args.get("doctype")
+    company = os.environ["ERPNEXT_COMPANY"]
+    if (request.method != "GET" or kind not in READABLE or not company or request.get_data()
+            or any(len(values) != 1 for _, values in request.args.lists())):
+        raise frappe.PermissionError
+    if request.path == LIST_METHOD:
+        if (set(args) - {"doctype", "fields", "limit_page_length"}
+                or args.get("fields", '["name"]') != '["name"]' or args.get("limit_page_length", "2") != "2"):
+            raise frappe.PermissionError
+        result = unique_company(frappe, company) if kind == "Company" else frappe.get_list(
+            kind, fields=["name"], filters={"company": company}, limit_page_length=2)
+    else:
+        if (set(args) - {"doctype", "docname", "perm_type", "ptype"}
+                or ("perm_type" in args) == ("ptype" in args)
+                or args.get("perm_type", args.get("ptype")) != "read"):
+            raise frappe.PermissionError
+        name = args.get("docname", company if kind == "Company" else None)
+        if kind == "Company":
+            if name != company:
+                raise frappe.PermissionError
+        elif not name or not frappe.get_list(kind, filters={"name": name, "company": company},
+                                             fields=["name"], limit_page_length=1):
+            raise frappe.PermissionError
+        if not frappe.has_permission(kind, "read", name):
+            raise frappe.PermissionError
+        result = {"has_permission": True}
+    return Response(frappe.as_json({"message": result}), mimetype="application/json")
+
+
 def direct_request(frappe, request):
     """Only the web service can enter this inbox. No group, mail or ledger writes."""
     from werkzeug.wrappers import Response
@@ -177,11 +220,7 @@ def direct_request(frappe, request):
     if request.method == "GET" and request.path == LIST_METHOD:
         if args != {"doctype": "Company", "fields": '["name"]', "limit_page_length": "2"}:
             raise frappe.PermissionError
-        # Check the actual permission scope, never filter a second company out of the result.
-        rows = frappe.get_list("Company", fields=["name"], limit_page_length=2)
-        if rows != [{"name": company}]:
-            raise frappe.PermissionError
-        return reply("message", rows)
+        return reply("message", unique_company(frappe, company))
 
     fixed = {"communication_type": "Communication", "communication_medium": "Chat", "sent_or_received": "Received",
              "reference_doctype": "Company", "reference_name": company, "subject": DIRECT_INBOX}
@@ -392,6 +431,8 @@ def ledger(environ, start_response):
             data = {"name": profile.name, "enabled": profile.enabled, "full_name": profile.full_name,
                     "roles": [{"role": row.role} for row in profile.roles]}
             response = Response(frappe.as_json({"data": data}), mimetype="application/json")
+        elif roles == {"BizHub 只读查询"} and request.path in (LIST_METHOD, PERMISSION_METHOD):
+            response = readonly_method(frappe, request)
         elif roles == {"BizHub 只读查询"}:
             if mcp:
                 if not allowed_call(request.get_json(), {"get_document", "list_documents", "count_documents",
