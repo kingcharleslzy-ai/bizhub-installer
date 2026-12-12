@@ -488,3 +488,70 @@ def test_unsigned_rehearsal_cannot_activate_or_sign_before_ubuntu():
     assert "attest-release:\n    needs: ubuntu-release" in workflow
     assert "uses: actions/attest@" in workflow
     assert "install/CHECKSUMS.sha256\n            install/manifest.json" in workflow
+
+
+def test_readonly_ledger_company_methods(monkeypatch):
+    monkeypatch.syspath_prepend(str(ROOT / "deploy"))
+    import service_access as access
+
+    monkeypatch.setenv("ERPNEXT_COMPANY", "Example")
+    visible = [{"name": "Example"}]
+    user = SimpleNamespace(roles=[SimpleNamespace(role="BizHub 只读查询")])
+    web = SimpleNamespace(init_request=lambda req: None, validate_auth=lambda: None, sync_database=lambda: None)
+
+    def get_list(kind, fields, limit_page_length, filters=None):
+        assert fields == ["name"]
+        if kind == "Company":
+            assert filters is None and limit_page_length == 2
+            return visible
+        assert kind in access.READABLE and filters["company"] == "Example"
+        return [{"name": "A"}] if filters.get("name", "A") == "A" else []
+
+    frappe = SimpleNamespace(app=web, session=SimpleNamespace(user="bizhub-readonly@test"),
+                             local=SimpleNamespace(site="test"), get_doc=lambda *a: user,
+                             get_list=get_list, has_permission=lambda kind, perm, name: (
+                                 kind in access.READABLE and perm == "read" and name in ("Example", "A")),
+                             PermissionError=PermissionError, as_json=json.dumps, destroy=lambda: None)
+    monkeypatch.setitem(sys.modules, "frappe", frappe)
+    monkeypatch.setitem(sys.modules, "frappe.app", web)
+    wrappers = SimpleNamespace(Request=lambda env: env["request"], Response=lambda body, status=200, **kw:
+                               lambda env, start: (status, json.loads(body)))
+    monkeypatch.setitem(sys.modules, "werkzeug.wrappers", wrappers)
+
+    class Args(dict):
+        cmd = None
+
+        def lists(self):
+            return [(key, [value]) for key, value in self.items()]
+
+    def call(method, verb="GET", doctype="Company", **params):
+        frappe.form_dict = Args(doctype=doctype, **params)
+        req = SimpleNamespace(method=verb, path="/api/method/frappe.client." + method, get_data=lambda: b"",
+                              args=frappe.form_dict)
+        if method == "mcp":
+            req.path = "/api/v2/mcp"
+            req.get_json = lambda: {"method": "tools/call", "params": {"name": "update_document"}}
+        return access.ledger({"HTTP_AUTHORIZATION": "test", "request": req}, None)
+
+    granted = (200, {"message": {"has_permission": True}})
+    assert call("get_list") == call("get_list", fields='["name"]', limit_page_length="2") == (200, {"message": visible})
+    assert call("has_permission", ptype="read") == call("has_permission", docname="Example", perm_type="read") == granted
+    for kind in access.READABLE[1:]:
+        assert call("get_list", doctype=kind) == (200, {"message": [{"name": "A"}]})
+        assert call("has_permission", doctype=kind, docname="A", ptype="read") == granted
+        assert call("has_permission", doctype=kind, docname="Other", ptype="read")[0] == 403
+    for verb in ("POST", "PUT", "DELETE", "PATCH"):
+        assert call("get_list", verb)[0] == call("has_permission", verb, ptype="read")[0] == 403
+    for kind in ("User", "File", "Note", "__Auth", "User Permission"):
+        assert call("get_list", doctype=kind)[0] == call("has_permission", doctype=kind, ptype="read")[0] == 403
+    for perm in ("write", "create", "delete", "submit", "cancel", "amend"):
+        assert call("has_permission", perm_type=perm)[0] == call("has_permission", ptype=perm)[0] == 403
+    for method in ("insert", "set_value", "delete", "save", "mcp"):
+        assert call(method, "POST")[0] == 403
+    assert call("get_list", fields='["*"]')[0] == call("get_list", filters='{"name":"Other"}')[0] == 403
+    assert call("has_permission", ptype="read", perm_type="write")[0] == call("has_permission")[0] == 403
+    assert call("has_permission", docname="Other", perm_type="read")[0] == 403
+    frappe.has_permission = lambda *a: False
+    assert call("has_permission", ptype="read")[0] == 403
+    visible.append({"name": "Other"})
+    assert call("get_list")[0] == 403

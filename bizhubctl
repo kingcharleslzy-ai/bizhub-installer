@@ -35,7 +35,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 from urllib.error import HTTPError, URLError
-from urllib.parse import quote, unquote, urlsplit
+from urllib.parse import quote, unquote, urljoin, urlsplit
 from urllib.request import Request, urlopen
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -1451,15 +1451,18 @@ def release_manifest(source):
 
 
 def verify_oci_archive(path, spec):
-    """Verify the index, descriptor chain and all layer bytes before Docker import."""
+    """Bind Docker's load manifest to the reviewed index, config and ordered layer bytes."""
     if file_digest(path) != spec["archive_sha256"]:
         raise ValueError("wrong archive SHA-256")
     with tarfile.open(path) as archive:
+        def blob_path(desc):
+            return "blobs/" + desc["digest"].replace(":", "/")
+
         def blob(desc, *, layer=False):
             digest = desc["digest"]
             if not re.fullmatch("sha256:[0-9a-f]{64}", digest):
                 raise ValueError("invalid OCI digest")
-            member = archive.getmember("blobs/" + digest.replace(":", "/"))
+            member = archive.getmember(blob_path(desc))
             if not member.isfile() or member.size != desc["size"]:
                 raise ValueError("invalid OCI member")
             with archive.extractfile(member) as stream:
@@ -1478,6 +1481,13 @@ def verify_oci_archive(path, spec):
         if (config["os"] != "linux" or config["architecture"] != "amd64"
                 or config["config"]["Labels"]["org.opencontainers.image.revision"] != CORE_SOURCE_COMMIT):
             raise ValueError("wrong OCI source or platform")
+        if archive.getnames().count("manifest.json") != 1:
+            raise ValueError("expected one Docker load manifest")
+        docker, = json.load(archive.extractfile("manifest.json"))
+        if (docker["RepoTags"] != [spec["tag"]] or docker["Config"] != blob_path(manifest["config"])
+                or docker["Layers"] != [blob_path(layer) for layer in manifest["layers"]]
+                or len(docker["Layers"]) != len(config["rootfs"]["diff_ids"])):
+            raise ValueError("Docker load manifest differs from verified image")
         for layer in manifest["layers"]:
             blob(layer, layer=True)
 
@@ -1485,6 +1495,12 @@ def verify_oci_archive(path, spec):
 def load_manifest_images(manifest):
     # Verify every archive before loading any member of this release group.
     with tempfile.TemporaryDirectory(prefix="bizhub-images-") as directory:
+        sums = Path(directory) / "SHA256SUMS"
+        run(["curl", "-fsSL", "--retry", "3", "-o", str(sums), urljoin(IMAGE_BUNDLES["erp"]["url"], sums.name)])
+        expected = [f"{image['archive_sha256']}  {image['archive']}" for image in manifest["images"]]
+        expected.append(f"{REVIEWED_MANIFEST_SHA256}  manifest.json")
+        if sorted(sums.read_text(encoding="ascii").splitlines()) != sorted(expected):
+            raise ValueError("SHA256SUMS differs from reviewed manifest")
         for image in manifest["images"]:
             spec = IMAGE_BUNDLES[image["name"]]
             path = Path(directory) / image["archive"]
