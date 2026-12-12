@@ -230,7 +230,7 @@ def service_accounts(spec, *, provision):
     import frappe
     from frappe.core.doctype.user.user import generate_keys
     from frappe.permissions import add_permission, update_permission_property
-    from frappe.utils.password import get_decrypted_password
+    from frappe.utils.password import get_decrypted_password, set_encrypted_password
     from service_access import READABLE
 
     site = spec["site"]
@@ -300,7 +300,13 @@ def service_accounts(spec, *, provision):
                 if any(frappe.has_permission(table, action, user=email)
                        for action in ("create", "write", "delete", "submit", "cancel", "amend")):
                     raise RuntimeError("service account has business write authority")
-            if provision and (not doc.api_key or spec.get("action") == "rekey"):
+            if provision and spec.get("action") == "rekey":
+                # Saving User would also rewrite DocShare and role child rows.
+                # Rotate only the encrypted field used by Frappe token auth.
+                if not doc.api_key:
+                    raise RuntimeError("missing source service key")
+                set_encrypted_password("User", email, secrets.token_hex(24), fieldname="api_secret")
+            elif provision and not doc.api_key:
                 generate_keys(email)
                 doc.reload()
             secret = get_decrypted_password("User", email, fieldname="api_secret")
@@ -352,11 +358,6 @@ def evidence(spec):
             # Includes original names, docstatus, draft contents and cancellations.
             for row in frappe.db.sql(f"SELECT * FROM {quote}tab{table}{quote} ORDER BY name",
                                      as_dict=True, as_iterator=True):
-                if table == "Has Role" and row.get("parent") in {
-                        f"{slug}@{site}" for slug in ("bizhub-task", "bizhub-gateway", "bizhub-readonly")}:
-                    # A verified rekey saves the User's role child rows.
-                    row.pop("modified", None)
-                    row.pop("modified_by", None)
                 digest.update(json.dumps(row, default=str, sort_keys=True).encode() + b"\n")
                 count += 1
                 submitted += int(row.get("docstatus") == 1)

@@ -1838,8 +1838,13 @@ def restore_instance(args):
         resume(state, paused=True)
         run(compose_cmd("restart", "erp-backend", "erp-frontend", "bizhub-runtime", "bizhub-edge"))
         wait_healthy(state)
-        if evidence(state) != meta["ledger"] or runtime_snapshot() != meta["volumes"]:
-            raise RuntimeError("post-restart recovery readback differs")
+        restored = evidence(state)
+        if restored != meta["ledger"]:
+            changed = sorted(k for k, v in restored.items() if meta["ledger"].get(k) != v)
+            affected = sorted(k for k, v in restored["rows"].items() if meta["ledger"]["rows"].get(k) != v)
+            raise RuntimeError(f"post-restart recovery differs in {changed}, affected types: {affected}")
+        if runtime_snapshot() != meta["volumes"]:
+            raise RuntimeError("post-restart persistent volume state differs")
         publish("backup", {"status": "recovered_paused", "gap": "unknown", "recovery_point": meta["created_at"]})
         state.update(recovery_point=meta["created_at"], recovery_origin=meta["origin"],
                      repository=remote_id(env), rehearsal=args.rehearsal)
