@@ -270,7 +270,7 @@ def test_sample_init_rejects_existing_sites_and_foreign_directories(cli, tmp_pat
     (site / cli.SAMPLE_MARKER).write_text(json.dumps({"synthetic": True, "compose_project": project}))
     (site / "var/lib/bizhub/install-state.json").write_text(json.dumps(
         {"mode": "production", "company_profile": {"profile_id": "real-company"}}))
-    with pytest.raises(RuntimeError, match="existing non-sample site"):
+    with pytest.raises(RuntimeError, match="existing non-sample"):
         cli.sample_init(init_args(tmp_path, sample_root=str(site)))
     foreign = tmp_path / "foreign"
     foreign.mkdir()
@@ -311,7 +311,7 @@ def test_sample_apply_requires_matching_hash_root_and_disposable_host(cli, tmp_p
 def test_sample_apply_delegates_to_isolated_install_with_scrubbed_env(cli, tmp_path, monkeypatch):
     planned = cli.sample_init(init_args(tmp_path))
     monkeypatch.setattr(cli.os, "geteuid", lambda: 0)
-    monkeypatch.setattr(cli, "sample_host_collisions", lambda: [])
+    monkeypatch.setattr(cli, "sample_host_collisions", lambda project: [])
     monkeypatch.setattr(cli, "write_secure", lambda path, content: path.write_bytes(content))
     monkeypatch.setenv("DEEPSEEK_API_KEY", "host-secret")
     monkeypatch.setenv("WECHAT_GROUPS", "real-group")
@@ -321,8 +321,10 @@ def test_sample_apply_delegates_to_isolated_install_with_scrubbed_env(cli, tmp_p
         calls.append((command, env))
         if command[2] == "plan":
             output = Path(command[command.index("--output") + 1])
-            inner = {"images": cli.PINNED_IMAGES, "instance": {"compose_project": planned["plan"]["compose_project"],
-                                                               "worker": "off", "cloud_duty": "off"}}
+            inner = {"images": cli.PINNED_IMAGES, "company_profile": {"profile_id": "qingyu-sample"},
+                     "target": {"fingerprint": cli.target_fingerprint()},
+                     "instance": {"compose_project": planned["plan"]["compose_project"], "worker": "off",
+                                  "cloud_duty": "off", "access": "loopback", "bind_address": "127.0.0.1"}}
             output.write_text(json.dumps(inner))
             return SimpleNamespace(stdout=json.dumps({"plan": {"plan_hash": "f" * 64}}))
         return SimpleNamespace(stdout="")
@@ -339,12 +341,14 @@ def test_sample_apply_delegates_to_isolated_install_with_scrubbed_env(cli, tmp_p
     assert calls[1][0][2:3] == ["install"] and calls[1][1] == plan_env
     marker = json.loads((tmp_path / "sample" / cli.SAMPLE_MARKER).read_text())
     assert marker["synthetic"] is True and marker["compose_project"] == planned["plan"]["compose_project"]
+    assert marker["inner_plan_hash"] == "f" * 64
+    assert planned["plan"]["target_fingerprint"] == cli.target_fingerprint()
 
 
 def test_sample_apply_refuses_inner_plan_that_escapes_isolation(cli, tmp_path, monkeypatch):
     planned = cli.sample_init(init_args(tmp_path))
     monkeypatch.setattr(cli.os, "geteuid", lambda: 0)
-    monkeypatch.setattr(cli, "sample_host_collisions", lambda: [])
+    monkeypatch.setattr(cli, "sample_host_collisions", lambda project: [])
     monkeypatch.setattr(cli, "write_secure", lambda path, content: path.write_bytes(content))
 
     def fake_run(command, env=None, **kwargs):
@@ -462,3 +466,102 @@ def test_metadata_stripping_removes_exif_and_text_chunks(cli):
         stripped = cli.strip_image_metadata(raw)
         assert cli.image_metadata_free(stripped)
         assert cli.image_size(stripped) == cli.image_size(raw)
+
+
+# ------------------------------------------------------- review regressions
+def test_forged_marker_with_preseeded_secrets_is_rejected(cli, tmp_path):
+    root = tmp_path / "forged"
+    (root / "etc/bizhub").mkdir(parents=True)
+    (root / "etc/bizhub/secrets.env").write_text("SECRET_KEY=copied\n")
+    project = cli.sample_project_name(root.resolve())
+    (root / cli.SAMPLE_MARKER).write_text(json.dumps({"synthetic": True, "compose_project": project}))
+    with pytest.raises(RuntimeError, match="unfinished site"):
+        cli.sample_init(init_args(tmp_path, sample_root=str(root)))
+
+
+def test_completed_sample_is_recognized_and_not_reinstalled(cli, tmp_path, monkeypatch):
+    root = tmp_path / "done"
+    (root / "var/lib/bizhub").mkdir(parents=True)
+    project = cli.sample_project_name(root.resolve())
+    manifest_sha = hashlib.sha256((PACK / "manifest.json").read_bytes()).hexdigest()
+    (root / cli.SAMPLE_MARKER).write_text(json.dumps({"synthetic": True, "compose_project": project,
+                                                       "inner_plan_hash": "a" * 64,
+                                                       "pack_manifest_sha256": manifest_sha}))
+    (root / "var/lib/bizhub/install-state.json").write_text(json.dumps({
+        "mode": "sample", "status": "installed", "plan_hash": "a" * 64,
+        "company_profile": {"profile_id": "qingyu-sample"}, "instance": {"compose_project": project}}))
+    planned = cli.sample_init(init_args(tmp_path, sample_root=str(root)))
+    monkeypatch.setattr(cli.os, "geteuid", lambda: 0)
+    monkeypatch.setattr(cli.subprocess, "run", lambda *a, **k: pytest.fail("must not reinstall"))
+    result = cli.sample_init(init_args(tmp_path, sample_root=str(root), approve=planned["plan_hash"]))
+    assert result["status"] == "sample_already_installed"
+
+
+def test_leftover_sample_volumes_and_docker_errors_block_apply(cli, monkeypatch):
+    monkeypatch.setattr(cli, "run", lambda command, **_: SimpleNamespace(
+        stdout="bizhub-abc123abc123_db-data\n" if command[1] == "volume" else "", returncode=0))
+    assert cli.sample_host_collisions("bizhub-abc123abc123") == ["bizhub-abc123abc123_db-data"]
+    monkeypatch.setattr(cli, "run", lambda command, **_: SimpleNamespace(stdout="", returncode=1))
+    with pytest.raises(RuntimeError, match="cannot list Docker"):
+        cli.sample_host_collisions("bizhub-abc123abc123")
+
+
+def test_unpinned_but_self_consistent_pack_cannot_be_installed_or_exported(cli, tmp_path):
+    pack = copy_pack(tmp_path)
+    raw = (pack / "evidence/d17-bank-receipt.png").read_bytes()
+    rewrite(pack, "evidence/d17-bank-receipt.png", cli.strip_image_metadata(raw))
+    report, _, _ = cli.verify_sample_pack(pack)
+    assert report["pinned_by_release_checksums"] is False
+    with pytest.raises(ValueError, match="pinned in install/CHECKSUMS"):
+        cli.export_try_bundle(Namespace(pack=pack, output=tmp_path / "try"))
+    with pytest.raises(ValueError, match="pinned in install/CHECKSUMS"):
+        cli.sample_init(init_args(tmp_path, pack=pack))
+
+
+def test_spreadsheet_formula_or_external_link_is_rejected(cli, tmp_path):
+    pack = copy_pack(tmp_path)
+    import io
+    import zipfile
+    source = zipfile.ZipFile(PACK / "evidence/d11-customer-order.xlsx")
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as target:
+        for info in source.infolist():
+            data = source.read(info)
+            if info.filename == "xl/worksheets/sheet1.xml":
+                data = data.replace(b'<c r="C2"><v>8</v></c>', b'<c r="C2"><f>SUM(1,2)</f><v>3</v></c>')
+                assert b"<f>" in data
+            target.writestr(info, data)
+    rewrite(pack, "evidence/d11-customer-order.xlsx", buffer.getvalue())
+    with pytest.raises(ValueError, match="formula or external link"):
+        cli.load_sample_pack(pack)
+
+
+def test_jpeg_metadata_after_the_scan_is_found_and_stripped(cli):
+    raw = (PACK / "evidence/d12-signoff.jpg").read_bytes()
+    comment = b"\xff\xfe\x00\x0chidden-tag"
+    smuggled = raw[:-2] + comment + b"\xff\xd9"
+    assert not cli.image_metadata_free(cli.strip_image_metadata(raw)[:-2] + comment + b"\xff\xd9")
+    stripped = cli.strip_image_metadata(smuggled)
+    assert cli.image_metadata_free(stripped) and b"hidden-tag" not in stripped
+    with pytest.raises(ValueError, match="trailing data"):
+        cli.jpeg_segments(raw + b"junk")
+
+
+def test_multi_line_receipt_cannot_exceed_one_order_line(cli, verified):
+    _, pack, _ = verified
+    ledger = cli.SampleLedger(pack)
+    ledger.import_masters()
+    ledger.on_purchase_order({}, {"doc": "PO-T", "party": "样板配件厂",
+                                  "lines": [{"item": "A", "qty": 5, "rate": "30.00"}]})
+    with pytest.raises(ValueError, match="exceeds the order"):
+        ledger.on_purchase_receipt({}, {"doc": "PR-T", "against": "PO-T", "warehouse": "原料仓",
+                                        "lines": [{"item": "A", "qty": 3, "rate": "30.00"},
+                                                  {"item": "A", "qty": 3, "rate": "30.00"}]})
+
+
+def test_variant_missing_the_blocked_step_fails(cli, tmp_path):
+    pack = copy_pack(tmp_path)
+    lines = (pack / "variants/partial-receipt-25/events.jsonl").read_text(encoding="utf-8").splitlines()[:-1]
+    rewrite(pack, "variants/partial-receipt-25/events.jsonl", ("\n".join(lines) + "\n").encode())
+    with pytest.raises(ValueError, match="expected step list"):
+        cli.verify_sample_pack(pack)

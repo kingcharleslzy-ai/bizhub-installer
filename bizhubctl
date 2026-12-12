@@ -2599,8 +2599,13 @@ def sample_check_zip(raw: bytes, where: str) -> dict[str, bytes]:
             if (name.startswith("/") or "\\" in name or ".." in name.split("/") or info.file_size > SAMPLE_MAX_FILE_BYTES
                     or not name.endswith((".xml", ".rels")) or "vbaproject" in name.lower()):
                 raise ValueError(f"sample archive member rejected: {where}:{name}")
+            if any(part in name.lower() for part in ("externallink", "connections", "embeddings", "querytable")):
+                raise ValueError(f"sample archive has an external or embedded part: {where}:{name}")
             members[name] = archive.read(info)
-            sample_check_xml(members[name], f"{where}:{name}")
+            root = sample_check_xml(members[name], f"{where}:{name}")
+            for node in root.iter():
+                if node.tag.rsplit("}", 1)[-1] in ("f", "ddeLink", "oleObject") or node.attrib.get("TargetMode") == "External":
+                    raise ValueError(f"sample spreadsheet or package has a formula or external link: {where}:{name}")
     return members
 
 
@@ -2641,20 +2646,36 @@ def png_chunks(raw: bytes) -> list[tuple[bytes, bytes]]:
 
 
 def jpeg_segments(raw: bytes) -> list[tuple[int, bytes]]:
-    if not raw.startswith(b"\xff\xd8") or not raw.endswith(b"\xff\xd9"):
-        raise ValueError("not a complete JPEG image")
-    segments, offset = [], 2
-    while offset < len(raw):
-        if raw[offset] != 0xFF:
+    """Walk every marker up to EOI, including entropy-coded scans and any later segments."""
+    if not raw.startswith(b"\xff\xd8"):
+        raise ValueError("not a JPEG image")
+    segments, offset, scanned = [], 2, False
+    while True:
+        if offset + 2 > len(raw) or raw[offset] != 0xFF:
             raise ValueError("corrupt JPEG marker")
         marker = raw[offset + 1]
-        if marker == 0xDA:
-            segments.append((marker, raw[offset:]))
-            return segments
+        if marker == 0xD9:
+            segments.append((marker, raw[offset:offset + 2]))
+            offset += 2
+            break
         length = struct.unpack(">H", raw[offset + 2:offset + 4])[0]
-        segments.append((marker, raw[offset:offset + 2 + length]))
+        segment = raw[offset:offset + 2 + length]
         offset += 2 + length
-    raise ValueError("JPEG has no image scan")
+        if marker == 0xDA:
+            scanned = True
+            end = offset
+            while True:
+                end = raw.index(b"\xff", end)
+                if raw[end + 1] == 0x00 or 0xD0 <= raw[end + 1] <= 0xD7:
+                    end += 2
+                    continue
+                break
+            segment += raw[offset:end]
+            offset = end
+        segments.append((marker, segment))
+    if offset != len(raw) or not scanned:
+        raise ValueError("JPEG has trailing data or no image scan")
+    return segments
 
 
 def image_size(raw: bytes) -> tuple[int, int]:
@@ -2698,8 +2719,8 @@ def sample_check_image(raw: bytes, where: str) -> None:
             for marker, segment in jpeg_segments(raw):
                 if marker in (0xE1, 0xFE):
                     sample_scan_text(re.sub(r"[\x00-\x1f\x7f-\xff]", " ", segment[4:].decode("latin-1")), where)
-    except (struct.error, IndexError) as exc:
-        raise ValueError(f"sample image is malformed: {where}") from exc
+    except (struct.error, IndexError, ValueError) as exc:
+        raise ValueError(f"sample image is malformed: {where}: {exc}") from exc
     if not (1 <= width <= 4096 and 1 <= height <= 4096):
         raise ValueError(f"sample image dimensions out of range: {where}")
 
@@ -3030,11 +3051,13 @@ class SampleLedger:
     def on_purchase_receipt(self, event: dict[str, Any], facts: dict[str, Any]) -> None:
         order = self.doc(facts["against"], "purchase_order")
         self.require("warehouse", facts["warehouse"])
-        net = Decimal("0")
+        net, totals = Decimal("0"), {}
         for line in facts["lines"]:
             ordered = order["lines"][line["item"]]
             qty = sample_qty(line["qty"])
-            if qty <= 0 or ordered["received"] + qty > ordered["qty"] or sample_money(line["rate"]) != ordered["rate"]:
+            totals[line["item"]] = totals.get(line["item"], 0) + qty
+            if (qty <= 0 or ordered["received"] + totals[line["item"]] > ordered["qty"]
+                    or sample_money(line["rate"]) != ordered["rate"]):
                 raise ValueError(f"sample receipt exceeds the order or changes its rate: {facts['doc']}")
         for line in facts["lines"]:
             ordered = order["lines"][line["item"]]
@@ -3445,6 +3468,8 @@ def verify_sample_variant(pack: dict[str, Any]) -> dict[str, Any]:
     ledger = SampleLedger(pack)
     ledger.import_masters()
     steps = {step["event"]: step for step in expected["steps"]}
+    if [event["id"] for event in events] != [step["event"] for step in expected["steps"]]:
+        raise ValueError("sample partial-receipt variant events differ from its expected step list")
     for event in events:
         ledger.apply(event)
         order = ledger.doc("PO-QYV-0001", "purchase_order")["lines"]["A"]
@@ -3454,15 +3479,37 @@ def verify_sample_variant(pack: dict[str, Any]) -> dict[str, Any]:
         if got != steps[event["id"]]:
             raise ValueError(f"sample partial-receipt variant differs at {event['id']}: {got}")
     qty, value = ledger.stock["A"]
-    if qty != expected["final"]["qty_a"] or value != sample_money(expected["final"]["stock_value"]):
+    first = ledger.doc("PR-QYV-0001", "purchase_receipt")
+    if (qty != expected["final"]["qty_a"] or value != sample_money(expected["final"]["stock_value"])
+            or ledger.blocked != expected["steps"][-1]["blocked"] or first["net"] != Decimal("600.00")
+            or not expected["final"]["first_receipt_still_submitted"]):
         raise ValueError("sample partial-receipt variant stock differs")
     if ledger.bal("temporary_opening") or sum(ledger.gl.values(), Decimal("0")):
         raise ValueError("sample partial-receipt variant does not balance")
     return {"events": len(events), "final_qty_a": qty, "blocked": ledger.blocked}
 
 
-def verify_sample_pack(pack_dir: Path) -> dict[str, Any]:
+def sample_pack_pinned(pack: dict[str, Any]) -> bool:
+    """True when every pack file is the reviewed copy listed in install/CHECKSUMS.sha256."""
+    root = repository_root()
+    if not pack["root"].is_relative_to(root):
+        return False
+    prefix = pack["root"].relative_to(root).as_posix() + "/"
+    listed = {}
+    for line in (root / "install/CHECKSUMS.sha256").read_text(encoding="utf-8").splitlines():
+        digest, _, name = line.partition("  ")
+        if name.startswith(prefix):
+            listed[name[len(prefix):]] = digest
+    actual = {path: entry["sha256"] for path, entry in pack["entries"].items()}
+    actual["manifest.json"] = pack["manifest_sha256"]
+    return listed == actual
+
+
+def verify_sample_pack(pack_dir: Path, *, require_pinned: bool = False) -> dict[str, Any]:
     pack = load_sample_pack(pack_dir)
+    pinned = sample_pack_pinned(pack)
+    if require_pinned and not pinned:
+        raise ValueError("only the reviewed sample pack pinned in install/CHECKSUMS.sha256 can be installed or exported")
     month = verify_sample_month(pack)
     variant = verify_sample_variant(pack)
     return {
@@ -3478,6 +3525,7 @@ def verify_sample_pack(pack_dir: Path) -> dict[str, Any]:
         "customer_trace": month["trace"],
         "second_pass": "zero_change",
         "variant_partial_receipt": variant,
+        "pinned_by_release_checksums": pinned,
     }, pack, month
 
 
@@ -3515,29 +3563,36 @@ def sample_guard(args: argparse.Namespace) -> tuple[Path, dict[str, Any] | None]
         raise RuntimeError("sample root must be a real directory")
     marker = None
     if sample_root.exists() and any(sample_root.iterdir()):
+        # A marker alone is forgeable; only a completed sample install of this
+        # project is recognized. Anything else (pre-seeded config or secrets,
+        # half-finished runs, other projects) needs a new empty directory.
         marker_path = sample_root / SAMPLE_MARKER
-        if not marker_path.is_file():
+        state = sample_root / "var/lib/bizhub/install-state.json"
+        if not marker_path.is_file() or marker_path.is_symlink():
             raise RuntimeError("sample root already holds a non-sample project; choose a new empty directory")
         marker = json.loads(marker_path.read_text(encoding="utf-8"))
         if marker.get("compose_project") != sample_project_name(sample_root) or marker.get("synthetic") is not True:
             raise RuntimeError("sample root marker does not belong to this disposable sample project")
-    state = sample_root / "var/lib/bizhub/install-state.json"
-    if state.is_file():
-        data = json.loads(state.read_text(encoding="utf-8"))
-        if marker is None or data.get("mode") != "sample" or data["company_profile"]["profile_id"] != "qingyu-sample":
-            raise RuntimeError("sample root points at an existing non-sample site")
+        data = json.loads(state.read_text(encoding="utf-8")) if state.is_file() and not state.is_symlink() else {}
+        if (data.get("mode") != "sample" or data.get("status") != "installed"
+                or data.get("company_profile", {}).get("profile_id") != "qingyu-sample"
+                or data.get("instance", {}).get("compose_project") != marker["compose_project"]
+                or data.get("plan_hash") != marker.get("inner_plan_hash")):
+            raise RuntimeError("sample root points at an existing non-sample or unfinished site; use a new empty directory")
     return sample_root, marker
 
 
-def sample_host_collisions() -> list[str]:
-    """Container names are fixed; any existing BizHub stack would collide with a sample project."""
+def sample_host_collisions(project: str) -> list[str]:
+    """Container names are fixed; any existing BizHub stack or leftover volume collides with a sample project."""
     found = []
-    if (Path("/var/lib/bizhub/install-state.json")).exists():
+    if Path("/var/lib/bizhub/install-state.json").exists():
         found.append("/var/lib/bizhub/install-state.json")
-    result = run(["docker", "ps", "-a", "--format", "{{.Names}}"], check=False)
-    found.extend(name for name in result.stdout.split() if name.startswith("bizhub-"))
+    containers = run(["docker", "ps", "-a", "--format", "{{.Names}}"], check=False)
     volumes = run(["docker", "volume", "ls", "--format", "{{.Name}}"], check=False)
-    found.extend(name for name in volumes.stdout.split() if name.startswith(("bizhub_",)))
+    if containers.returncode != 0 or volumes.returncode != 0:
+        raise RuntimeError("cannot list Docker containers and volumes; refusing to start a sample project")
+    found.extend(name for name in containers.stdout.split() if name.startswith("bizhub-"))
+    found.extend(name for name in volumes.stdout.split() if name.startswith(("bizhub_", f"{project}_")))
     return found
 
 
@@ -3549,7 +3604,7 @@ def sample_company(pack: dict[str, Any]) -> dict[str, Any]:
 
 def make_sample_plan(args: argparse.Namespace) -> dict[str, Any]:
     sample_root, marker = sample_guard(args)
-    report, pack, _ = verify_sample_pack(args.pack)
+    report, pack, _ = verify_sample_pack(args.pack, require_pinned=True)
     if marker and marker.get("pack_manifest_sha256") != report["manifest_sha256"]:
         raise RuntimeError("sample root was created for a different sample pack")
     project = sample_project_name(sample_root)
@@ -3557,6 +3612,8 @@ def make_sample_plan(args: argparse.Namespace) -> dict[str, Any]:
         "contract": SAMPLE_PLAN_CONTRACT,
         "operation": "sample_init",
         "installer_version": VERSION,
+        "application_sha256": application_digest(),
+        "target_fingerprint": target_fingerprint(),
         "pack": {"id": report["pack_id"], "version": report["pack_version"],
                  "manifest_sha256": report["manifest_sha256"], "path": str(pack["root"])},
         "sample_root": str(sample_root),
@@ -3601,11 +3658,14 @@ def sample_init(args: argparse.Namespace) -> dict[str, Any]:
         raise RuntimeError("sample plan approval did not match")
     if os.geteuid() != 0:
         raise RuntimeError("root required")
-    collisions = sample_host_collisions()
+    sample_root = Path(plan["sample_root"])
+    if sample_root.exists() and any(sample_root.iterdir()):
+        return {"status": "sample_already_installed", "plan_hash": plan["plan_hash"],
+                "compose_project": plan["compose_project"], "sample_root": str(sample_root)}
+    collisions = sample_host_collisions(plan["compose_project"])
     if collisions:
         raise RuntimeError("host already has BizHub state or containers; sample projects need a disposable host: "
                            + ", ".join(collisions[:5]))
-    sample_root = Path(plan["sample_root"])
     sample_root.mkdir(mode=0o750, parents=True, exist_ok=True)
     marker = {"synthetic": True, "compose_project": plan["compose_project"], "plan_hash": plan["plan_hash"],
               "pack_manifest_sha256": plan["pack"]["manifest_sha256"], "created_at": now()}
@@ -3623,9 +3683,15 @@ def sample_init(args: argparse.Namespace) -> dict[str, Any]:
                              env=env, text=True, capture_output=True, check=True)
     inner_hash = json.loads(planned.stdout)["plan"]["plan_hash"]
     loaded = json.loads(inner_plan.read_text(encoding="utf-8"))
-    if (loaded["images"] != plan["images"] or loaded["instance"]["compose_project"] != plan["compose_project"]
-            or loaded["instance"]["worker"] != "off" or loaded["instance"]["cloud_duty"] != "off"):
+    instance = loaded["instance"]
+    if (loaded["images"] != plan["images"] or instance["compose_project"] != plan["compose_project"]
+            or instance["worker"] != "off" or instance["cloud_duty"] != "off"
+            or instance.get("access") != "loopback" or instance.get("bind_address") != "127.0.0.1"
+            or loaded.get("company_profile", {}).get("profile_id") != "qingyu-sample"
+            or loaded.get("target", {}).get("fingerprint") != plan["target_fingerprint"]):
         raise RuntimeError("inner sample install plan escaped the approved isolation")
+    marker["inner_plan_hash"] = inner_hash
+    write_secure(sample_root / SAMPLE_MARKER, canonical(marker) + b"\n")
     subprocess.run([*command, "install", "--plan", str(inner_plan), "--approve", inner_hash], env=env, check=True)
     return {"status": "sample_installed", "plan_hash": plan["plan_hash"], "compose_project": plan["compose_project"],
             "sample_root": str(sample_root), "inner_plan_hash": inner_hash, "next_steps": plan["next_steps"]}
@@ -3820,7 +3886,7 @@ def export_try_bundle(args: argparse.Namespace) -> dict[str, Any]:
     output = Path(args.output)
     if output.is_symlink() or (output.exists() and (not output.is_dir() or any(output.iterdir()))):
         raise RuntimeError("try bundle output must be a new or empty directory")
-    report, pack, month = verify_sample_pack(args.pack)
+    report, pack, month = verify_sample_pack(args.pack, require_pinned=True)
     data, images = build_try_bundle(report, pack, month)
     raw = json.dumps(data, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode() + b"\n"
     if gzip_size(raw) > TRY_DATA_GZIP_LIMIT:
