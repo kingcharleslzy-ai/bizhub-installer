@@ -3,6 +3,7 @@ import json
 import os
 import re
 import time
+import secrets
 from pathlib import Path
 
 READABLE = ("Company", "Sales Invoice", "Sales Order", "Purchase Order", "Purchase Invoice",
@@ -46,6 +47,22 @@ def task_request(frappe, request, user):
             deny()
         return doc
 
+    # The pinned board serializes comments as actions. Decode only comments on
+    # assigned tasks here. Never dispatch that envelope to the accounting RPC.
+    if request.path == "/api/method/bizhub_erp.ledger_apply.apply" and request.method == "POST":
+        envelope = json.loads(frappe.form_dict.payload)
+        if set(envelope) != {"actions", "preview"} or envelope["preview"] is not False:
+            deny()
+        actions = envelope["actions"]
+        if not isinstance(actions, list) or not 0 < len(actions) <= 20:
+            deny()
+        for action in actions:
+            if (set(action) != {"op", "doctype", "name", "note"} or action["op"] != "comment"
+                    or action["doctype"] != "ToDo" or not isinstance(action["note"], str)):
+                deny()
+            assigned(action["name"]).add_comment("Comment", text=action["note"])
+        return Response('{"message":{"status":"applied"}}', mimetype="application/json")
+
     match = re.fullmatch(r"/api/resource/(ToDo|Comment)(?:/([^/]+))?", request.path)
     if not match:
         deny()
@@ -58,7 +75,7 @@ def task_request(frappe, request, user):
         if not isinstance(fields, list) or not fields or not set(fields) <= TASK_FIELDS[kind]:
             deny()
         if not isinstance(filters, list) or any(not isinstance(f, list) or len(f) != 3 or f[0] not in TASK_FIELDS[kind]
-                                               or f[1] not in ("=", "!=", "in", "like", ">=", "<=", ">", "<", "not like")
+                                               or f[1] not in ("=", "!=", "in", "like", ">=", "<=", ">", "<", "not like", "is") or (f[1] == "is" and f[2] != "set")
                                                for f in filters):
             deny()
         if not re.fullmatch(r"(?:creation|modified|name) (?:asc|desc)(?:, name (?:asc|desc))?", order):
@@ -99,7 +116,8 @@ def ledger(environ, start_response):
 
     request = Request(environ)
     mcp = request.path.rstrip("/") == "/api/v2/mcp"
-    if "HTTP_AUTHORIZATION" not in environ and not mcp:
+    identify = request.path == "/api/method/frappe.auth.get_logged_user"
+    if "HTTP_AUTHORIZATION" not in environ and not mcp and not identify:
         return web.application(environ, start_response)
     try:
         web.init_request(request)
@@ -109,13 +127,14 @@ def ledger(environ, start_response):
         roles = {r.role for r in frappe.get_doc("User", user).roles}
         if frappe.form_dict.cmd or user == "Guest":
             raise frappe.PermissionError
-        if request.path == "/api/method/frappe.auth.get_logged_user" and request.method in ("GET", "POST"):
+        if identify and request.method in ("GET", "POST"):
             response = frappe.api.handle(request)
+            frappe.cache.set_value("bizhub:verified:" + user, user, expires_in_sec=10)
         elif user == f"bizhub-task@{site}" and roles == {"BizHub 任务服务"}:
             response = task_request(frappe, request, user)
         elif user == f"bizhub-gateway@{site}" and roles == {"BizHub 身份核验"} and request.method == "GET":
             match = re.fullmatch(r"/api/resource/User/([^/]+)", request.path)
-            if not match or match[1] not in (os.environ["BIZHUB_OPERATOR"], f"bizhub-readonly@{site}"):
+            if not match or frappe.cache.get_value("bizhub:verified:" + match[1]) != match[1]:
                 raise frappe.PermissionError
             profile = frappe.get_doc("User", match[1])
             profile.check_permission("read")
@@ -155,17 +174,25 @@ def gateway():
     async def guarded(scope, receive, send):
         if scope["type"] == "http":
             path = scope["path"].rstrip("/")
-            if path == "/_access":
+            if path in ("/_access", "/_read_access"):
                 try:
-                    expires = json.loads(Path("/run/bizhub/access.json").read_text())["expires"]
-                    active = time.time() < expires
+                    lease = json.loads(Path("/run/bizhub/access.json").read_text())
+                    active = time.time() < lease["expires"] or (
+                        path == "/_read_access" and lease.get("synthetic") is True)
                 except (OSError, ValueError, KeyError, TypeError):
                     active = False
                 return await Response(status_code=204 if active else 403)(scope, receive, send)
             if path == "/api/bots/mcp" and scope["method"] == "POST":
                 req = Request(scope, receive)
+                secret = os.environ.get("ERPNEXT_READER_AGENT_API_TOKEN")
+                if not secret or not secrets.compare_digest(req.headers.get("authorization", "").encode(),
+                                                            ("token " + secret).encode()):
+                    return await Response(status_code=403)(scope, receive, send)
                 body = await req.body()
-                payload = json.loads(body)
+                try:
+                    payload = json.loads(body)
+                except ValueError:
+                    return await Response(status_code=400)(scope, receive, send)
                 if not allowed_call(payload, {"trace_document_chain", "erp_search_reports", "erp_get_report_meta",
                                               "readonly_compute"}):
                     return await Response('{"error":"Permission denied by service role"}', 403,

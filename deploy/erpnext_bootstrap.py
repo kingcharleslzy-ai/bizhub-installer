@@ -340,6 +340,11 @@ def evidence(spec):
             # Includes original names, docstatus, draft contents and cancellations.
             for row in frappe.db.sql(f"SELECT * FROM {quote}tab{table}{quote} ORDER BY name",
                                      as_dict=True, as_iterator=True):
+                if table == "Has Role" and row.get("parent") in {
+                        f"{slug}@{site}" for slug in ("bizhub-task", "bizhub-gateway", "bizhub-readonly")}:
+                    # A verified rekey saves the User's role child rows.
+                    row.pop("modified", None)
+                    row.pop("modified_by", None)
                 digest.update(json.dumps(row, default=str, sort_keys=True).encode() + b"\n")
                 count += 1
                 submitted += int(row.get("docstatus") == 1)
@@ -362,7 +367,21 @@ def evidence(spec):
                                 "ORDER BY TABLE_NAME,ORDINAL_POSITION")
         if not columns:
             raise RuntimeError("cannot verify schema")
-        return {"site": site, "currency": spec["currency"], "rows": rows, "files": files,
+        coverage = {}
+        if spec.get("whole_database"):
+            # Covers masters, children, settings and auth rows too. Any unsupported
+            # table or unknown checksum disqualifies an automatic database restore.
+            tables = frappe.db.sql("SELECT TABLE_NAME FROM information_schema.TABLES "
+                                   "WHERE TABLE_SCHEMA=DATABASE() AND TABLE_TYPE='BASE TABLE' ORDER BY TABLE_NAME")
+            for (table,) in tables:
+                escaped = table.replace(chr(96), chr(96) * 2)
+                value = frappe.db.sql(f"CHECKSUM TABLE {chr(96)}{escaped}{chr(96)} EXTENDED")
+                if len(value) != 1 or value[0][1] is None:
+                    raise RuntimeError("incomplete database checksum")
+                coverage[table] = int(value[0][1])
+            if not {"tabCustomer", "tabItem", "tabCommunication", "tabFile", "__Auth"} <= coverage.keys():
+                raise RuntimeError("missing database tables")
+        return {"coverage": coverage, "site": site, "currency": spec["currency"], "rows": rows, "files": files,
                 "schema": hashlib.sha256(json.dumps(columns, default=str).encode()).hexdigest(),
                 "apps": sorted(frappe.get_installed_apps()), "framework": frappe.__version__}
     finally:
@@ -377,7 +396,6 @@ def recover(spec):
     read_site_db_name(site)
     os.chdir(SITES_DIR)
     config = SITES_DIR / site / "site_config.json"
-    credentials = json.loads(config.read_text())
     saved = json.loads(Path(spec["config"]).read_text())
     if not saved.get("encryption_key"):
         raise RuntimeError("missing site encryption key")

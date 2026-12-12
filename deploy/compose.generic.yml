@@ -211,7 +211,7 @@ services:
   bizhub-runtime:
     image: ${BIZHUB_RUNTIME_IMAGE}
     container_name: bizhub-runtime
-    command: ["uvicorn", "service_access:gateway", "--factory", "--app-dir", "/opt/bizhub-access", "--host", "0.0.0.0", "--port", "8000"]
+    command: ["python", "-m", "uvicorn", "service_access:gateway", "--factory", "--app-dir", "/opt/bizhub-access", "--host", "0.0.0.0", "--port", "8000"]
     networks:
       - bizhub_net
     restart: unless-stopped

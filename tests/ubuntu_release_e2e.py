@@ -637,7 +637,11 @@ def sample_edge():
             os.setns(original.fileno())
 
 
-def check_scopes(cli, api, site, company, flow):
+def check_scopes(cli, api, site, company, flow, public):
+    api.create_doc("Company", {"company_name": "Other Synthetic Company", "abbr": "OTH",
+                               "country": "United States", "default_currency": "USD",
+                               "create_chart_of_accounts_based_on": "Standard Template", "chart_of_accounts": "Standard"})
+    assert api.get_doc("Company", "Other Synthetic Company")["name"] == "Other Synthetic Company"
     before = query_ledger_and_stock(site, company)
     name = flow["documents"]["production_stock_entry"]
     original = api.get_doc("Stock Entry", name)
@@ -649,9 +653,19 @@ def check_scopes(cli, api, site, company, flow):
                                              for n in ("bizhub-db", "bizhub-erp-backend", "bizhub-runtime")])
 
     def request(path, data, token, method="POST"):
-        req = Request(api.base + path, data=json.dumps(data).encode() if data else None, method=method,
+        req = Request((public if path.endswith("/mcp") else api.base) + path, data=json.dumps(data).encode() if data else None, method=method,
                       headers={"Authorization": "token " + token, "Content-Type": "application/json",
                                "Accept": "application/json, text/event-stream", "X-BizHub-Request": "1"})
+        # The public listener is in the host network, separate from the internal fixture client.
+        with open("/proc/self/ns/net", "rb", buffering=0) as edge, open("/proc/1/ns/net", "rb", buffering=0) as host:
+            if path.endswith("/mcp"):
+                os.setns(host.fileno())
+            try:
+                return send(req)
+            finally:
+                os.setns(edge.fileno())
+
+    def send(req):
         try:
             with build_opener().open(req, timeout=40) as response:
                 raw = response.read().decode()
@@ -675,7 +689,16 @@ def check_scopes(cli, api, site, company, flow):
                                       "params": {"name": tool, "arguments": arguments}}, reader)
         code, payload = call(read, target)
         result = payload.get("result", {})
-        assert code == 200 and result.get("isError") is False and name in json.dumps(result), (endpoint, code)
+        assert code == 200 and result.get("isError") is False, (endpoint, code)
+        if read == "get_document":
+            document = result["structuredContent"]
+            assert document["name"] == name and document["doctype"] == "Stock Entry"
+            assert document["stock_entry_type"] == original["stock_entry_type"]
+        else:
+            chain = json.loads(result["content"][0]["text"])
+            assert chain["status"] in ("ok", "partial")
+            assert chain["target"]["doctype"] == "Stock Entry" and chain["target"]["name"] == name
+            assert chain["target"]["summary"]["stock_entry_type"] == original["stock_entry_type"]
         for tool, arguments in [(read, {"doctype": "Company", "name": "Other Synthetic Company"}), *denied]:
             code, payload = call(tool, arguments)
             if not ((code == 403 or (code == 200 and payload.get("result", {}).get("isError") is True))
@@ -689,9 +712,15 @@ def check_scopes(cli, api, site, company, flow):
     other = api.create_doc("ToDo", {"description": "Synthetic private"})
     comment = {"reference_doctype": "ToDo", "reference_name": assigned["name"], "content": "task note"}
     assert request("/api/resource/Comment", comment, task)[0] == 200
+    envelope = {"actions": [{"op": "comment", "doctype": "ToDo", "name": assigned["name"],
+                             "note": "synthetic duty action"}], "preview": False}
+    operation = "/api/method/bizhub_erp.ledger_apply.apply"
+    assert request(operation, {"payload": json.dumps(envelope)}, task)[0] == 200
+    envelope["actions"][0]["op"] = "submit"
+    assert request(operation, {"payload": json.dumps(envelope)}, task)[0] == 403
     assert request("/api/resource/Comment", {**comment, "reference_name": other["name"]}, task)[0] == 403
     code, payload = request("/api/resource/Comment?fields=%5B%22content%22%5D", None, task, "GET")
-    assert code == 200 and "task note" in json.dumps(payload)
+    assert code == 200 and all(text in json.dumps(payload) for text in ("task note", "synthetic duty action"))
     assert request("/api/resource/ToDo/" + assigned["name"], {"status": "Closed"}, task, "PUT")[0] == 200
     assert request("/api/resource/Stock%20Entry", create, task)[0] == 403
     assert request("/api/resource/Comment", comment, reader)[0] == 403
@@ -786,7 +815,7 @@ def main() -> None:
         api = ErpApi(base, admin_user, password)
         surface = verify_generic_surface(args.repo.resolve(), api)
         flow = run_nine_step_business_flow(api, site, company, abbr)
-        check_scopes(cli, api, site, company, flow)
+        check_scopes(cli, api, site, company, flow, args.instance_url)
         with tempfile.TemporaryDirectory() as tmp:
             password_file = Path(tmp) / "password"
             cli.write_secure(password_file, password.encode())

@@ -92,7 +92,13 @@ company, schema, document and account evidence, conversations and budgets.
 It reissues service credentials. The recovered instance stays isolated with
 workers paused. Review the gap, external channel watermarks and outstanding
 payments before authorizing single-instance cutover. A rehearsal is never
-authority to start another writer. On the original host, after a verified drill
+authority to start another writer. Only after independently fencing the failed writer, reconciling the gap and
+configuring the recovery host's backup timer may the operator attest those
+steps on that host with `restart --promote-recovery --approve
+promote-fenced-reconciled:TARGET_PLAN_HASH:SNAPSHOT_ID`. The original writer
+must stay fenced. Mail and external consumption remain paused pending review.
+
+On the original host, after a verified drill
 of its latest scheduled backup, approve business access explicitly.
 
 ```bash
