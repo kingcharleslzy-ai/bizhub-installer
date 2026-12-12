@@ -300,8 +300,20 @@ def direct_request(frappe, request):
                 or not any(item["filename"] == original.filename and item["bytes"] == len(raw)
                            and item["sha256"] == digest for item in source["media"])):
             raise frappe.PermissionError
-        file = frappe.get_doc(dict(doctype="File", attached_to_doctype="Communication", attached_to_name=doc.name,
-                                   is_private=1, file_name=original.filename, content=raw)).insert()
+        from frappe.core.doctype.file.utils import get_content_hash, get_file_name
+
+        target = dict(attached_to_doctype="Communication", attached_to_name=doc.name, is_private=1)
+        names = [original.filename, get_file_name(original.filename, get_content_hash(raw)[-6:])]
+        for row in frappe.get_list("File", fields=["name"], limit_page_length=0,
+                                   filters={**target, "owner": user, "file_name": ["in", names]}):
+            file = attachment(row["name"], doc.name)
+            if file.file_name in names and hashlib.sha256(file.get_content(encodings=[])).hexdigest() == digest:
+                return reply("message", {"name": file.name})
+        inserted = frappe.get_doc(dict(doctype="File", **target, file_name=original.filename, content=raw)).insert()
+        # A just-inserted File can still return the incoming content from memory.
+        file = attachment(inserted.name, doc.name)
+        if hashlib.sha256(file.get_content(encodings=[])).hexdigest() != digest:
+            raise frappe.ValidationError("Stored attachment differs from the original upload")
         return reply("message", {"name": file.name})
     if request.method == "GET" and (match := re.fullmatch(r"/api/resource/File/([^/]+)", request.path)):
         file = attachment(match[1])

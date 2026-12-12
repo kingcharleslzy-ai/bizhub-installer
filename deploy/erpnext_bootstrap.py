@@ -584,6 +584,8 @@ try:
         admin_email = admin_user if "@" in admin_user else f"{admin_user}@{site}"
         desired_roles = (
             "System Manager",
+            "HR Manager",
+            "HR User",
             "Item Manager",
             "Accounts Manager",
             "Accounts User",
@@ -628,15 +630,17 @@ try:
         admin_doc.save(ignore_permissions=True)
 
     frappe.db.set_single_value("System Settings", "enable_mcp", 1)
+    frappe.db.set_single_value("System Settings", "strip_exif_metadata_from_uploaded_images", 0)
     # Data Import checks the site setting even when bench schedule is running.
     if not frappe.conf.pause_scheduler:
         enable_scheduler()
     frappe.db.commit()
-    if not frappe.conf.pause_scheduler:
-        frappe.clear_document_cache("System Settings", "System Settings")
-        clear_system_settings_cache()
-        if is_scheduler_inactive():
-            raise RuntimeError("site scheduler is inactive after setup")
+    frappe.clear_document_cache("System Settings", "System Settings")
+    clear_system_settings_cache()
+    if frappe.db.get_single_value("System Settings", "strip_exif_metadata_from_uploaded_images", cache=False) != 0:
+        raise RuntimeError("uploaded image metadata stripping is not disabled after setup")
+    if not frappe.conf.pause_scheduler and is_scheduler_inactive():
+        raise RuntimeError("site scheduler is inactive after setup")
     print(json.dumps({
         "status": "ok",
         "site": site,
