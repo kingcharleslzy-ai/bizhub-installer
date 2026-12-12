@@ -1148,6 +1148,7 @@ def provision(plan, *, rotate=False):
     password = _resolve_readonly_db_password(values.get("ERPNEXT_READONLY_DB_URL", ""))
     result = _run_erpnext_bootstrap({
         "action": "rekey" if rotate else "provision",
+        "legacy_gateway": values["ERPNEXT_API_TOKEN"] if plan.get("retire_legacy_gateway") else None,
         "site": plan["instance"]["erpnext_site"], "legal_name": plan["company_profile"]["legal_name"],
         "db_root_password": root, "ro_password": password,
     }, redact=[root, password])
@@ -1345,6 +1346,7 @@ def install(args: argparse.Namespace) -> dict[str, Any]:
         raise RuntimeError("existing or restricted site; use update or approved recovery")
     ensure_directories()
     publish("access", {"expires": 0})
+    publish("backup", {"status": "unverified", "gap": "unknown", "recovery_point": None})
     ids = prepare_images(plan)
     plan["deployment"] = stage_programs()
     check_duty_support(plan)
@@ -1722,14 +1724,13 @@ def fetch(env, snapshot_id, stage):
 def resume(state, *, paused=False):
     maintenance(state, False)
     write_compose_env(state)
-    if paused:
-        run(compose_cmd("up", "-d", "--no-deps", "erp-backend", "erp-websocket", "erp-frontend",
-                        "bizhub-runtime", "bizhub-edge"))
-    else:
-        run(compose_cmd("up", "-d"))
-        check_running_ids(state["image_ids"])
+    run(compose_cmd("up", "-d", "--no-deps", "erp-backend", "erp-websocket", "erp-frontend",
+                    "bizhub-runtime", "bizhub-edge"))
     state["health"] = wait_healthy(state)
     state["resources"] = require_container_resources(state["instance"])
+    if not paused:
+        run(compose_cmd("up", "-d", "--no-deps", "erp-worker", "erp-scheduler"))
+        check_running_ids(state["image_ids"])
     state["updated_at"] = now()
     if paused:
         state.update(status="recovered_paused", mode="sample")
@@ -1816,6 +1817,7 @@ def restore_instance(args):
         wait_healthy(state)
         if evidence(state) != meta["ledger"] or runtime_snapshot() != meta["volumes"]:
             raise RuntimeError("post-restart recovery readback differs")
+        publish("backup", {"status": "recovered_paused", "gap": "unknown", "recovery_point": meta["created_at"]})
         state.update(recovery_point=meta["created_at"], recovery_origin=meta["origin"],
                      repository=remote_id(env), rehearsal=args.rehearsal)
         write_state(state)
@@ -1941,6 +1943,7 @@ def update_instance(args):
     if legacy:
         previous["deployment"] = deployment
         write_compose_env(previous)
+        run(compose_cmd("--profile", "cloud-duty", "create", "--no-recreate", "cloud-duty"))
     run(compose_cmd("config", "--quiet"))
     window = freeze(previous)
     with tempfile.TemporaryDirectory(dir=BACKUPS) as tmp:
@@ -1957,7 +1960,13 @@ def update_instance(args):
                      "rollback_point": None if legacy else point, "status": "installed"}
         try:
             write_compose_env(candidate)
+            if legacy:
+                # Active scripts already disqualify the frozen snapshot. Recreate
+                # the old DB container without its original initialization secrets.
+                start_storage(candidate)
+                candidate["retire_legacy_gateway"] = True
             provision(candidate)
+            candidate.pop("retire_legacy_gateway", None)
             if evidence(candidate)["schema"] != point["schema"]:
                 raise RuntimeError("schema change needs a forward migration")
         except Exception as cause:

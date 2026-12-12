@@ -236,7 +236,8 @@ Fixed host paths:
 - backups: `/var/backups/bizhub`.
 
 New sites start in **sample mode**. The published port serves the static app
-and status only. Real login, uploads and business calls require a scheduled,
+and status. On a freshly created sample, authenticated read-only assistants
+can also inspect synthetic records. Login, uploads and business writes require a scheduled,
 encrypted offsite backup and a successful restore on an independent host.
 [Set up recovery](docs/operations.md) before entering any real data. A local
 directory, a second disk and a rehearsal snapshot cannot unlock production.

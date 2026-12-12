@@ -146,9 +146,12 @@ def ledger(environ, start_response):
                 if not allowed_call(request.get_json(), {"get_document", "list_documents", "count_documents",
                                                         "get_doctype_schema", "search_doctypes"}):
                     raise frappe.PermissionError
-            elif request.method != "GET" or request.path.split("/")[1:3] != ["api", "resource"] or (
-                    request.path.split("/")[3] not in READABLE or "run_method" in frappe.form_dict):
-                raise frappe.PermissionError
+            else:
+                route = re.fullmatch(r"/api/(?:resource|v2/document)/([^/]+)(?:/([^/]+))?/?", request.path)
+                if (request.method != "GET" or not route or route[1] not in READABLE
+                        or "run_method" in frappe.form_dict or "method" in frappe.form_dict
+                        or (route[1] == "Company" and route[2] != os.environ["ERPNEXT_COMPANY"])):
+                    raise frappe.PermissionError
             response = frappe.api.handle(request)
         else:
             raise frappe.PermissionError

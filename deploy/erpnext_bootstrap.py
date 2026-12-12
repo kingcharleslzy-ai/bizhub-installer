@@ -241,6 +241,18 @@ def service_accounts(spec, *, provision):
     try:
         if frappe.conf.get("server_script_enabled") or frappe.db.exists("Server Script", {"disabled": 0}):
             raise RuntimeError("review existing server scripts before upgrading")
+        if spec.get("legacy_gateway"):
+            from frappe.utils.password import remove_encrypted_password
+
+            key = frappe.db.get_value("User", "Administrator", "api_key")
+            if key:
+                installed = get_decrypted_password("User", "Administrator", fieldname="api_secret")
+                if not secrets.compare_digest(spec["legacy_gateway"], f"{key}:{installed}"):
+                    raise RuntimeError("legacy maintenance key no longer matches")
+                frappe.db.set_value("User", "Administrator", "api_key", None)
+                remove_encrypted_password("User", "Administrator", fieldname="api_secret")
+                frappe.clear_cache(user="Administrator")
+            frappe.db.set_single_value("System Settings", "enable_mcp", 1)
         if not frappe.db.get_single_value("System Settings", "enable_mcp"):
             raise RuntimeError("native MCP disabled")
         result = {"status": "ok"}

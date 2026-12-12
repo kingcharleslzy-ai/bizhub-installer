@@ -724,6 +724,7 @@ def check_scopes(cli, api, site, company, flow, public):
     assert request("/api/resource/ToDo/" + assigned["name"], {"status": "Closed"}, task, "PUT")[0] == 200
     assert request("/api/resource/Stock%20Entry", create, task)[0] == 403
     assert request("/api/resource/Comment", comment, reader)[0] == 403
+    return assigned["name"]
 
 
 def interrupted_updates(cli, update_plan, approval, warehouse):
@@ -732,12 +733,45 @@ def interrupted_updates(cli, update_plan, approval, warehouse):
     previous = cli.installed()
     args = cli.parser().parse_args(["update", "--plan", str(update_plan), "--approve", approval])
     for case in ("clean", "submitted", "communication", "reopened", "query-error"):
+        injected = False
+        read = cli.evidence
+        baseline = {}
+
+        def readback(state, *args, **kwargs):
+            if injected and case == "query-error":
+                # The server and lock remain healthy. Only the actual read fails.
+                script = """
+import frappe, os, sys
+os.chdir('/home/frappe/frappe-bench/sites')
+frappe.init(site=sys.argv[1])
+frappe.connect()
+try:
+    frappe.db.sql("SELECT missing_wave0_column FROM tabCommunication")
+except Exception as exc:
+    assert exc.args[0] == 1054
+    print("expected query failure")
+finally:
+    frappe.destroy()
+"""
+                result = run(cli.compose_cmd("run", "--rm", "-T", "--no-deps", "--entrypoint",
+                                             "/home/frappe/frappe-bench/env/bin/python", "erp-backend", "-c",
+                                             script, previous["instance"]["erpnext_site"]))
+                assert "expected query failure" in result.stdout
+                raise RuntimeError("verified query failure")
+            data = read(state, *args, **kwargs)
+            if not injected:
+                baseline.update(data["rows"])
+            elif case == "submitted":
+                assert data["rows"]["Stock Entry"][1] == baseline["Stock Entry"][1] + 1
+            elif case == "communication":
+                assert data["rows"]["Communication"][0] == baseline["Communication"][0] + 1
+            return data
+
         def interrupt(plan):
+            nonlocal injected
             if case == "reopened":
                 cli.maintenance(previous, False)
                 cli.maintenance(previous, True)
-            elif case == "query-error":
-                run(["docker", "stop", "bizhub-db"])
             elif case in ("submitted", "communication"):
                 script = """
 import frappe,os,sys
@@ -758,21 +792,20 @@ frappe.destroy()
                 run(cli.compose_cmd("run", "--rm", "-T", "--no-deps", "--entrypoint", "/home/frappe/frappe-bench/env/bin/python",
                                     "erp-backend", "-c", script, previous["instance"]["erpnext_site"],
                                     previous["company_profile"]["legal_name"], warehouse, case))
+            injected = True
             raise RuntimeError("synthetic upgrade interruption")
-        try:
-            with patch.object(cli, "provision", interrupt), patch.object(cli, "restore_data", wraps=cli.restore_data) as restore:
-                try:
-                    cli.update_instance(args)
-                except RuntimeError as exc:
-                    assert str(exc.__cause__) == "synthetic upgrade interruption" if case == "clean" else (
-                        "restricted for forward repair" in str(exc)), (case, str(exc))
-                else:
-                    raise AssertionError("injected failure unexpectedly succeeded")
-                assert restore.call_count == int(case == "clean")
-        finally:
-            if case == "query-error":
-                run(["docker", "start", "bizhub-db"])
-                cli.wait_db_healthy()
+        with patch.object(cli, "provision", interrupt), patch.object(cli, "evidence", readback), \
+                patch.object(cli, "restore_data", wraps=cli.restore_data) as restore:
+            try:
+                cli.update_instance(args)
+            except RuntimeError as exc:
+                expected = {"clean": "synthetic upgrade interruption", "query-error": "verified query failure",
+                            "reopened": "write isolation or snapshot changed"}.get(
+                                case, "ledger, attachments or runtime state changed")
+                assert injected and str(exc.__cause__) == expected, (case, str(exc), str(exc.__cause__))
+            else:
+                raise AssertionError("injected failure unexpectedly succeeded")
+            assert restore.call_count == int(case == "clean")
         if case != "clean":
             assert cli.current_state()["status"] == "restricted" and not cli.container_running("bizhub-edge")
             cli.resume(previous)
@@ -815,7 +848,7 @@ def main() -> None:
         api = ErpApi(base, admin_user, password)
         surface = verify_generic_surface(args.repo.resolve(), api)
         flow = run_nine_step_business_flow(api, site, company, abbr)
-        check_scopes(cli, api, site, company, flow, args.instance_url)
+        assigned = check_scopes(cli, api, site, company, flow, args.instance_url)
         with tempfile.TemporaryDirectory() as tmp:
             password_file = Path(tmp) / "password"
             cli.write_secure(password_file, password.encode())
@@ -895,7 +928,15 @@ def main() -> None:
     assert cli.cloud_duty_status(cli.installed()["instance"])["status"] == "healthy"
     duty_env = cli.inspect_container("bizhub-cloud-duty")["Config"]["Env"]
     assert not any("READONLY_DB" in item or "ROOT_PASSWORD" in item or "ACP_" in item for item in duty_env)
-    print("API duty authenticated and healthy on empty queue (no live provider call)", flush=True)
+    run(["docker", "exec", "bizhub-cloud-duty", "python", "-c", """
+import asyncio, sys
+from backend.modules.platform.message_operations import duty_todo_store as board
+async def exercise():
+    assert await board.service_user() == sys.argv[2]
+    assert await board.add_comment(sys.argv[1], board.NOTE, "Synthetic comment from the duty process")
+asyncio.run(exercise())
+""", assigned, "bizhub-task@" + site])
+    print("API duty healthy, assigned comment written and read back (no live provider call)", flush=True)
     run([str(args.repo / "bizhubctl"), "update", "--plan", str(args.plan), "--approve", args.plan_hash])
     run(["apt-get", "-qq", "update"])
     run(["apt-get", "-qq", "install", "-y", "restic"])
