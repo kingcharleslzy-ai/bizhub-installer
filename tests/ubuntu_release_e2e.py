@@ -971,7 +971,7 @@ with sqlite3.connect(root/'supervisor_team.db') as db:
 """])
     volumes = cli.runtime_snapshot()
     ledger = query_ledger_and_stock(site, company)
-    saved = json.loads(run([str(args.repo / "bizhubctl"), "backup", "--rehearsal"]).stdout)
+    saved = json.loads(run([str(args.repo / "bizhubctl"), "backup", "--rehearsal", "--label", "before-update"]).stdout)
     assert saved["status"] == "ok" and cli.installed()["mode"] == "sample"
     # Retain source volumes. A new project gets only the repository and approved plan.
     removed = json.loads(

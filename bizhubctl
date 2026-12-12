@@ -630,6 +630,8 @@ def ensure_secrets_env() -> dict[str, str]:
 
 def operator_name(plan):
     name = plan.get("administrator", {}).get("username", "admin")
+    if name.lower() == "administrator":
+        return "Administrator"
     return name if "@" in name else name + "@" + plan["instance"]["erpnext_site"]
 
 
@@ -1593,9 +1595,9 @@ def verify_set(stage, state):
     return meta
 
 
-def snapshot(state, stage, window, label, *, decrypt=True, rehearsal=False):
+def snapshot(state, stage, window, label, *, upgrade=False, decrypt=True, rehearsal=False):
     start = now()
-    ledger = evidence(state, decrypt=decrypt, whole_database=label == "before-update")
+    ledger = evidence(state, decrypt=decrypt, whole_database=upgrade)
     erp = stage / "erp"
     erp.mkdir()
     owner = site_config(state).stat()
@@ -1977,7 +1979,7 @@ def update_instance(args):
     with tempfile.TemporaryDirectory(dir=BACKUPS) as tmp:
         stage = Path(tmp)
         try:
-            meta = snapshot(previous, stage, window, "before-update", decrypt=not legacy)
+            meta = snapshot(previous, stage, window, "before-update", upgrade=True, decrypt=not legacy)
         except Exception:
             if not legacy and closed_window(previous) == window:
                 resume(previous)
