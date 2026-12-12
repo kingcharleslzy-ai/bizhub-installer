@@ -8,6 +8,7 @@ in-process so passwords are never exposed via child-process argv.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -80,71 +81,26 @@ def read_site_db_name(site: str, *, sites_dir: Path = SITES_DIR) -> str:
     return db_name
 
 
-def verify_readonly_grants(grants: list[str], db_name: str, ro_user: str = READONLY_DB_USER) -> None:
+# No dynamic SQL until the gateway can intersect live role metadata on a
+# separate connection. Even this dormant account gets only public dimensions.
+DIMENSIONS = ("tabCurrency", "tabUOM")
+
+
+def verify_readonly_grants(grants, db_name, ro_user=READONLY_DB_USER):
     if not DB_NAME_RE.fullmatch(db_name) or not DB_NAME_RE.fullmatch(ro_user):
-        raise ValueError("invalid db_name or read-only user identifier")
-    escaped_db = db_name.replace("_", r"\_")
-    usage_re = re.compile(
-        rf"^GRANT USAGE ON \*\.\* TO [`']{re.escape(ro_user)}[`']@[`']%[`']"
-        r"(?:\s+IDENTIFIED\s+(?:BY\s+PASSWORD|VIA)\s+.+)?$",
-        re.IGNORECASE,
-    )
-    select_re = re.compile(
-        rf"^GRANT SELECT ON `{re.escape(escaped_db)}`\.\* TO [`']{re.escape(ro_user)}[`']@[`']%[`']$",
-        re.IGNORECASE,
-    )
-    saw_select = False
-    for raw_line in grants:
-        line = raw_line.strip().rstrip(";")
-        if not line:
-            continue
-        upper = line.upper()
-        if "GRANT OPTION" in upper or " WITH " in upper:
-            raise RuntimeError("read-only MariaDB user must not hold GRANT OPTION or WITH clauses")
-        if select_re.fullmatch(line):
-            saw_select = True
-            continue
-        if usage_re.fullmatch(line):
-            continue
-        raise RuntimeError("read-only MariaDB user holds unexpected non-SELECT privileges")
-    if not saw_select:
-        raise RuntimeError("read-only MariaDB user is missing the target database SELECT grant")
-
-
-def verify_effective_readonly_privileges(
-    current_user: str,
-    grants: list[str],
-    user_privileges: list[tuple[str, str]],
-    schema_privileges: list[tuple[str, str, str]],
-    table_privileges: list[tuple[str, str, str]],
-    db_name: str,
-    ro_user: str = READONLY_DB_USER,
-) -> None:
-    if current_user != f"{ro_user}@%":
-        raise RuntimeError(f"read-only session authenticated as unexpected account: {current_user!r}")
-    verify_readonly_grants(grants, db_name, ro_user)
-    escaped_db = db_name.replace("_", r"\_")
-    for priv_type, is_grantable in user_privileges:
-        if str(priv_type).upper() != "USAGE" or str(is_grantable).upper() != "NO":
-            raise RuntimeError("read-only session holds unexpected global privileges")
-    saw_target_select = False
-    for schema_name, priv_type, is_grantable in schema_privileges:
-        if (
-            str(schema_name) not in {db_name, escaped_db}
-            or str(priv_type).upper() != "SELECT"
-            or str(is_grantable).upper() != "NO"
-        ):
-            raise RuntimeError("read-only session holds unexpected schema privileges")
-        saw_target_select = True
-    if not saw_target_select:
-        raise RuntimeError("read-only session is missing effective target database SELECT privilege")
-    for schema_name, priv_type, is_grantable in table_privileges:
-        if (
-            str(schema_name) != db_name
-            or str(priv_type).upper() != "SELECT"
-            or str(is_grantable).upper() != "NO"
-        ):
-            raise RuntimeError("read-only session holds unexpected table privileges")
+        raise ValueError("invalid identifier")
+    account = rf"[`']{ro_user}[`']@[`']%[`']"
+    expected = {f"GRANT SELECT ON `{db_name}`.`{table}`" for table in DIMENSIONS}
+    for line in grants:
+        prefix, sep, suffix = line.strip().rstrip(";").partition(" TO ")
+        if prefix == "GRANT USAGE ON *.*" and re.fullmatch(account + r"(?: IDENTIFIED (?:BY PASSWORD|VIA) .+)?", suffix):
+            if " WITH " not in suffix and "GRANT OPTION" not in suffix:
+                continue
+        if not sep or not re.fullmatch(account, suffix) or prefix not in expected:
+            raise RuntimeError("unexpected read-only grants")
+        expected.remove(prefix)
+    if expected:
+        raise RuntimeError("missing dimension privilege")
 
 
 def ensure_readonly_db_user(
@@ -157,7 +113,7 @@ def ensure_readonly_db_user(
     ro_user: str = READONLY_DB_USER,
     sites_dir: Path = SITES_DIR,
 ) -> dict[str, object]:
-    """Idempotently provision least-privilege single-DB SELECT user bizhub_ai_ro@'%'.
+    """Idempotently provision least-privilege dimension-only SELECT user bizhub_ai_ro@'%'.
 
     Never returns or prints the password; the host derives ERPNEXT_READONLY_DB_URL
     locally from its own password and the verified db_name returned here.
@@ -169,7 +125,6 @@ def ensure_readonly_db_user(
     if not DB_NAME_RE.fullmatch(ro_user):
         raise ValueError("invalid read-only database username")
     db_name = read_site_db_name(site, sites_dir=sites_dir)
-    escaped_db = db_name.replace("_", r"\_")
 
     import pymysql
 
@@ -191,7 +146,8 @@ def ensure_readonly_db_user(
                 cur.execute("CREATE USER IF NOT EXISTS %s@%s IDENTIFIED BY %s", (ro_user, "%", ro_password))
                 cur.execute("ALTER USER %s@%s IDENTIFIED BY %s", (ro_user, "%", ro_password))
                 cur.execute("REVOKE ALL PRIVILEGES, GRANT OPTION FROM %s@%s", (ro_user, "%"))
-                cur.execute(f"GRANT SELECT ON `{escaped_db}`.* TO %s@%s", (ro_user, "%"))
+                for table in DIMENSIONS:
+                    cur.execute(f"GRANT SELECT ON `{db_name}`.`{table}` TO %s@%s", (ro_user, "%"))
                 cur.execute("FLUSH PRIVILEGES")
                 cur.execute("SHOW GRANTS FOR %s@%s", (ro_user, "%"))
                 grants = [str(row[0]) for row in cur.fetchall() if row]
@@ -251,47 +207,230 @@ def verify_readonly_connection(
             )
             schema_privs = [(str(item[0]), str(item[1]), str(item[2])) for item in cur.fetchall()]
             cur.execute(
-                "SELECT TABLE_SCHEMA, PRIVILEGE_TYPE, IS_GRANTABLE FROM information_schema.TABLE_PRIVILEGES"
+                "SELECT TABLE_SCHEMA, TABLE_NAME, PRIVILEGE_TYPE, IS_GRANTABLE FROM information_schema.TABLE_PRIVILEGES"
             )
-            table_privs = [(str(item[0]), str(item[1]), str(item[2])) for item in cur.fetchall()]
+            table_privs = set(cur.fetchall())
+            if (current_user != f"{ro_user}@%" or schema_privs or set(user_privs) - {("USAGE", "NO")}
+                    or table_privs != {(db_name, table, "SELECT", "NO") for table in DIMENSIONS}):
+                raise RuntimeError("unexpected effective database access")
+            verify_readonly_grants(effective_grants, db_name, ro_user)
+            for table in ("tabUser", "tabVersion", "tabNote", "__Auth", "tabSingles", "tabFile", "tabComment"):
+                try:
+                    cur.execute(f"SELECT 1 FROM `{table}` LIMIT 0")
+                except pymysql.MySQLError as exc:
+                    if exc.args[0] == 1142:
+                        continue
+                    raise
+                raise RuntimeError("sensitive table is accessible")
     finally:
         ro_conn.close()
 
-    verify_effective_readonly_privileges(
-        current_user,
-        effective_grants,
-        user_privs,
-        schema_privs,
-        table_privs,
-        db_name,
-        ro_user,
-    )
 
-
-def verify_duty_access(spec: dict) -> dict[str, str]:
-    """Check the actual service identities without changing credentials or grants."""
+def service_accounts(spec, *, provision):
     import frappe
-    from frappe.utils.password import get_decrypted_password
+    from frappe.core.doctype.user.user import generate_keys
+    from frappe.permissions import add_permission, update_permission_property
+    from frappe.utils.password import get_decrypted_password, set_encrypted_password
+    from service_access import READABLE
 
     site = spec["site"]
-    db_name = read_site_db_name(site)
-    if db_name != spec["db_name"]:
-        raise RuntimeError("cloud duty database does not match the site")
-    verify_readonly_connection(db_name, spec["ro_password"])
+    read_site_db_name(site)
     os.chdir(SITES_DIR)
     frappe.init(site=site)
     frappe.connect()
     try:
-        reader = frappe.get_doc("User", f"bizhub-readonly@{site}")
-        if not reader.enabled or {row.role for row in reader.roles} != {"BizHub 只读查询"}:
-            raise RuntimeError("cloud duty requires the dedicated read-only role")
-        secret = get_decrypted_password("User", reader.name, fieldname="api_secret")
-        if not secret or not reader.api_key or not secrets.compare_digest(
-            f"{reader.api_key}:{secret}", spec["reader_api_token"]
-        ):
-            raise RuntimeError("cloud duty reader identity mismatch")
+        if frappe.conf.get("server_script_enabled") or frappe.db.exists("Server Script", {"disabled": 0}):
+            raise RuntimeError("review existing server scripts before upgrading")
+        if spec.get("legacy_gateway"):
+            from frappe.utils.password import remove_encrypted_password
+
+            key = frappe.db.get_value("User", "Administrator", "api_key")
+            if key:
+                installed = get_decrypted_password("User", "Administrator", fieldname="api_secret")
+                if not secrets.compare_digest(spec["legacy_gateway"], f"{key}:{installed}"):
+                    raise RuntimeError("legacy maintenance key no longer matches")
+                frappe.db.set_value("User", "Administrator", "api_key", None)
+                remove_encrypted_password("User", "Administrator", fieldname="api_secret")
+                frappe.clear_cache(user="Administrator")
+            frappe.db.set_single_value("System Settings", "enable_mcp", 1)
+        if not frappe.db.get_single_value("System Settings", "enable_mcp"):
+            raise RuntimeError("native MCP disabled")
+        result = {"status": "ok"}
+        identities = (
+            ("bizhub-readonly", "BizHub 只读查询", READABLE, "reader_api_token"),
+            ("bizhub-task", "BizHub 任务服务", ("ToDo", "Comment"), "task_api_token"),
+            ("bizhub-gateway", "BizHub 身份核验", ("User",), "api_token"),
+        )
+        for slug, role, tables, key in identities:
+            email = f"{slug}@{site}"
+            if provision:
+                if not frappe.db.exists("Role", role):
+                    frappe.get_doc({"doctype": "Role", "role_name": role, "desk_access": 1}).insert()
+                for table in tables:
+                    if not frappe.db.exists("Custom DocPerm", {"parent": table, "role": role}):
+                        add_permission(table, role)
+                        if table == "ToDo":
+                            update_permission_property(table, role, 0, "write", 1)
+                        if table == "Comment":
+                            update_permission_property(table, role, 0, "create", 1)
+                if not frappe.db.exists("User", email):
+                    frappe.get_doc({"doctype": "User", "email": email, "first_name": slug,
+                                    "username": slug, "user_type": "System User", "enabled": 1,
+                                    "send_welcome_email": 0, "roles": [{"role": role}]}).insert()
+                if key == "reader_api_token":
+                    company = spec["legal_name"]
+                    if not frappe.db.exists("User Permission", {"user": email, "allow": "Company", "for_value": company}):
+                        frappe.get_doc({"doctype": "User Permission", "user": email, "allow": "Company",
+                                        "for_value": company, "apply_to_all_doctypes": 1}).insert()
+                frappe.clear_cache(user=email)
+            doc = frappe.get_doc("User", email)
+            if not doc.enabled or {row.role for row in doc.roles} != {role}:
+                raise RuntimeError("service role mismatch, review grants")
+            if key == "reader_api_token":
+                permitted = frappe.get_all("User Permission", filters={"user": email, "allow": "Company"},
+                                           fields=["for_value", "apply_to_all_doctypes"])
+                if len(permitted) != 1 or not permitted[0].apply_to_all_doctypes:
+                    raise RuntimeError("missing exclusive company restriction")
+                if spec.get("legal_name", permitted[0].for_value) != permitted[0].for_value:
+                    raise RuntimeError("wrong service company")
+            for table in tables:
+                if not frappe.has_permission(table, "read", user=email):
+                    raise RuntimeError("missing service access")
+            for table in READABLE:
+                if any(frappe.has_permission(table, action, user=email)
+                       for action in ("create", "write", "delete", "submit", "cancel", "amend")):
+                    raise RuntimeError("service account has business write authority")
+            if provision and spec.get("action") == "rekey":
+                # Saving User would also rewrite DocShare and role child rows.
+                # Rotate only the encrypted field used by Frappe token auth.
+                if not doc.api_key:
+                    raise RuntimeError("missing source service key")
+                set_encrypted_password("User", email, secrets.token_hex(24), fieldname="api_secret")
+            elif provision and not doc.api_key:
+                generate_keys(email)
+                doc.reload()
+            secret = get_decrypted_password("User", email, fieldname="api_secret")
+            if not secret or not doc.api_key:
+                raise RuntimeError("service credentials unavailable")
+            token = f"{doc.api_key}:{secret}"
+            if provision:
+                result[key] = token
+            elif key == "task_api_token" and not secrets.compare_digest(token, spec[key]):
+                raise RuntimeError("wrong task credentials")
+        if provision:
+            frappe.db.commit()
+        return result
     finally:
         frappe.destroy()
+
+
+def evidence(spec):
+    """Never use counts or a timestamp as proof of an unchanged ledger."""
+    import frappe
+    from frappe.utils.password import get_decrypted_password
+
+    site = spec["site"]
+    read_site_db_name(site)
+    os.chdir(SITES_DIR)
+    frappe.init(site=site)
+    frappe.connect()
+    try:
+        if not frappe.db.exists("Company", spec["legal_name"]):
+            raise RuntimeError("wrong company")
+        if frappe.db.get_value("Company", spec["legal_name"], "default_currency") != spec["currency"]:
+            raise RuntimeError("currency mismatch")
+        if frappe.db.exists("Server Script", {"disabled": 0}):
+            raise RuntimeError("active scripts require maintenance review")
+        submittable = frappe.get_all("DocType", filters={"is_submittable": 1}, pluck="name")
+        if not submittable:
+            raise RuntimeError("missing submittable types")
+        tables = set(submittable) | {"Communication", "ToDo", "Comment", "File", "GL Entry",
+                                    "Stock Ledger Entry", "Company", "User Permission", "Has Role",
+                                    "DocShare", "Custom DocPerm", "Account", "Warehouse"}
+        rows = {}
+        for table in sorted(tables):
+            if any(ord(c) < 32 for c in table) or chr(96) in table:
+                raise RuntimeError("invalid table")
+            digest = hashlib.sha256()
+            quote = chr(96)
+            count = 0
+            submitted = 0
+            # Includes original names, docstatus, draft contents and cancellations.
+            for row in frappe.db.sql(f"SELECT * FROM {quote}tab{table}{quote} ORDER BY name",
+                                     as_dict=True, as_iterator=True):
+                digest.update(json.dumps(row, default=str, sort_keys=True).encode() + b"\n")
+                count += 1
+                submitted += int(row.get("docstatus") == 1)
+            rows[table] = [count, submitted, digest.hexdigest()]
+        files = {}
+        for tree in ("public/files", "private/files"):
+            root = SITES_DIR / site / tree
+            for path in sorted(root.rglob("*")):
+                if path.is_symlink():
+                    raise RuntimeError("linked attachment")
+                if path.is_file():
+                    with path.open("rb") as f:
+                        files[str(path.relative_to(SITES_DIR / site))] = hashlib.file_digest(f, "sha256").hexdigest()
+        if spec.get("decrypt"):
+            for slug in ("bizhub-task", "bizhub-readonly", "bizhub-gateway"):
+                if not get_decrypted_password("User", f"{slug}@{site}", fieldname="api_secret"):
+                    raise RuntimeError("unreadable service credential")
+        columns = frappe.db.sql("SELECT TABLE_NAME,COLUMN_NAME,COLUMN_TYPE,IS_NULLABLE,COLUMN_DEFAULT "
+                                "FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() "
+                                "ORDER BY TABLE_NAME,ORDINAL_POSITION")
+        if not columns:
+            raise RuntimeError("cannot verify schema")
+        coverage = {}
+        if spec.get("whole_database"):
+            # Covers masters, children, settings and auth rows too. Any unsupported
+            # table or unknown checksum disqualifies an automatic database restore.
+            tables = frappe.db.sql("SELECT TABLE_NAME FROM information_schema.TABLES "
+                                   "WHERE TABLE_SCHEMA=DATABASE() AND TABLE_TYPE='BASE TABLE' ORDER BY TABLE_NAME")
+            for (table,) in tables:
+                escaped = table.replace(chr(96), chr(96) * 2)
+                value = frappe.db.sql(f"CHECKSUM TABLE {chr(96)}{escaped}{chr(96)} EXTENDED")
+                if len(value) != 1 or value[0][1] is None:
+                    raise RuntimeError("incomplete database checksum")
+                coverage[table] = int(value[0][1])
+            if not {"tabCustomer", "tabItem", "tabCommunication", "tabFile", "tabSingles", "__Auth"} <= coverage.keys():
+                raise RuntimeError("missing database tables")
+            # bench restore rewrites System Settings' scheduler audit timestamp.
+            # Keep the exact checksum above for eligibility AND a logical digest
+            # for verifying all actual settings after the official restore.
+            singles = frappe.db.sql("SELECT doctype,field,value FROM tabSingles "
+                                    "WHERE NOT (doctype='System Settings' AND field IN ('modified','modified_by')) "
+                                    "ORDER BY doctype,field,value")
+            coverage["settings_digest"] = hashlib.sha256(json.dumps(singles, default=str).encode()).hexdigest()
+        return {"coverage": coverage, "site": site, "currency": spec["currency"], "rows": rows, "files": files,
+                "schema": hashlib.sha256(json.dumps(columns, default=str).encode()).hexdigest(),
+                "apps": sorted(frappe.get_installed_apps()), "framework": frappe.__version__}
+    finally:
+        frappe.destroy()
+
+
+def recover(spec):
+    import frappe
+    from frappe.commands.site import restore
+
+    site = spec["site"]
+    read_site_db_name(site)
+    os.chdir(SITES_DIR)
+    config = SITES_DIR / site / "site_config.json"
+    saved = json.loads(Path(spec["config"]).read_text())
+    if not saved.get("encryption_key"):
+        raise RuntimeError("missing site encryption key")
+    args = [spec["db"], "--db-root-username", "root", "--db-root-password", spec["db_root_password"],
+            "--with-public-files", spec["public"], "--with-private-files", spec["private"]]
+    if spec["db"].endswith("-enc.sql.gz"):
+        args.extend(["--encryption-key", saved["backup_encryption_key"]])
+    restore.main(args=args, obj=frappe._dict(sites=[site], force=False, verbose=False, profile=False),
+                 standalone_mode=False)
+    credentials = json.loads(config.read_text())
+    credentials.update(saved)
+    credentials.update(maintenance_mode=1, server_script_enabled=0)
+    if spec["disaster"]:
+        credentials.update(mute_emails=1, pause_scheduler=1)
+    config.write_text(json.dumps(credentials))
     return {"status": "ok"}
 
 
@@ -339,7 +478,7 @@ new_site.main(
 
 def bootstrap_site(spec: dict[str, str]) -> dict[str, object]:
     site = spec["site"]
-    db_root_password = spec.get("db_root_password") or os.environ.get("MYSQL_ROOT_PASSWORD") or ""
+    db_root_password = spec.get("db_root_password") or ""
     if not db_root_password:
         raise RuntimeError("missing MariaDB root password")
     admin_password = spec["admin_password"]
@@ -366,7 +505,6 @@ def bootstrap_site(spec: dict[str, str]) -> dict[str, object]:
 import json, os, sys
 import frappe
 from frappe.utils.password import update_password
-from frappe.core.doctype.user.user import generate_keys
 
 payload = json.loads(sys.stdin.read())
 site = payload["site"]
@@ -464,42 +602,7 @@ try:
         admin_doc.append("roles", {"role": "BizHub 所有者"})
         admin_doc.save(ignore_permissions=True)
 
-    # Create a dedicated least-privilege read-only service user for AI reader/director agents
-    # (never grants System Manager write authority).
-    readonly_email = f"bizhub-readonly@{site}"
-    if not frappe.db.exists("User", readonly_email):
-        ro_doc = frappe.get_doc({
-            "doctype": "User",
-            "email": readonly_email,
-            "first_name": "BizHub ReadOnly",
-            "username": "bizhub-readonly",
-            "enabled": 1,
-            "user_type": "System User",
-            "send_welcome_email": 0,
-            "roles": [{"role": "BizHub 只读查询"}],
-        })
-        ro_doc.insert(ignore_permissions=True)
-    else:
-        ro_doc = frappe.get_doc("User", readonly_email)
-        ro_doc.roles = []
-        ro_doc.append("roles", {"role": "BizHub 只读查询"})
-        ro_doc.enabled = 1
-        ro_doc.save(ignore_permissions=True)
-
-    # Generate distinct API keys: Administrator token for gateway User-role verification,
-    # and least-privilege read-only token for reader/director agents.
-    admin_keys = generate_keys("Administrator")
-    admin_api_secret = admin_keys.get("api_secret")
-    admin_api_key = frappe.db.get_value("User", "Administrator", "api_key")
-    if not admin_api_key or not admin_api_secret:
-        raise RuntimeError("failed to generate Administrator API token")
-
-    ro_keys = generate_keys(readonly_email)
-    ro_api_secret = ro_keys.get("api_secret")
-    ro_api_key = frappe.db.get_value("User", readonly_email, "api_key")
-    if not ro_api_key or not ro_api_secret:
-        raise RuntimeError("failed to generate read-only agent API token")
-
+    frappe.db.set_single_value("System Settings", "enable_mcp", 1)
     frappe.db.commit()
     print(json.dumps({
         "status": "ok",
@@ -507,8 +610,6 @@ try:
         "company": payload["legal_name"],
         "abbr": payload["abbr"],
         "installed_apps": installed_apps,
-        "api_token": f"{admin_api_key}:{admin_api_secret}",
-        "reader_api_token": f"{ro_api_key}:{ro_api_secret}",
     }, ensure_ascii=False))
 finally:
     frappe.destroy()
@@ -539,6 +640,7 @@ finally:
         raise RuntimeError(f"site setup returned no JSON payload: {proc.stdout[-1000:]}")
     result = json.loads(lines[-1])
     result["created_site"] = created_site
+    result.update(service_accounts(spec, provision=True))
     ro_password = spec.get("ro_password") or "".join(
         secrets.choice(string.ascii_letters + string.digits) for _ in range(36)
     )
@@ -551,16 +653,27 @@ finally:
 def main() -> int:
     spec = json.loads(sys.stdin.read())
     if spec.get("action") == "verify_duty_access":
-        result = verify_duty_access(spec)
-    elif spec.get("action") == "ensure_readonly_db_user":
-        db_root_password = spec.get("db_root_password") or os.environ.get("MYSQL_ROOT_PASSWORD") or ""
+        result = service_accounts(spec, provision=False)
+    elif spec.get("action") == "evidence":
+        result = evidence(spec)
+    elif spec.get("action") == "new_target":
+        create_site_in_process(spec["site"], spec["db_root_password"], secrets.token_urlsafe(48))
+        result = {"status": "ok"}
+    elif spec.get("action") == "recover":
+        result = recover(spec)
+    elif spec.get("action") in ("ensure_readonly_db_user", "provision", "rekey"):
+        db_root_password = spec.get("db_root_password") or ""
         result = ensure_readonly_db_user(
             spec["site"],
             db_root_password,
             spec.get("ro_password") or "",
         )
-    else:
+        if spec["action"] != "ensure_readonly_db_user":
+            result.update(service_accounts(spec, provision=True))
+    elif "action" not in spec:
         result = bootstrap_site(spec)
+    else:
+        raise ValueError("unknown maintenance operation")
     sys.stdout.write(json.dumps(result, ensure_ascii=False) + "\n")
     return 0
 

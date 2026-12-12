@@ -113,17 +113,12 @@ def test_loopback_plan_binds_immutable_images_and_resource_limits(monkeypatch):
     assert plan["plan_hash"] == cli.plan_hash(plan)
     assert plan["instance"]["cloud_duty"] == "off"
     args.cloud_duty = "acp_cli"
-    enabled = cli.make_plan(args)
-    assert enabled["instance"]["cloud_duty"] == "acp_cli"
-    assert enabled["instance"]["cloud_duty_acp"]["command"] == "codex-acp"
-    with pytest.raises(RuntimeError, match="arguments changed"):
-        cli.check_duty_config(enabled["instance"], {"BIZHUB_CLOUD_DUTY_ACP_ARGS": "--new"})
-    assert cli.plan_hash({**enabled, "instance": plan["instance"]}) != enabled["plan_hash"]
-    monkeypatch.setattr(cli, "current_state", lambda: {**enabled, "status": "installed"})
-    args.cloud_duty = None
-    assert cli.make_plan(args)["instance"]["cloud_duty"] == "acp_cli"
-    args.cloud_duty = "off"
-    assert cli.make_plan(args)["instance"]["cloud_duty"] == "off"
+    with pytest.raises(ValueError, match="unsupported"):
+        cli.make_plan(args)
+    monkeypatch.setattr(cli, "current_state", lambda: {"instance": {"cloud_duty": "acp_cli"}})
+    args.cloud_duty = "agno_api"
+    with pytest.raises(ValueError, match="unchanged"):
+        cli.make_plan(args)
 
 
 @pytest.fixture
@@ -142,6 +137,7 @@ def duty_site(monkeypatch, tmp_path):
     values = cli.ensure_secrets_env()
     values.update({
         "ERPNEXT_READER_AGENT_API_TOKEN": "reader:synthetic",
+        "ERPNEXT_TASK_API_TOKEN": "task:synthetic",
         "ERPNEXT_READONLY_DB_URL": cli._build_readonly_db_url("example", "synthetic"),
         "DEEPSEEK_API_KEY": "synthetic",
         "SUPERVISOR_CLIPROXY_BASE_URL": "${SECRET_KEY}",
@@ -164,31 +160,33 @@ def test_duty_render_and_health(duty_site, monkeypatch, tmp_path):
     default = render()
     assert "cloud-duty" not in default and "ports" not in default["db"]
     assert default["bizhub-runtime"]["environment"]["BIZHUB_CLOUD_DUTY_DESK_ENABLED"] == "0"
-    for track in ("acp_cli", "agno_api"):
+    for track in ("agno_api",):
         plan["instance"]["cloud_duty"] = track
         services = render("--profile", "cloud-duty")
         worker, runtime = services["cloud-duty"], services["bizhub-runtime"]
         assert worker["image"] == runtime["image"]
-        assert worker["command"] == ["python", "-m", "backend.worker_main", "--role", "cloud_duty_desk"]
+        assert worker["command"] == ["python", "-m", "service_access"]
         assert "ports" not in worker and "ports" not in services["db"]
         assert worker["read_only"] and worker["cap_drop"] == ["ALL"] and worker["user"] == "10001:10001"
-        assert set(worker["networks"]) == {"bizhub_net"}
-        assert {v["source"] for v in worker["volumes"]} == {"cloud-duty-sandbox", "cloud-duty-state"}
-        assert all(v["type"] == "volume" for v in worker["volumes"])
+        assert set(worker["networks"]) == {"bizhub_net", "duty_egress"}
+        assert {v["source"] for v in worker["volumes"] if v["type"] == "volume"} == {"cloud-duty-sandbox", "cloud-duty-state"}
+        assert {v["target"] for v in worker["volumes"] if v["type"] == "bind" and v["read_only"]} == {
+            "/opt/bizhub/service_access.py", "/run/bizhub"}
         assert any(v["source"] == "cloud-duty-state" and v["read_only"] for v in runtime["volumes"])
         env = worker["environment"]
         assert env["BIZHUB_CLOUD_DUTY_DESK_ENABLED"] == "1" and env["BIZHUB_DUTY_DESK_TRACK"] == track
         assert env["BIZHUB_CLOUD_DUTY_INTERVAL_SECONDS"] == "120"
         assert env["BIZHUB_CLOUD_DUTY_WORKSPACE_DIR"] == "/tmp/bizhub-cloud-duty-sandbox"
-        assert env["BIZHUB_CLOUD_DUTY_ACP_COMMAND"] == "codex-acp"
+        assert not any("ACP" in k for k in env)
         assert env["BIZHUB_CLOUD_DUTY_LEVEL2_AUTO_FIX_ENABLED"] == "0"
         assert env["DEEPSEEK_API_KEY"] == ("synthetic" if track == "agno_api" else "")
-        assert env["ERPNEXT_API_TOKEN"] == "reader:synthetic"
-        assert env["ERPNEXT_READONLY_DB_URL"] == cli._build_readonly_db_url("example", "synthetic")
+        assert env["ERPNEXT_API_TOKEN"] == "task:synthetic"
+        assert not any("DB_URL" in k or "AGENT_API_TOKEN" in k for k in env)
         assert env["SECRET_KEY"] != runtime["environment"]["SECRET_KEY"]
         assert not any("ROOT_PASSWORD" in k for k in env)
         assert runtime["environment"]["SECRET_KEY"] not in json.dumps(worker)
-        assert services["db"]["environment"]["MYSQL_ROOT_PASSWORD"] not in json.dumps(worker)
+        assert "ROOT_PASSWORD" not in json.dumps(services)
+        assert "server_script_enabled 1" not in json.dumps(services)
 
     path = tmp_path / "probe.json"
     env["BIZHUB_CLOUD_DUTY_STATUS_PATH"] = str(path)
@@ -221,63 +219,36 @@ def test_duty_lifecycle(duty_site, monkeypatch):
     monkeypatch.setattr(cli, "container_running", lambda name: True)
     monkeypatch.setattr(cli, "wait_healthy", lambda plan: calls.append(["verified"]))
     monkeypatch.setattr(cli, "cloud_duty_status", lambda instance: {"status": "healthy"})
-    args = cli.parser().parse_args(["restart", "--approve", state["plan_hash"]])
-    cli.restart_instance(args)
-    assert all("cloud-duty" not in call for call in calls)
-    calls.clear()
+    cli.start_cloud_duty(state["instance"])
+    assert not calls
     state["instance"]["cloud_duty"] = "agno_api"
-    cli.restart_instance(args)
-    assert calls[0][:2] == ["docker", "run"]
-    assert calls[1][-4:] == ["rm", "--stop", "--force", "cloud-duty"]
-    assert [call[-1] for call in calls[2:]] == [
-        "bizhub-runtime", "bizhub-runtime", "erp-frontend", "bizhub-edge", "verified", "verify_duty_access", "cloud-duty",
-    ]
+    cli.write_compose_env(state)
+    cli.start_cloud_duty(state["instance"])
+    assert calls[0] == ["verify_duty_access"]
     assert "--profile" in calls[-1] and "--no-deps" in calls[-1]
-    calls.clear()
-    monkeypatch.setattr(cli, "backup_instance", lambda label: (_ for _ in ()).throw(RuntimeError("snapshot failed")))
-    with pytest.raises(RuntimeError, match="snapshot failed"):
-        cli.maintenance_backup(state["instance"], "before-restore")
-    assert "rm" in calls[0] and "up" in calls[-1]
-    calls.clear()
-    monkeypatch.setattr(cli, "container_running", lambda name: False)
-    with pytest.raises(RuntimeError, match="snapshot failed"):
-        cli.maintenance_backup(state["instance"], "before-restore")
-    assert len(calls) == 1 and "rm" in calls[0]
     monkeypatch.setattr(cli, "run", lambda cmd, **kw: SimpleNamespace(returncode=1))
     with pytest.raises(RuntimeError, match="pinned runtime"):
         cli.check_duty_support(state)
 
 
-def test_backup_archive_validation_detects_missing_or_tampered_manifest(monkeypatch, tmp_path):
+def test_backup_archive_validation_detects_missing_or_tampered_manifest(tmp_path):
     cli = load_cli()
-    backups = tmp_path / "backups"
-    backups.mkdir()
-    archive = backups / "bizhub-20261211T000000Z-manual.tar.gz"
-    archive.write_bytes(b"synthetic backup archive")
-    digest = hashlib.sha256(archive.read_bytes()).hexdigest()
-    manifest = Path(str(archive) + ".manifest.json")
-    manifest.write_text(
-        json.dumps({
-            "schema_version": "bizhub.backup-manifest.v2",
-            "archive_name": archive.name,
-            "archive_sha256": digest,
-            "site": "example.bizhub.local",
-        }),
-        encoding="utf-8",
-    )
-    monkeypatch.setattr(cli, "BACKUPS", backups)
-
-    resolved, parsed = cli.validate_backup_archive(archive)
-    assert resolved == archive.resolve()
-    assert parsed["archive_sha256"] == digest
-
-    archive.write_bytes(b"tampered backup archive")
-    with pytest.raises(ValueError, match="checksum does not match"):
-        cli.validate_backup_archive(archive)
-
-    manifest.unlink()
-    with pytest.raises(ValueError, match="manifest is missing"):
-        cli.validate_backup_archive(archive)
+    state = {"instance": {"erpnext_site": "x"}, "company_profile": {"legal_name": "Sample", "profile_id": "x"},
+             "images": cli.PINNED_IMAGES, "source": {"core_source_commit": cli.CORE_SOURCE_COMMIT}}
+    erp = tmp_path / "erp"
+    erp.mkdir()
+    for filename in ("database-enc.sql.gz", "private-files-enc.tar", "files-enc.tar", "site_config_backup-enc.json"):
+        (erp / ("a-" + filename)).write_text(json.dumps({"encryption_key": "test", "backup_encryption_key": "test"}))
+    meta = {"schema": 3, "files": cli.fingerprints(tmp_path), "ledger": {"site": "x"},
+            "company": state["company_profile"], "images": state["images"], "source": state["source"],
+            "volumes": dict.fromkeys(cli.RUNTIME_VOLUMES, {})}
+    (tmp_path / "manifest.json").write_bytes(cli.canonical(meta))
+    assert cli.verify_set(tmp_path, state) == meta
+    (erp / "a-files-enc.tar").unlink()
+    with pytest.raises(RuntimeError, match="integrity"):
+        cli.verify_set(tmp_path, state)
+    with pytest.raises(RuntimeError, match="one matching"):
+        cli.parts(erp)
 
 
 def test_container_resource_readback_detects_drift(monkeypatch):

@@ -6,16 +6,67 @@ applicable, an exact approval string.
 
 ## Verify and back up
 
-```bash
-sudo ./bizhubctl verify
-sudo ./bizhubctl status
-sudo ./bizhubctl backup --label daily
+On the Ubuntu 24.04 x86-64 target install the distribution's `restic` package.
+Have the recovery owner confirm a separate failure domain, retention and access
+on an existing S3 HTTPS or SFTP destination. DNS and routing checks alone
+cannot establish physical independence. Keep a separate offline copy of the
+repository password and host credentials. Never place them in the checkout,
+application volumes, backups or command arguments.
+
+Create /etc/bizhub/restic.env as root with mode 0600. Use plain key=value
+lines. This example uses SFTP with pinned SSH host keys and noninteractive
+key authentication. For S3 use `s3:https://objects.example.org/bucket/site`
+and provision AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY in the protected file.
+
+```ini
+RESTIC_REPOSITORY=sftp:backup@vault.example.org:/srv/offsite/example
+RESTIC_PASSWORD_FILE=/etc/bizhub/offsite-password
+RECOVERY_OWNER=operations
+FAILURE_DOMAIN=independent-vault
+RETENTION=30-days
 ```
 
-Backups are SQLite online backups, written atomically to
-`/var/backups/bizhub` and checked before publication. Copy them off-host using
-the customer's approved encrypted backup system; this repository does not
-invent a storage provider or credential path.
+Set the password file to mode 0600. Initialize a **new** repository once
+with `restic init` using that environment. Enforce retention at the destination.
+The installer never prunes old snapshots. Install the following root-owned
+units under /etc/systemd/system, using the verified checkout's absolute path.
+
+`bizhub-backup.service`
+
+```ini
+[Unit]
+Description=Encrypted BizHub recovery point
+After=docker.service network-online.target
+[Service]
+Type=oneshot
+ExecStart=/opt/bizhub-release/bizhubctl backup --label scheduled
+TimeoutStartSec=3h
+```
+
+`bizhub-backup.timer`
+
+```ini
+[Unit]
+Description=BizHub backup schedule
+[Timer]
+OnCalendar=*-*-* 00,12:00:00
+Persistent=true
+[Install]
+WantedBy=timers.target
+```
+
+```bash
+sudo systemctl daemon-reload
+sudo systemctl enable --now bizhub-backup.timer
+sudo systemctl start bizhub-backup.service
+sudo ./bizhubctl status
+```
+
+The service runs `bench backup --with-files`, snapshots the session database
+with SQLite's backup API and records persistent volume state. It encrypts the
+set through restic and checks the remote snapshot and repository. Monitor
+`/backup-status.json` and the journal. The recovery point is the last captured
+time, with an unknown gap after it. New business access expires after 24 hours.
 
 `status` and `verify` compare both Docker metadata and the running container's
 effective Linux cgroup v2 memory, additional swap, CPU, and PID limits with the
@@ -25,44 +76,51 @@ allowance. An unlimited, missing, unreadable, malformed, or mismatched cgroup
 value is a failed verification even when `docker inspect` looks correct. Do not
 hide drift by restarting the container with an ad hoc Docker command.
 
-## Restore rehearsal
+## Restore rehearsal and disaster recovery
 
-Choose one regular `.sqlite` file directly under `/var/backups/bizhub`:
+Use a clean isolated host with the same verified installer and images, a new
+approved plan for the same site and company, and cloud duty off. Supply only
+the repository credentials and recovery materials. Never target an active site.
 
 ```bash
-sudo ./bizhubctl restore \
-  --backup /var/backups/bizhub/bizhub-YYYYMMDDTHHMMSSZ-daily.sqlite
+sudo ./bizhubctl restore --plan recovery.json --snapshot SNAPSHOT_ID \
+  --approve restore:TARGET_PLAN_HASH:SNAPSHOT_ID
 ```
 
-Restore first creates a new safety backup, stops the application, replaces the
-database, starts the same image, and waits for health readback. Record the
-tested recovery point and elapsed recovery time outside the repository.
+Recovery checks database, public/private attachments, site encryption,
+company, schema, document and account evidence, conversations and budgets.
+It reissues service credentials. The recovered instance stays isolated with
+workers paused. Review the gap, external channel watermarks and outstanding
+payments before authorizing single-instance cutover. A rehearsal is never
+authority to start another writer. Only after independently fencing the failed writer, reconciling the gap and
+configuring the recovery host's backup timer may the operator attest those
+steps on that host with `restart --promote-recovery --approve
+promote-fenced-reconciled:TARGET_PLAN_HASH:SNAPSHOT_ID`. The original writer
+must stay fenced. Mail and external consumption remain paused pending review.
+
+On the original host, after a verified drill
+of its latest scheduled backup, approve business access explicitly.
+
+```bash
+sudo ./bizhubctl restart --accept-drill RECEIPT_ID --approve activate:CURRENT_PLAN_HASH:RECEIPT_ID
+```
+
+On synthetic sites only, `backup --rehearsal` and `restore --rehearsal` can
+exercise a local simulation. Their receipts cannot enable live access.
 
 ## Update and rollback
 
-Generate a new plan from the new fixed release. `update` verifies the target,
-source, checksum, and exact approved hash, then backs up before building and
-switching the container:
-
 ```bash
 sudo ./bizhubctl update --plan next-plan.json --approve EXACT_PLAN_HASH
-```
-
-If health fails, the CLI restores the previous database backup and previous
-image. Never delete the prior image or backup before verification.
-
-A successful update keeps one verified rollback point. To deliberately restore
-the exact previous image, plan, resource limits, and pre-update database, read
-the current plan hash from `bizhubctl status` and run:
-
-```bash
 sudo ./bizhubctl rollback --approve rollback:CURRENT_PLAN_HASH
 ```
 
-Rollback first validates the stored backup manifest and creates a safety backup
-of the current state. If the previous release fails health or resource readback,
-the CLI recovers the state that existed immediately before rollback. A rollback
-point is single-use and is not inferred from a tag or filename.
+Rollback switches one compatible program group and resource limits. Current
+data and credentials stay in place. The sole automatic database restore is
+inside an interrupted update before any writer reopens, after full, unchanged
+readback of records, drafts, cancellations, correspondence, comments, files
+and persistent state. Missing evidence or an incompatible schema leaves the
+site restricted for forward repair. Never use an older backup as an undo button.
 
 ## Prebuilt customer-private image
 

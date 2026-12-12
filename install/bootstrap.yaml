@@ -22,9 +22,11 @@ container_images:
   core_source_commit: 3b94d5fce13c52c63245ce73523aaa94433a68ae
   erp: ghcr.io/kingcharleslzy-ai/bizhub-erp@sha256:757b848e56044fe148ab1732fd67d3415421b042782ff54bd5cc90c5f434cfd8
   runtime_tag: bizhub-generic-runtime:3b94d5fce13c
+  runtime_config_id: sha256:9d387096a016751ef8bb36f698a08b29790b5b5e7166c14f85768a9ef333c9a3
   runtime_image_id: sha256:5991072cb5666d4d599831a64163401fb21b62f7497b13b087749492480d7079
   runtime_bundle_sha256: f5e8b4d32fee458a5420b73d4fc51f2945a59a6f1b5454c63fa507c02e7cc682
   edge_tag: bizhub-generic-edge:3b94d5fce13c
+  edge_config_id: sha256:74390886f7cb7bededd423d02a6d83a773aa5883e81d97a53f55a44e3ad7f651
   edge_image_id: sha256:57a8dcb2b326f193b4c5ecbc6185e5441ec6d9e88639a266b74fe815478273ec
   edge_bundle_sha256: 9992cc8beb96d3afca1d92f4c7e1d5bf66d02004f4d8b046fca7cfaf8ae3b07c
   mariadb: mariadb:11.8@sha256:f9c8e1499321d4fef75cd16828bfa6e64a108710ab50c27a27e27812f22afc24
@@ -55,6 +57,9 @@ capabilities:
   rule_map_3x3_zero_private_code: true
   bot_cluster_catalog: true
   backup_restore: true
+  trial_until_offsite_drill: true
+  cloud_duty: ["off", "agno_api"]
+  rollback_restores_data: false
   upgrade_rollback: true
   loopback_only_access: true
   plan_bound_container_resource_limits: true
