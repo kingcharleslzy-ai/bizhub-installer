@@ -138,6 +138,8 @@ def duty_site(monkeypatch, tmp_path):
     values.update({
         "ERPNEXT_READER_AGENT_API_TOKEN": "reader:synthetic",
         "ERPNEXT_TASK_API_TOKEN": "task:synthetic",
+        "ERPNEXT_INGRESS_API_TOKEN": "ingress:synthetic",
+        "WECHAT_GROUPS": "Example A,Example B",
         "ERPNEXT_READONLY_DB_URL": cli._build_readonly_db_url("example", "synthetic"),
         "DEEPSEEK_API_KEY": "synthetic",
         "SUPERVISOR_CLIPROXY_BASE_URL": "${SECRET_KEY}",
@@ -158,6 +160,7 @@ def test_duty_render_and_health(duty_site, monkeypatch, tmp_path):
         return json.loads(cli.run(cli.compose_cmd(*options, "config", "--format", "json")).stdout)["services"]
 
     default = render()
+    assert "generic-worker" not in default
     assert "cloud-duty" not in default and "ports" not in default["db"]
     assert default["bizhub-runtime"]["environment"]["BIZHUB_CLOUD_DUTY_DESK_ENABLED"] == "0"
     for track in ("agno_api",):
@@ -165,11 +168,14 @@ def test_duty_render_and_health(duty_site, monkeypatch, tmp_path):
         services = render("--profile", "cloud-duty")
         worker, runtime = services["cloud-duty"], services["bizhub-runtime"]
         assert worker["image"] == runtime["image"]
-        assert worker["command"] == ["python", "-m", "service_access"]
+        assert worker["command"] == ["python", "-m", "service_access", "--role", "cloud_duty_desk"]
+        assert not worker.get("entrypoint")
         assert "ports" not in worker and "ports" not in services["db"]
         assert worker["read_only"] and worker["cap_drop"] == ["ALL"] and worker["user"] == "10001:10001"
         assert set(worker["networks"]) == {"bizhub_net", "duty_egress"}
-        assert {v["source"] for v in worker["volumes"] if v["type"] == "volume"} == {"cloud-duty-sandbox", "cloud-duty-state"}
+        assert {v["source"] for v in worker["volumes"] if v["type"] == "volume"} == {"cloud-duty-sandbox", "cloud-duty-state", "runtime-data"}
+        assert any(v["target"] == "/var/lib/bizhub-runtime/data/agent-team" and
+                   v["volume"]["subpath"] == "data/agent-team" for v in worker["volumes"])
         assert {v["target"] for v in worker["volumes"] if v["type"] == "bind" and v["read_only"]} == {
             "/opt/bizhub/service_access.py", "/run/bizhub"}
         assert any(v["source"] == "cloud-duty-state" and v["read_only"] for v in runtime["volumes"])
@@ -180,7 +186,10 @@ def test_duty_render_and_health(duty_site, monkeypatch, tmp_path):
         assert not any("ACP" in k for k in env)
         assert env["BIZHUB_CLOUD_DUTY_LEVEL2_AUTO_FIX_ENABLED"] == "0"
         assert env["DEEPSEEK_API_KEY"] == ("synthetic" if track == "agno_api" else "")
-        assert env["ERPNEXT_API_TOKEN"] == "task:synthetic"
+        assert "ERPNEXT_API_TOKEN" not in env and "ERPNEXT_INGRESS_API_TOKEN" not in env
+        assert env["ERPNEXT_DUTY_TASK_USER"] == "bizhub-task@example.bizhub.local"
+        assert env["ERPNEXT_DUTY_TASK_API_TOKEN"] == "task:synthetic"
+        assert json.loads(env["BIZHUB_GENERIC_LIMITS"]) == cli.generic_limits("cloud_duty_desk")
         assert not any("DB_URL" in k or "AGENT_API_TOKEN" in k for k in env)
         assert env["SECRET_KEY"] != runtime["environment"]["SECRET_KEY"]
         assert not any("ROOT_PASSWORD" in k for k in env)
@@ -219,16 +228,17 @@ def test_duty_lifecycle(duty_site, monkeypatch):
     monkeypatch.setattr(cli, "container_running", lambda name: True)
     monkeypatch.setattr(cli, "wait_healthy", lambda plan: calls.append(["verified"]))
     monkeypatch.setattr(cli, "cloud_duty_status", lambda instance: {"status": "healthy"})
-    cli.start_cloud_duty(state["instance"])
+    monkeypatch.setattr(cli, "duty_paused", lambda: False)
+    cli.start_worker(state["instance"])
     assert not calls
-    state["instance"]["cloud_duty"] = "agno_api"
+    state["instance"].update(cloud_duty="agno_api", worker="cloud_duty_desk")
     cli.write_compose_env(state)
-    cli.start_cloud_duty(state["instance"])
-    assert calls[0] == ["verify_duty_access"]
+    cli.start_worker(state["instance"])
+    assert calls[0] == ["verify_worker_access"]
     assert "--profile" in calls[-1] and "--no-deps" in calls[-1]
     monkeypatch.setattr(cli, "run", lambda cmd, **kw: SimpleNamespace(returncode=1))
     with pytest.raises(RuntimeError, match="pinned runtime"):
-        cli.check_duty_support(state)
+        cli.check_worker_support(state)
 
 
 def test_backup_archive_validation_detects_missing_or_tampered_manifest(tmp_path):
@@ -366,3 +376,115 @@ def test_fixed_paths_match_contract():
     assert str(cli.APP_DATA).endswith("/var/lib/bizhub/data")
     assert str(cli.BACKUPS).endswith("/var/backups/bizhub")
     assert str(cli.STATE).endswith("/var/lib/bizhub/install-state.json")
+
+
+def test_single_worker_profile_credentials_limits_and_legacy_refusal(duty_site, monkeypatch):
+    cli, plan = duty_site
+    config = cli.read_env_file(cli.ETC / "secrets.env")
+    monkeypatch.setenv("WECHAT_GROUPS", "unapproved")
+    for role in ("all", "health,collector", "duty_board_service"):
+        with pytest.raises(ValueError):
+            cli.worker_role({"worker": role})
+    for role in ("collector", "generic_reader", "health", "cloud_duty_desk"):
+        plan["instance"].update(worker=role, groups_sha256=cli.group_digest(role, config),
+                                cloud_duty="agno_api" if role == "cloud_duty_desk" else "off")
+        service = cli.worker_service(plan["instance"])
+        plan["source"] = {"core_source_commit": "a" * 40}
+        cli.write_compose_env(plan)
+        services = json.loads(cli.run(cli.compose_cmd("--profile", service, "config", "--format", "json")).stdout)["services"]
+        assert ("generic-worker" in services) != ("cloud-duty" in services)
+        assert services[service]["command"] == ["python", "-m", "backend.worker_main", "--role", role]
+        env = services[service]["environment"]
+        assert env["BIZHUB_RUNTIME_PROFILE_ID"] == "generic" and env["BIZHUB_RUN_BACKGROUND_LOOPS"] == "0"
+        limits = json.loads(env["BIZHUB_GENERIC_LIMITS"])
+        assert limits["sources"] == (["wechat"] if role in cli.INGRESS_ROLES else ["duty"] if role == "cloud_duty_desk" else [])
+        assert type(limits["request_tokens"]) is int and limits["request_tokens"] > 0
+        for scope in ("source", "sender", "company", "account"):
+            assert set(limits[scope]) == {"items", "bytes", "requests", "parallel", "tokens"}
+            assert all(type(v) is int and v > 0 for v in limits[scope].values())
+        if role in cli.INGRESS_ROLES:
+            assert env["ERPNEXT_INGRESS_USER"] == "bizhub-ingress@example.bizhub.local"
+            assert env["ERPNEXT_INGRESS_API_TOKEN"] == "ingress:synthetic"
+            assert env["WECHAT_GROUPS"] == config["WECHAT_GROUPS"]
+            assert not env.get("ERPNEXT_API_TOKEN") and "task:synthetic" not in json.dumps(env)
+            assert bool(env.get("ERPNEXT_READER_AGENT_API_TOKEN")) == (role == "generic_reader")
+        if role != "cloud_duty_desk":
+            del plan["source"]
+            with pytest.raises(RuntimeError, match="pinned runtime|reader model gateway"):
+                cli.check_worker_support(plan)
+
+
+def test_signed_group_binds_source_version_and_all_three_images(monkeypatch, tmp_path):
+    cli = load_cli()
+    digest = "sha256:" + "b" * 64
+    images = [dict(name=n, archive=n + ".tar", archive_sha256="c" * 64, config_id=digest, oci_digest=digest)
+              for n in ("erp", "runtime", "edge")]
+    data = dict(source_sha="a" * 40, platform="linux/amd64", profile_id="generic",
+                github_run_id=10, github_run_attempt=2, installer_min="v0.8.0-preview.3",
+                workflow_ref="example/core/.github/workflows/erpnext-image.yml@refs/heads/main",
+                registry_digest=digest, workers=list(cli.WORKERS), reader_roles=["generic-reader"], images=images,
+                base_digests={k: "base@" + digest for k in ("EDGE_IMAGE", "ERP_BASE", "NODE_IMAGE", "PYTHON_IMAGE")},
+                app_versions=dict(frappe="16", erpnext="16", bizhub_erp="1", hrms="16"),
+                lock_digests={k: digest for k in ("generic.lock.json", "package-lock.json", "requirements-tencent-live.lock")})
+    source = {"commit": "d" * 40, "release_tag": "v" + cli.VERSION}
+    monkeypatch.setattr(cli, "repository_root", lambda: tmp_path)
+    assert cli.release_manifest(source) is None
+    monkeypatch.setattr(cli, "CORE_SOURCE_COMMIT", data["source_sha"])
+    with pytest.raises(RuntimeError, match="reviewed"):
+        cli.release_manifest(source)
+    monkeypatch.setattr(cli, "IMAGE_BUNDLES", {i["name"]: dict(i, image_id=digest, tag=cli.PINNED_IMAGES[i["name"]])
+                                              for i in images})
+    for change in (dict(source_sha="b" * 40), dict(github_run_attempt=0), dict(workflow_ref="unverified"),
+                   dict(installer_min="v0.8.0-preview.10"), dict(workers=["health"]), dict(images=images[1:]),
+                   dict(images=[dict(images[0], config_id="sha256:" + "a" * 64), *images[1:]])):
+        with pytest.raises(ValueError):
+            cli.validate_manifest({**data, **change})
+    path = tmp_path / "install/manifest.json"
+    path.parent.mkdir()
+    path.write_bytes(cli.canonical(data))
+    monkeypatch.setattr(cli, "REVIEWED_MANIFEST_SHA256", cli.file_digest(path))
+    calls = []
+    monkeypatch.setattr(cli, "run", lambda args: calls.append(args))
+    assert cli.release_manifest(source) == data
+    assert [Path(call[3]).name for call in calls[:2]] == ["CHECKSUMS.sha256", "manifest.json"]
+    for cmd in calls[:2]:
+        assert cmd[:3] == ["gh", "attestation", "verify"]
+        assert cli.PUBLIC_REPOSITORY + "/.github/workflows/release-e2e.yml" in cmd
+        assert "refs/tags/" + source["release_tag"] in cmd and source["commit"] in cmd
+    path.write_bytes(cli.canonical(dict(data, github_run_id=11)))
+    with pytest.raises(RuntimeError, match="reviewed build"):
+        cli.release_manifest(source)
+
+
+def test_upgrade_preserves_pause_and_never_overwrites_a_shared_ledger(duty_site, tmp_path, monkeypatch):
+    cli, plan = duty_site
+    monkeypatch.setattr(cli, "volume", lambda name: tmp_path / name)
+    for name in cli.RUNTIME_VOLUMES:
+        (tmp_path / name / "data/agent-team").mkdir(parents=True)
+    old = tmp_path / "cloud-duty-sandbox/data/agent-team/model-usage.json"
+    shared = tmp_path / "runtime-data/data/agent-team/model-usage.json"
+    old.write_bytes(b'{"days":{"day":{"count":8}}}')
+    monkeypatch.setattr(cli.os, "chown", lambda *args: None)
+    cli.preserve_legacy_usage(copy=True)
+    assert old.read_bytes() == shared.read_bytes()
+    shared.write_bytes(b'{"days":{"day":{"count":10}}}')
+    with pytest.raises(RuntimeError, match="two different"):
+        cli.preserve_legacy_usage(copy=True)
+    assert b"10" in shared.read_bytes() and b"8" in old.read_bytes()
+    pause = tmp_path / "cloud-duty-state/cloud_duty_worker_status.json"
+    plan["instance"].update(worker="cloud_duty_desk", cloud_duty="agno_api")
+    monkeypatch.setattr(cli, "run", lambda *a, **kw: pytest.fail("paused worker must never launch"))
+    for payload in (dict(status="blocked"), dict(status="error", auth_expired=True), dict(failure_category="task_permission")):
+        pause.write_bytes(cli.canonical(payload))
+        cli.start_worker(plan["instance"])
+        assert pause.read_bytes() == cli.canonical(payload)
+
+
+def test_unsigned_rehearsal_cannot_activate_or_sign_before_ubuntu():
+    cli = load_cli()
+    with pytest.raises(RuntimeError, match="cannot be activated"):
+        cli.accept_drill({"source": {"rehearsal_only": True}}, "unused")
+    workflow = (ROOT / ".github/workflows/release-e2e.yml").read_text()
+    assert "attest-release:\n    needs: ubuntu-release" in workflow
+    assert "uses: actions/attest@" in workflow
+    assert "install/CHECKSUMS.sha256\n            install/manifest.json" in workflow

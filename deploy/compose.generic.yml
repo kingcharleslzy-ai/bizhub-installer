@@ -110,6 +110,7 @@ services:
       DB_HOST: db
       DB_PORT: "3306"
       ERPNEXT_COMPANY: ${ERPNEXT_COMPANY:?}
+      WECHAT_GROUPS: ${WECHAT_GROUPS:-}
       BIZHUB_OPERATOR: ${BIZHUB_OPERATOR:?}
       FORWARDED_ALLOW_IPS: "*"
     depends_on:
@@ -117,6 +118,7 @@ services:
         condition: service_completed_successfully
     volumes:
       - ./service_access.py:/opt/bizhub-access/service_access.py:ro
+      - ${BIZHUB_STATUS_DIR:?}:/run/bizhub:ro
       - sites:/home/frappe/frappe-bench/sites
       - logs:/home/frappe/frappe-bench/logs
 
@@ -231,6 +233,7 @@ services:
     pids_limit: ${BIZHUB_RUNTIME_PIDS_LIMIT:?}
     environment:
       BIZHUB_RUNTIME_PROFILE_ID: generic
+      BIZHUB_GENERIC_LIMITS: ${BIZHUB_GENERIC_LIMITS:?}
       APP_MODE: live
       BIZHUB_LEGACY_SQLITE_ENABLED: "0"
       BIZHUB_RUN_BACKGROUND_LOOPS: "0"
@@ -264,8 +267,7 @@ services:
     profiles: ["cloud-duty"]
     image: ${BIZHUB_RUNTIME_IMAGE}
     container_name: bizhub-cloud-duty
-    entrypoint: ["sh", "-ec", 'rm -f "$${BIZHUB_CLOUD_DUTY_STATUS_PATH}" && exec "$$@"', "--"]
-    command: ["python", "-m", "service_access"]
+    command: ["python", "-m", "${BIZHUB_DUTY_MODULE:-backend.worker_main}", "--role", "cloud_duty_desk"]
     networks: [bizhub_net, duty_egress]
     depends_on: [erp-frontend, bizhub-runtime]
     restart: unless-stopped
@@ -278,6 +280,7 @@ services:
     pids_limit: 128
     environment:
       BIZHUB_RUNTIME_PROFILE_ID: generic
+      BIZHUB_GENERIC_LIMITS: ${BIZHUB_GENERIC_LIMITS:?}
       APP_MODE: live
       BIZHUB_LEGACY_SQLITE_ENABLED: "0"
       BIZHUB_RUN_BACKGROUND_LOOPS: "0"
@@ -287,7 +290,8 @@ services:
       ERPNEXT_BASE_URL: http://erp-frontend:8080
       ERPNEXT_SITE: ${ERPNEXT_SITE:?}
       ERPNEXT_COMPANY: ${ERPNEXT_COMPANY:?}
-      ERPNEXT_API_TOKEN: ${ERPNEXT_TASK_API_TOKEN:-}
+      ERPNEXT_DUTY_TASK_USER: ${ERPNEXT_DUTY_TASK_USER:-}
+      ERPNEXT_DUTY_TASK_API_TOKEN: ${ERPNEXT_TASK_API_TOKEN:-}
       BIZHUB_CLOUD_DUTY_DESK_ENABLED: ${BIZHUB_CLOUD_DUTY_DESK_ENABLED:-0}
       BIZHUB_DUTY_DESK_TRACK: agno_api
       BIZHUB_CLOUD_DUTY_INTERVAL_SECONDS: ${BIZHUB_CLOUD_DUTY_INTERVAL_SECONDS:-120}
@@ -308,6 +312,12 @@ services:
       - ${BIZHUB_STATUS_DIR:?}:/run/bizhub:ro
       - cloud-duty-sandbox:/var/lib/bizhub-runtime
       - cloud-duty-state:/var/lib/bizhub-runtime/state
+      - type: volume
+        source: runtime-data
+        target: /var/lib/bizhub-runtime/data/agent-team
+        volume:
+          nocopy: true
+          subpath: data/agent-team
     healthcheck:
       test:
         - CMD
@@ -329,6 +339,46 @@ services:
       timeout: 5s
       start_period: 30s
       retries: 2
+
+  generic-worker:
+    init: true
+    profiles: ["generic-worker"]
+    image: ${BIZHUB_RUNTIME_IMAGE}
+    container_name: bizhub-generic-worker
+    command: ["python", "-m", "backend.worker_main", "--role", "${BIZHUB_WORKER_ROLE:-off}"]
+    networks: [bizhub_net, duty_egress]
+    depends_on: [erp-frontend, bizhub-runtime]
+    restart: unless-stopped
+    user: "10001:10001"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 768m
+    cpus: 1
+    pids_limit: 128
+    environment:
+      BIZHUB_RUNTIME_PROFILE_ID: generic
+      BIZHUB_GENERIC_LIMITS: ${BIZHUB_GENERIC_LIMITS:?}
+      APP_MODE: live
+      BIZHUB_LEGACY_SQLITE_ENABLED: "0"
+      BIZHUB_RUN_BACKGROUND_LOOPS: "0"
+      BIZHUB_DEPLOY_ROOT: /var/lib/bizhub-runtime
+      HOME: /var/lib/bizhub-runtime/runtime
+      SECRET_KEY: ${BIZHUB_WORKER_SECRET_KEY:-}
+      ERPNEXT_BASE_URL: http://erp-frontend:8080
+      ERPNEXT_SITE: ${ERPNEXT_SITE:?}
+      ERPNEXT_COMPANY: ${ERPNEXT_COMPANY:?}
+      WECHAT_GROUPS: ${WECHAT_GROUPS:-}
+      ERPNEXT_INGRESS_USER: ${ERPNEXT_INGRESS_USER:-}
+      ERPNEXT_INGRESS_API_TOKEN: ${ERPNEXT_INGRESS_API_TOKEN:-}
+      ERPNEXT_READER_AGENT_API_TOKEN: ${BIZHUB_WORKER_READER_TOKEN:-}
+      ERPNEXT_API_TOKEN: ${BIZHUB_HEALTH_TOKEN:-}
+      SUPERVISOR_CLIPROXY_BASE_URL: ${BIZHUB_READER_MODEL_URL:-}
+      SUPERVISOR_CLIPROXY_API_KEY: ${BIZHUB_READER_MODEL_KEY:-}
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,noexec,size=128m,mode=1777
+    volumes:
+      - runtime-data:/var/lib/bizhub-runtime
 
   bizhub-edge:
     init: true

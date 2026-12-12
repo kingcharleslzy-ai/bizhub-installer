@@ -37,6 +37,13 @@ RUNTIME_CONTAINER = "bizhub-runtime"
 EDGE_CONTAINER = "bizhub-edge"
 ERP_BACKEND_CONTAINER = "bizhub-erp-backend"
 CLOUD_DUTY_CONTAINER = "bizhub-cloud-duty"
+WORKERS = ("cloud_duty_desk", "collector", "duty_board_service", "generic_reader", "health")
+INGRESS_ROLES = ("collector", "generic_reader")
+PUBLIC_REPOSITORY = "kingcharleslzy-ai/bizhub-installer"
+# Future releases pin the reviewed manifest bytes (including the private build
+# workflow, run, attempt and SHA) together with the three public image pins.
+REVIEWED_MANIFEST_SHA256 = None
+PREVIEW3_SOURCE = "3b94d5fce13c52c63245ce73523aaa94433a68ae"
 CLOUD_DUTY_TRACKS = ("off", "agno_api")
 MODEL_KEYS = ("DEEPSEEK_API_KEY", "KIMI_CODE_API_KEY", "DASHSCOPE_API_KEY", "SUPERVISOR_CLIPROXY_API_KEY")
 READONLY_DB_USER = "bizhub_ai_ro"
@@ -119,7 +126,7 @@ def run(
         env = {
             k: v for k, v in os.environ.items()
             if not k.startswith(("BIZHUB_", "ERPNEXT_", "COMPOSE_", "SUPERVISOR_CLIPROXY_"))
-            and k not in {"SECRET_KEY", "DB_ROOT_PASSWORD", *MODEL_KEYS}
+            and k not in {"SECRET_KEY", "DB_ROOT_PASSWORD", "WECHAT_GROUPS", *MODEL_KEYS}
         }
     return subprocess.run(command, check=check, text=True, input=input_text, capture_output=True, env=env)
 
@@ -402,6 +409,38 @@ def cloud_duty_track(instance: dict[str, Any]) -> str:
     return track
 
 
+def worker_role(instance):
+    duty = cloud_duty_track(instance)
+    role = instance.get("worker", "cloud_duty_desk" if duty == "agno_api" else "off")
+    if role == "duty_board_service":
+        raise ValueError("duty_board_service requires a dedicated host, unavailable in this stack")
+    if role not in ("off", *WORKERS) or (role == "cloud_duty_desk") != (duty == "agno_api"):
+        raise ValueError("select one registered worker with matching duty settings")
+    return role
+
+
+def worker_service(instance):
+    role = worker_role(instance)
+    if role != "off":
+        return "cloud-duty" if role == "cloud_duty_desk" else "generic-worker"
+
+
+def generic_limits(role):
+    sources = ["wechat"] if role in INGRESS_ROLES else ["duty"] if role == "cloud_duty_desk" else []
+    caps = dict(items=100, bytes=64 * 1024 * 1024, requests=20, parallel=1, tokens=655360)
+    return {"request_tokens": 32768, "sources": sources,
+            **{key: caps.copy() for key in ("source", "sender", "company", "account")}}
+
+
+def group_digest(role, config):
+    if role not in INGRESS_ROLES:
+        return None
+    groups = config.get("WECHAT_GROUPS", "")
+    if not any(g.strip() for g in groups.split(",")):
+        raise ValueError("configure WECHAT_GROUPS before enabling ingress or reading")
+    return hashlib.sha256(groups.encode()).hexdigest()
+
+
 def make_plan(args: argparse.Namespace) -> dict[str, Any]:
     preflight = preflight_result()
     if preflight["status"] != "passed":
@@ -435,6 +474,11 @@ def make_plan(args: argparse.Namespace) -> dict[str, Any]:
         raise ValueError("hostname is invalid")
 
     source = source_identity()
+    if hosted_rehearsal(source) and REVIEWED_MANIFEST_SHA256:
+        if args.profile_id != "github-e2e" or legal_name != "GitHub E2E Synthetic Company":
+            raise RuntimeError("unsigned rehearsals require the disposable synthetic company")
+        source["rehearsal_only"] = True
+    manifest = release_manifest(source)
     fingerprint = target_fingerprint()
     site_name = site_name_for_profile(args.profile_id, args.hostname)
     profile = {
@@ -470,8 +514,12 @@ def make_plan(args: argparse.Namespace) -> dict[str, Any]:
     # on later program upgrades, regardless of the replacement host ID.
     if previous.get("recovery_origin") and previous["company_profile"]["profile_id"] == args.profile_id:
         profile.update({key: previous["company_profile"][key] for key in COMPANY_IDENTITY_FIELDS})
-    inherited = cloud_duty_track(previous.get("instance", {}))
-    duty = cloud_duty_track({"cloud_duty": args.cloud_duty or inherited})
+    role = worker_role(previous.get("instance", {}))
+    if args.cloud_duty is not None:
+        role = "cloud_duty_desk" if cloud_duty_track({"cloud_duty": args.cloud_duty}) == "agno_api" else "off"
+    role = getattr(args, "worker", None) or role
+    duty = "agno_api" if role == "cloud_duty_desk" else "off"
+    worker_role({"worker": role, "cloud_duty": duty})
     plan = {
         "contract": PLAN_CONTRACT,
         "created_at": now(),
@@ -480,6 +528,7 @@ def make_plan(args: argparse.Namespace) -> dict[str, Any]:
             **source,
             "application_sha256": application_digest(),
             "core_source_commit": CORE_SOURCE_COMMIT,
+            "manifest_sha256": REVIEWED_MANIFEST_SHA256 if manifest else None,
         },
         "images": dict(PINNED_IMAGES),
         "image_bundles": {k: dict(v) for k, v in IMAGE_BUNDLES.items()},
@@ -505,6 +554,10 @@ def make_plan(args: argparse.Namespace) -> dict[str, Any]:
             "cookie_secure": False if args.access == "loopback" else args.access != "private" or not args.allow_http_private,
             "resource_limits": limits,
             "cloud_duty": duty,
+            "worker": role,
+            "runtime_profile": "generic",
+            "generic_limits": generic_limits(role),
+            "groups_sha256": group_digest(role, read_env_file(ETC / "secrets.env")),
             "target_host_frontend_build": False,
         },
         "company_profile": profile,
@@ -515,7 +568,7 @@ def make_plan(args: argparse.Namespace) -> dict[str, Any]:
             "pull pinned immutable public ERPNext, generic runtime, and prebuilt generic edge images (zero target-host Node/Vite build)",
             "initialize one clean generic ERPNext company site with TTY-only administrator password",
             "start the resource-limited generic BizHub Compose stack bound to the planned loopback/private address",
-            f"cloud duty: {duty} (when enabled, automatically process duties using the selected track)",
+            f"start only the selected generic worker: {role} (cloud duty track: {duty})",
         ],
         "external_steps": external_steps,
         "rollback": "compatible program images and resource limits only; never overwrite current records or files",
@@ -538,12 +591,22 @@ def require_apply_environment(plan: dict[str, Any]) -> None:
     if plan["target"]["fingerprint"] != target_fingerprint():
         raise RuntimeError("plan target fingerprint does not match this host")
     source = source_identity()
-    for key in ("repository", "commit", "tree"):
+    for key in ("repository", "commit", "tree", "release_tag"):
         if plan["source"][key] != source[key]:
             raise RuntimeError(f"plan source {key} does not match this checkout")
+    if plan["source"].get("rehearsal_only"):
+        state = current_state()
+        if (not hosted_rehearsal(source) or plan["company_profile"]["profile_id"] != "github-e2e"
+                or plan["company_profile"]["legal_name"] != "GitHub E2E Synthetic Company"
+                or (state and (not state["source"].get("rehearsal_only") or state["mode"] != "sample"))):
+            raise RuntimeError("rehearsal plan cannot be used on this host")
     if plan["source"]["application_sha256"] != application_digest():
         raise RuntimeError("application files do not match the planned checksum")
-    cloud_duty_track(plan["instance"])
+    instance = plan["instance"]
+    role = worker_role(instance)
+    if (instance.get("runtime_profile") != "generic" or instance.get("generic_limits") != generic_limits(role)
+            or instance.get("groups_sha256") != group_digest(role, read_env_file(ETC / "secrets.env"))):
+        raise RuntimeError("runtime profile, limits or ingress groups differ from approved plan")
     if plan["source"].get("core_source_commit") != CORE_SOURCE_COMMIT or "cloud_duty_acp" in plan["instance"]:
         raise RuntimeError("unapproved release or duty configuration")
     if plan.get("images") != PINNED_IMAGES:
@@ -620,6 +683,9 @@ def ensure_secrets_env() -> dict[str, str]:
     if not existing.get("BIZHUB_DUTY_SECRET_KEY"):
         existing["BIZHUB_DUTY_SECRET_KEY"] = secrets.token_urlsafe(48)
         changed = True
+    if not existing.get("BIZHUB_WORKER_SECRET_KEY"):
+        existing["BIZHUB_WORKER_SECRET_KEY"] = secrets.token_urlsafe(48)
+        changed = True
     if not existing.get("ERPNEXT_API_TOKEN"):
         existing["ERPNEXT_API_TOKEN"] = "bootstrap-pending:bootstrap-pending"
         changed = True
@@ -640,7 +706,10 @@ def write_compose_env(plan: dict[str, Any]) -> Path:
     limits = expected_docker_resources(plan["instance"])
     images = plan["images"]
     company = plan["company_profile"]
-    duty = cloud_duty_track(plan["instance"])
+    instance = plan["instance"]
+    duty = cloud_duty_track(instance)
+    role = worker_role(instance)
+    legacy = plan.get("source", {}).get("core_source_commit", CORE_SOURCE_COMMIT) == PREVIEW3_SOURCE
     values = {
         **{k: v for k, v in secrets_values.items() if k in {
             "SECRET_KEY", "BIZHUB_DUTY_SECRET_KEY", "ERPNEXT_API_TOKEN", "ERPNEXT_READER_AGENT_API_TOKEN",
@@ -650,6 +719,9 @@ def write_compose_env(plan: dict[str, Any]) -> Path:
         "BIZHUB_OPERATOR": plan.get("operator") or operator_name(plan),
         "BIZHUB_STATUS_DIR": str(DATA / "public-status"),
         "COMPOSE_PROFILES": "",
+        "BIZHUB_GENERIC_LIMITS": canonical(generic_limits(role)).decode(),
+        "BIZHUB_WORKER_ROLE": role if role not in ("off", "cloud_duty_desk") else "off",
+        "BIZHUB_DUTY_MODULE": "service_access" if legacy else "backend.worker_main",
         "BIZHUB_CLOUD_DUTY_DESK_ENABLED": "0" if duty == "off" else "1",
         "BIZHUB_DUTY_DESK_TRACK": "agno_api" if duty == "off" else duty,
         "BIZHUB_ERP_IMAGE": images["erp"],
@@ -668,9 +740,25 @@ def write_compose_env(plan: dict[str, Any]) -> Path:
         "BIZHUB_RUNTIME_CPUS": f"{limits['nano_cpus'] / 1_000_000_000:g}",
         "BIZHUB_RUNTIME_PIDS_LIMIT": str(limits["pids_limit"]),
     }
-    if duty != "agno_api":
-        for key in (*MODEL_KEYS, "ERPNEXT_TASK_API_TOKEN"):
+    if duty == "agno_api":
+        values["ERPNEXT_DUTY_TASK_USER"] = "bizhub-task@" + instance["erpnext_site"]
+    else:
+        for key in (*MODEL_KEYS, "SUPERVISOR_CLIPROXY_BASE_URL", "ERPNEXT_TASK_API_TOKEN", "BIZHUB_DUTY_SECRET_KEY"):
             values.pop(key, None)
+    if worker_service(instance) == "generic-worker":
+        values["BIZHUB_WORKER_SECRET_KEY"] = secrets_values["BIZHUB_WORKER_SECRET_KEY"]
+    if role in INGRESS_ROLES:
+        if instance.get("groups_sha256") != group_digest(role, secrets_values):
+            raise RuntimeError("approved ingress groups changed")
+        values["WECHAT_GROUPS"] = secrets_values["WECHAT_GROUPS"]
+        values["ERPNEXT_INGRESS_USER"] = "bizhub-ingress@" + instance["erpnext_site"]
+        values["ERPNEXT_INGRESS_API_TOKEN"] = secrets_values.get("ERPNEXT_INGRESS_API_TOKEN", "")
+    if role == "generic_reader":
+        values["BIZHUB_WORKER_READER_TOKEN"] = secrets_values.get("ERPNEXT_READER_AGENT_API_TOKEN", "")
+        values["BIZHUB_READER_MODEL_URL"] = secrets_values.get("SUPERVISOR_CLIPROXY_BASE_URL", "")
+        values["BIZHUB_READER_MODEL_KEY"] = secrets_values.get("SUPERVISOR_CLIPROXY_API_KEY", "")
+    if role == "health":
+        values["BIZHUB_HEALTH_TOKEN"] = values["ERPNEXT_API_TOKEN"]
     env_path = ETC / "compose.env"
     write_secure(env_path, format_env_file(values, compose=True))
     return env_path
@@ -817,7 +905,8 @@ def require_container_resources(instance: dict[str, Any]) -> dict[str, Any]:
 
 
 def required_services(instance: dict[str, Any]) -> tuple[str, ...]:
-    return REQUIRED_SERVICES + (("cloud-duty",) if cloud_duty_track(instance) != "off" else ())
+    service = worker_service(instance)
+    return REQUIRED_SERVICES + ((service,) if service else ())
 
 
 def require_stack_bounded_resources(instance: dict[str, Any]) -> dict[str, dict[str, Any]]:
@@ -852,14 +941,27 @@ def core_running() -> bool:
     return all(service_containers_status({}).values())
 
 
+def duty_paused():
+    try:
+        state = json.loads((volume("cloud-duty-state") / "cloud_duty_worker_status.json").read_bytes())
+    except FileNotFoundError:
+        return False
+    except (OSError, ValueError):
+        return True
+    return (not isinstance(state, dict) or bool(state.get("auth_expired"))
+            or state.get("status") in {"paused", "blocked", "unreadable"}
+            or state.get("failure_category") in {"task_permission", "task_unavailable", "configuration"}
+            or (state.get("status") == "error" and not state.get("retry_at")))
+
+
 def cloud_duty_status(instance: dict[str, Any]) -> dict[str, Any]:
     track = cloud_duty_track(instance)
     summary = {"track": track, "status": "disabled" if track == "off" else "stopped"}
     result = run(["docker", "inspect", "-f", "{{json .State}}", CLOUD_DUTY_CONTAINER], check=False)
-    if result.returncode:
-        return summary
-    state = json.loads(result.stdout)
+    state = {} if result.returncode else json.loads(result.stdout)
     if not state.get("Running"):
+        if track != "off" and duty_paused():
+            summary["status"] = "paused"
         return summary
     if track == "off":
         return {**summary, "status": "unexpectedly_running"}
@@ -898,48 +1000,86 @@ def check_duty_config(instance: dict[str, Any], config: dict[str, str]) -> None:
         raise RuntimeError("configure a model channel in /etc/bizhub/secrets.env before enabling API duty")
 
 
-def check_duty_support(plan: dict[str, Any]) -> None:
+def check_worker_support(plan: dict[str, Any]) -> None:
     instance = plan["instance"]
-    track = cloud_duty_track(instance)
-    if track == "off":
+    role = worker_role(instance)
+    if role == "off":
         return
-    check_duty_config(instance, read_env_file(ETC / "secrets.env"))
-    # Resolve the registered role without credentials, a DB connection or a duty cycle.
-    probe = run([
-        "docker", "run", "--rm", "--pull", "never", "--network", "none", "--read-only",
-        "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--tmpfs", "/tmp:nodev,nosuid,noexec,size=128m",
-        "-e", "BIZHUB_RUNTIME_PROFILE_ID=generic", "-e", "BIZHUB_LEGACY_SQLITE_ENABLED=0",
-        "--entrypoint", "python", plan["images"]["runtime"], "-c",
-        "from backend.worker_main import select_worker_loop_factories; select_worker_loop_factories('cloud_duty_desk')",
-    ], check=False)
-    if probe.returncode:
-        raise RuntimeError("the pinned runtime must provide the registered cloud duty role")
+    config = read_env_file(ETC / "secrets.env")
+    if role == "cloud_duty_desk":
+        check_duty_config(instance, config)
+        if "worker" not in instance:
+            raise RuntimeError("upgrade the legacy task credential mapping before starting duty")
+    if role in INGRESS_ROLES and instance["groups_sha256"] != group_digest(role, config):
+        raise RuntimeError("ingress groups changed since approval")
+    if role == "generic_reader" and not (config.get("SUPERVISOR_CLIPROXY_BASE_URL")
+                                          and config.get("SUPERVISOR_CLIPROXY_API_KEY")):
+        raise RuntimeError("configure the reader model gateway and API key before enabling generic_reader")
+    if plan.get("source", {}).get("core_source_commit", CORE_SOURCE_COMMIT) == PREVIEW3_SOURCE:
+        if role != "cloud_duty_desk":
+            raise RuntimeError(f"the pinned runtime lacks isolated {role} support")
+        # Only the old image can resolve its factory without a site and a usage ledger.
+        probe = run([
+            "docker", "run", "--rm", "--pull", "never", "--network", "none", "--read-only",
+            "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--tmpfs", "/tmp:nodev,nosuid,noexec,size=128m",
+            "-e", "BIZHUB_RUNTIME_PROFILE_ID=generic", "-e", "BIZHUB_LEGACY_SQLITE_ENABLED=0",
+            "-e", "BIZHUB_RUN_BACKGROUND_LOOPS=0", "--entrypoint", "python", plan["images"]["runtime"], "-c",
+            "from backend.worker_main import select_worker_loop_factories; select_worker_loop_factories('cloud_duty_desk')",
+        ], check=False)
+        if probe.returncode:
+            raise RuntimeError("the pinned runtime must provide the registered cloud duty role")
 
 
-def stop_cloud_duty(instance: dict[str, Any]) -> None:
-    if cloud_duty_track(instance) != "off":
-        run(compose_cmd("--profile", "cloud-duty", "rm", "--stop", "--force", "cloud-duty"))
+def stop_worker(instance):
+    service = worker_service(instance)
+    if service:
+        run(compose_cmd("--profile", service, "rm", "--stop", "--force", service))
 
 
-def start_cloud_duty(instance: dict[str, Any]) -> None:
-    if cloud_duty_track(instance) == "off":
+def start_worker(instance):
+    service = worker_service(instance)
+    if not service:
         return
+    role = worker_role(instance)
     values = read_env_file(ETC / "compose.env")
-    check_duty_config(instance, values)
-    task = values.get("ERPNEXT_TASK_API_TOKEN", "")
-    if (values.get("BIZHUB_CLOUD_DUTY_DESK_ENABLED") != "1"
-            or values.get("BIZHUB_DUTY_DESK_TRACK") != "agno_api"
-            or ":" not in task or task in (values.get("ERPNEXT_API_TOKEN"), values.get("ERPNEXT_READER_AGENT_API_TOKEN"))):
-        raise RuntimeError("cloud duty requires its dedicated task account")
-    _run_erpnext_bootstrap({"action": "verify_duty_access", "site": instance["erpnext_site"],
-                            "task_api_token": task}, redact=[task])
-    # Run only after the verified site is committed. A model outage must not
-    # cause a database restore after the worker has started processing duties.
-    result = run(compose_cmd(
-        "--profile", "cloud-duty", "up", "-d", "--no-deps", "--wait", "--wait-timeout", "180", "cloud-duty",
-    ), check=False)
-    if result.returncode or cloud_duty_status(instance)["status"] != "healthy":
-        raise RuntimeError("site is active but cloud duty failed health verification; check bizhubctl status")
+    site = instance["erpnext_site"]
+    if "worker" not in instance:
+        raise RuntimeError("upgrade the legacy task credential mapping before starting duty")
+    if role == "cloud_duty_desk":
+        if duty_paused():
+            return  # Keep the worker stopped, never block core recovery or a backup.
+        check_duty_config(instance, values)
+        task = values.get("ERPNEXT_TASK_API_TOKEN", "")
+        if (values.get("BIZHUB_CLOUD_DUTY_DESK_ENABLED") != "1"
+                or values.get("BIZHUB_DUTY_DESK_TRACK") != "agno_api"
+                or values.get("ERPNEXT_DUTY_TASK_USER") != "bizhub-task@" + site
+                or ":" not in task or task in (values.get("ERPNEXT_API_TOKEN"), values.get("ERPNEXT_READER_AGENT_API_TOKEN"))):
+            raise RuntimeError("cloud duty requires its dedicated task account")
+        credentials = {"task_api_token": task}
+    elif role in INGRESS_ROLES:
+        credentials = {"ingress_api_token": values["ERPNEXT_INGRESS_API_TOKEN"]}
+        if role == "generic_reader":
+            credentials["reader_api_token"] = values["BIZHUB_WORKER_READER_TOKEN"]
+    else:
+        credentials = {"api_token": values["BIZHUB_HEALTH_TOKEN"]}
+    _run_erpnext_bootstrap({"action": "verify_worker_access", "site": site, **credentials},
+                           redact=list(credentials.values()))
+    if service != "cloud-duty" or values["BIZHUB_DUTY_MODULE"] != "service_access":
+        # The native validator needs the exact container's environment and shared volume.
+        probe = run(compose_cmd("--profile", service, "run", "--rm", "-T", "--no-deps", "--entrypoint",
+                                "python", service, "-c", """
+import sys
+from backend import worker_main
+worker_main.initialize_runtime()
+worker_main.select_worker_loop_factories(sys.argv[1])
+""", role), check=False)
+        if probe.returncode:
+            raise RuntimeError(f"{role} refused startup, check site, identities, model channel and shared usage ledger")
+    # Start only after committing the verified site. Model outages cannot trigger a restore.
+    result = run(compose_cmd("--profile", service, "up", "-d", "--no-deps", "--wait",
+                             "--wait-timeout", "180", service), check=False)
+    if result.returncode or (service == "cloud-duty" and cloud_duty_status(instance)["status"] != "healthy"):
+        raise RuntimeError(f"site is active but {role} failed health verification, check bizhubctl status")
 
 
 def base_url_for_instance(instance: dict[str, Any]) -> str:
@@ -1182,13 +1322,18 @@ def bootstrap_erpnext_site(plan: dict[str, Any], admin_password: str) -> dict[st
 
 def save_identities(plan, result, secrets_values, ro_password):
     task = result.pop("task_api_token")
+    legacy = result.pop("legacy_identities", False)
+    ingress = None if legacy else result.pop("ingress_api_token")
     api_token = str(result.pop("api_token", "")).strip()
     reader_api_token = str(result.pop("reader_api_token", "")).strip()
     db_name = str(result.get("readonly_db_name") or "").strip()
     readonly_db_url = _build_readonly_db_url(db_name, ro_password)
-    if len({task, api_token, reader_api_token}) != 3 or not all(":" in t for t in (task, api_token, reader_api_token)):
+    credentials = (task, api_token, reader_api_token) + (() if legacy else (ingress,))
+    if len({t.partition(":")[0] for t in credentials}) != len(credentials) or not all(re.fullmatch("[^:]+:[^:]+", t) for t in credentials):
         raise RuntimeError("ERPNext bootstrap did not return valid API tokens")
     secrets_values["ERPNEXT_TASK_API_TOKEN"] = task
+    if not legacy:
+        secrets_values["ERPNEXT_INGRESS_API_TOKEN"] = ingress
     secrets_values["ERPNEXT_API_TOKEN"] = api_token
     secrets_values["ERPNEXT_READER_AGENT_API_TOKEN"] = reader_api_token
     secrets_values["ERPNEXT_DIRECTOR_AGENT_API_TOKEN"] = reader_api_token
@@ -1196,6 +1341,144 @@ def save_identities(plan, result, secrets_values, ro_password):
     write_secure(ETC / "secrets.env", format_env_file(secrets_values))
     write_compose_env(plan)
     return result
+
+
+def preview_version(tag):
+    match = re.fullmatch(r"v(\d+)\.(\d+)\.(\d+)-preview\.(\d+)", tag)
+    if not match:
+        raise ValueError("invalid installer version")
+    return tuple(map(int, match.groups()))
+
+
+def validate_manifest(data):
+    digest = r"sha256:[0-9a-f]{64}"
+    if (not isinstance(data, dict) or data.get("source_sha") != CORE_SOURCE_COMMIT
+            or not COMMIT_PATTERN.fullmatch(data["source_sha"])
+            or data.get("platform") != "linux/amd64" or data.get("profile_id") != "generic"
+            or not re.fullmatch(digest, data.get("registry_digest", ""))
+            or data.get("workers") != list(WORKERS) or data.get("reader_roles") != ["generic-reader"]
+            or preview_version(data["installer_min"]) > preview_version("v" + VERSION)):
+        raise ValueError("incompatible source, platform, profile, registry or installer version")
+    if (not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/\.github/workflows/erpnext-image\.yml@refs/heads/main",
+                         data.get("workflow_ref", ""))
+            or data["workflow_ref"].startswith(PUBLIC_REPOSITORY + "/")
+            or any(type(data.get(k)) is not int or data[k] <= 0 for k in ("github_run_id", "github_run_attempt"))):
+        raise ValueError("invalid build provenance")
+    for key, names, pattern in (
+        ("lock_digests", {"generic.lock.json", "package-lock.json", "requirements-tencent-live.lock"}, digest),
+        ("base_digests", {"EDGE_IMAGE", "ERP_BASE", "NODE_IMAGE", "PYTHON_IMAGE"}, r"[^\s]+@" + digest),
+        ("app_versions", {"bizhub_erp", "erpnext", "frappe", "hrms"}, r"[0-9][A-Za-z0-9.+-]*"),
+    ):
+        if set(data[key]) != names or not all(re.fullmatch(pattern, value) for value in data[key].values()):
+            raise ValueError(f"invalid manifest {key}")
+    names = {"erp", "runtime", "edge"}
+    if (set(IMAGE_BUNDLES) != names or len(data["images"]) != 3
+            or {image["name"] for image in data["images"]} != names):
+        raise ValueError("exactly three reviewed image archives required")
+    for image in data["images"]:
+        name = image["name"]
+        spec = IMAGE_BUNDLES[name]
+        if (image["archive"] != name + ".tar" or spec["tag"] != PINNED_IMAGES[name]
+                or not re.fullmatch("[0-9a-f]{64}", image["archive_sha256"])
+                or not all(re.fullmatch(digest, image[k]) for k in ("config_id", "oci_digest"))
+                or any(image[k] != spec[k] for k in ("archive_sha256", "config_id", "oci_digest"))
+                or spec["image_id"] not in (image["oci_digest"], image["config_id"])):
+            raise ValueError(f"unapproved image identity for {name}")
+
+
+def hosted_rehearsal(source):
+    return (os.getenv("GITHUB_ACTIONS") == "true" and os.getenv("RUNNER_ENVIRONMENT") == "github-hosted"
+            and os.getenv("GITHUB_REPOSITORY") == PUBLIC_REPOSITORY
+            and os.getenv("GITHUB_WORKFLOW_REF") == PUBLIC_REPOSITORY + "/.github/workflows/release-e2e.yml@" + os.getenv("GITHUB_REF", "")
+            and os.getenv("BIZHUB_E2E_COMMIT") == os.getenv("GITHUB_SHA") == source["commit"])
+
+
+def release_manifest(source):
+    root = repository_root()
+    path = root / "install/manifest.json"
+    if (VERSION == "0.8.0-preview.3" and CORE_SOURCE_COMMIT == PREVIEW3_SOURCE and not path.exists()
+            and REVIEWED_MANIFEST_SHA256 is None):
+        return None
+    rehearsal = source.get("rehearsal_only") and hosted_rehearsal(source)
+    if not REVIEWED_MANIFEST_SHA256 or (not rehearsal and source["release_tag"] != "v" + VERSION):
+        raise RuntimeError("a reviewed, signed fixed release is required for this image group")
+    if not rehearsal:
+        for subject in (root / "install/CHECKSUMS.sha256", path):
+            run(["gh", "attestation", "verify", str(subject), "--repo", PUBLIC_REPOSITORY,
+                 "--signer-workflow", PUBLIC_REPOSITORY + "/.github/workflows/release-e2e.yml",
+                 "--source-ref", "refs/tags/" + source["release_tag"], "--source-digest", source["commit"],
+                 "--deny-self-hosted-runners"])
+    raw = path.read_bytes()
+    if hashlib.sha256(raw).hexdigest() != REVIEWED_MANIFEST_SHA256:
+        raise RuntimeError("manifest differs from the reviewed build")
+    run([sys.executable, str(root / "scripts/verify_checksums.py")])
+    data = json.loads(raw)
+    validate_manifest(data)
+    return data
+
+
+def verify_oci_archive(path, spec):
+    """Verify the index, descriptor chain and all layer bytes before Docker import."""
+    if file_digest(path) != spec["archive_sha256"]:
+        raise ValueError("wrong archive SHA-256")
+    with tarfile.open(path) as archive:
+        def blob(desc, *, layer=False):
+            digest = desc["digest"]
+            if not re.fullmatch("sha256:[0-9a-f]{64}", digest):
+                raise ValueError("invalid OCI digest")
+            member = archive.getmember("blobs/" + digest.replace(":", "/"))
+            if not member.isfile() or member.size != desc["size"]:
+                raise ValueError("invalid OCI member")
+            with archive.extractfile(member) as stream:
+                if "sha256:" + hashlib.file_digest(stream, "sha256").hexdigest() != digest:
+                    raise ValueError("corrupt OCI blob")
+            if not layer:
+                return json.load(archive.extractfile(member))
+
+        entry, = json.load(archive.extractfile("index.json"))["manifests"]
+        if entry["digest"] != spec["oci_digest"]:
+            raise ValueError("wrong OCI manifest")
+        manifest = blob(entry)
+        if manifest["config"]["digest"] != spec["config_id"]:
+            raise ValueError("wrong OCI config")
+        config = blob(manifest["config"])
+        if (config["os"] != "linux" or config["architecture"] != "amd64"
+                or config["config"]["Labels"]["org.opencontainers.image.revision"] != CORE_SOURCE_COMMIT):
+            raise ValueError("wrong OCI source or platform")
+        for layer in manifest["layers"]:
+            blob(layer, layer=True)
+
+
+def load_manifest_images(manifest):
+    # Verify every archive before loading any member of this release group.
+    with tempfile.TemporaryDirectory(prefix="bizhub-images-") as directory:
+        for image in manifest["images"]:
+            spec = IMAGE_BUNDLES[image["name"]]
+            path = Path(directory) / image["archive"]
+            run(["curl", "-fsSL", "--retry", "3", "-o", str(path), spec["url"]])
+            verify_oci_archive(path, spec)
+        for image in manifest["images"]:
+            run(["docker", "load", "-i", str(Path(directory) / image["archive"])])
+    probe = run(["docker", "run", "--rm", "--pull", "never", "--network", "none", "--read-only",
+                 "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--tmpfs", "/tmp:nodev,nosuid,noexec",
+                 "-e", "BIZHUB_RUNTIME_PROFILE_ID=generic", "-e", "BIZHUB_RUN_BACKGROUND_LOOPS=0",
+                 "--entrypoint", "python", IMAGE_BUNDLES["runtime"]["image_id"], "-c", """
+import hashlib, json
+from pathlib import Path
+from backend import worker_main
+from backend.modules.platform.agent_runtime.agent_runtime_bindings import agent_runtime_bindings
+worker_main.initialize_runtime()
+def digest(path):
+    return "sha256:" + hashlib.sha256(Path(path).read_bytes()).hexdigest()
+print(json.dumps([digest("backend/profiles/generic.lock.json"),
+                  digest("backend/generated/generic_runtime_registry.v1.json"),
+                  sorted(worker_main.build_worker_loop_factories()), sorted(agent_runtime_bindings())]))
+"""])
+    if json.loads(probe.stdout.splitlines()[-1]) != [
+        manifest["lock_digests"]["generic.lock.json"], manifest["registry_digest"],
+        manifest["workers"], manifest["reader_roles"],
+    ]:
+        raise RuntimeError("installed runtime profile, worker or reader registry mismatch")
 
 
 def _bundled_image_verified(tag: str, expected_layer: str) -> bool:
@@ -1250,12 +1533,23 @@ def ensure_bundled_images(plan: dict[str, Any]) -> None:
 def prepare_images(plan):
     if plan["images"] != PINNED_IMAGES or plan["image_bundles"] != IMAGE_BUNDLES:
         raise RuntimeError("unverified release group")
-    ensure_bundled_images(plan)
+    if plan["source"].get("manifest_sha256") != REVIEWED_MANIFEST_SHA256:
+        raise RuntimeError("image manifest differs from approved plan")
+    manifest = release_manifest(plan["source"])
+    if manifest:
+        load_manifest_images(manifest)
+    else:
+        ensure_bundled_images(plan)
     ids = {}
     for key, ref in plan["images"].items():
         if key not in IMAGE_BUNDLES:
             run(["docker", "pull", ref])
         image = json.loads(run(["docker", "image", "inspect", ref]).stdout)[0]
+        if manifest and key in IMAGE_BUNDLES and (
+                image["Id"] != IMAGE_BUNDLES[key]["image_id"]
+                or image["Config"]["Labels"]["org.opencontainers.image.revision"] != CORE_SOURCE_COMMIT
+                or (image["Os"], image["Architecture"]) != ("linux", "amd64")):
+            raise RuntimeError(f"loaded image differs from approved {key} image")
         if key not in IMAGE_BUNDLES and not any(
             x.endswith("@" + ref.split("@")[1]) for x in image["RepoDigests"]
         ):
@@ -1295,12 +1589,57 @@ def volume(name):
     return root
 
 
+def preserve_legacy_usage(*, copy=False):
+    """Never shadow an existing sandbox ledger or infer how to merge two histories."""
+    rel = "data/agent-team/model-usage.json"
+    old = volume("cloud-duty-sandbox") / rel
+    shared = volume("runtime-data") / rel
+    if not old.exists():
+        return
+    if any(p.is_symlink() for file in (old, shared) for p in (file, file.parent, file.parent.parent)):
+        raise RuntimeError("unexpected link in usage history")
+    if shared.exists():
+        if file_digest(old) != file_digest(shared):
+            raise RuntimeError("two different usage ledgers require reconciliation before upgrade")
+    elif copy:
+        with shared.open("xb") as dest, old.open("rb") as source:
+            shutil.copyfileobj(source, dest)
+        os.chown(shared, 10001, 10001)
+        if file_digest(old) != file_digest(shared):
+            raise RuntimeError("usage ledger changed during transfer")
+
+
+def prepare_runtime_dirs():
+    for name in RUNTIME_VOLUMES:
+        root = volume(name)
+        subdirs = ("data", "runtime", "state", "data/agent-team") if name != "cloud-duty-state" else ()
+        for directory in (root, *(root / rel for rel in subdirs)):
+            if directory.is_symlink():
+                raise RuntimeError("unexpected link in runtime volume")
+            directory.mkdir(exist_ok=True)
+            os.chown(directory, 10001, 10001)
+            directory.chmod(0o750)
+
+
 def start_storage(plan, *, fresh=False):
     # Compose creates the named volumes before the first read-only mount.
     run(compose_cmd("--profile", "cloud-duty", "create", "--no-recreate", "db", "bizhub-runtime", "cloud-duty"))
     db = volume("db-data")
     if fresh and (any(db.iterdir()) or (volume("sites") / plan["instance"]["erpnext_site"]).exists()):
         raise RuntimeError("disaster recovery requires a new empty deployment")
+    cold = (not fresh and not current_state() and not any(db.iterdir())
+            and not (volume("sites") / plan["instance"]["erpnext_site"]).exists()
+            and not any(p.is_file() or p.is_symlink() for name in RUNTIME_VOLUMES for p in volume(name).rglob("*")))
+    prepare_runtime_dirs()
+    if not fresh and "worker" not in (current_state() or {}).get("instance", {}):
+        preserve_legacy_usage(copy=True)
+    if cold:
+        run(compose_cmd("run", "--rm", "--no-deps", "-T", "--user", "10001:10001", "--entrypoint",
+                        "python", "bizhub-runtime", "-c", """
+from backend.modules.platform.agent_runtime import agent_model_routing
+if hasattr(agent_model_routing, "initialize_usage"):
+    agent_model_routing.initialize_usage()
+"""))
     if not (db / "mysql").exists():
         with tempfile.TemporaryDirectory(dir=ETC) as tmp:
             secret = Path(tmp) / "root"
@@ -1317,14 +1656,11 @@ def start_storage(plan, *, fresh=False):
     run(compose_cmd("up", "-d", "db", "redis-cache", "redis-queue"))
     wait_db_healthy()
     run(compose_cmd("run", "--rm", "-T", "--no-deps", "erp-configurator"))
-    for name in RUNTIME_VOLUMES:
-        root = volume(name)
-        os.chown(root, 10001, 10001)
-        root.chmod(0o750)
     run(compose_cmd("--profile", "cloud-duty", "run", "--rm", "--no-deps", "-T", "--entrypoint", "python",
                     "cloud-duty", "-c", """
 import os, pathlib, tempfile
-for directory in ('/var/lib/bizhub-runtime', '/var/lib/bizhub-runtime/state'):
+for rel in ("data", "runtime", "state", "data/agent-team"):
+    directory = pathlib.Path("/var/lib/bizhub-runtime") / rel
     with tempfile.TemporaryDirectory(dir=directory) as tmp:
         f = pathlib.Path(tmp) / 'write'
         f.write_text('probe')
@@ -1336,7 +1672,7 @@ for directory in ('/var/lib/bizhub-runtime', '/var/lib/bizhub-runtime/state'):
 def verify_unchanged_plan(plan: dict[str, Any]) -> dict[str, Any]:
     health = wait_healthy(plan)
     resources = require_container_resources(plan["instance"])
-    start_cloud_duty(plan["instance"])
+    start_worker(plan["instance"])
     return {"status": "no_op", "plan_hash": plan["plan_hash"], "health": health, "resources": resources}
 
 
@@ -1355,14 +1691,14 @@ def install(args: argparse.Namespace) -> dict[str, Any]:
     publish("backup", {"status": "unverified", "gap": "unknown", "recovery_point": None})
     ids = prepare_images(plan)
     plan["deployment"] = stage_programs()
-    check_duty_support(plan)
+    check_worker_support(plan)
     if not (ETC / "company.json").exists():
         write_secure(ETC / "company.json", canonical(plan["company_profile"]) + b"\n")
     elif json.loads((ETC / "company.json").read_text(encoding="utf-8")) != plan["company_profile"]:
         raise RuntimeError("existing company profile differs from the approved plan")
 
     if state:
-        stop_cloud_duty(state["instance"])
+        stop_worker(state["instance"])
     write_compose_env(plan)
     start_storage(plan)
 
@@ -1403,7 +1739,7 @@ def install(args: argparse.Namespace) -> dict[str, Any]:
         state["site_bootstrap"] = bootstrap_info
     write_state(state)
     publish("access", {"expires": 0, "synthetic": state["synthetic"]})
-    start_cloud_duty(state["instance"])
+    start_worker(state["instance"])
     return {
         "status": "installed",
         "plan_hash": plan["plan_hash"],
@@ -1417,14 +1753,14 @@ RUNTIME_VOLUMES = ("runtime-data", "cloud-duty-sandbox", "cloud-duty-state")
 WRITERS = ("bizhub-edge", "erp-frontend", "erp-scheduler", "erp-worker", "erp-websocket",
            "bizhub-runtime", "erp-backend")
 PERSISTENT = {"supervisor_team.db", "model-usage.json", "model-routes.json", "watermarks.json",
-              "pending.json", "checkpoints.json", "budgets.json", "connectors.json"}
+              "cloud_duty_worker_status.json", "pending.json", "checkpoints.json", "budgets.json", "connectors.json"}
 
 
 def installed():
     state = current_state()
     if not state or state.get("status") != "installed":
         raise RuntimeError("active installation required; restricted sites need forward repair")
-    cloud_duty_track(state["instance"])
+    worker_role(state["instance"])
     return state
 
 
@@ -1457,12 +1793,13 @@ def closed_window(state):
         if status["Status"] != "exited" or status["OOMKilled"] or status["ExitCode"] == 137:
             raise RuntimeError(f"writer did not drain cleanly: {service} ({status['Status']}, exit {status['ExitCode']})")
         proof.append((info["Id"], status["StartedAt"], status["FinishedAt"]))
-    duty = run(["docker", "ps", "-aq", "--no-trunc", "--filter", "name=^/bizhub-cloud-duty$"]).stdout.strip()
-    if duty:
-        status = inspect_container(duty)["State"]
-        if status["Status"] not in ("exited", "created"):
-            raise RuntimeError("cloud duty still active")
-        proof.append((duty, status["StartedAt"], status["FinishedAt"]))
+    for service in ("cloud-duty", "generic-worker"):
+        worker = run(["docker", "ps", "-aq", "--no-trunc", "--filter", f"name=^/bizhub-{service}$"]).stdout.strip()
+        if worker:
+            status = inspect_container(worker)["State"]
+            if status["Status"] not in ("exited", "created"):
+                raise RuntimeError(f"{service} still active")
+            proof.append((worker, status["StartedAt"], status["FinishedAt"]))
     active = run(["docker", "ps", "--filter", f"network={COMPOSE_PROJECT}_bizhub_net",
                   "--format", "{{.Names}}"]).stdout.splitlines()
     if set(active) != {"bizhub-db", "bizhub-redis-cache", "bizhub-redis-queue"}:
@@ -1479,10 +1816,11 @@ def freeze(state):
     # SIGINT is handled by Python even on older deployments where bench
     # itself was PID 1. Never accept a forced kill as evidence of a drain.
     run(["docker", "stop", "--signal", "SIGINT", "-t", "130", "bizhub-erp-scheduler"])
-    if container_running(CLOUD_DUTY_CONTAINER):
-        run(compose_cmd("--profile", "cloud-duty", "stop", "-t", "620", "cloud-duty"))
-        if inspect_container(CLOUD_DUTY_CONTAINER)["State"]["ExitCode"] == 137:
-            raise RuntimeError("duty drain timed out")
+    for service in ("cloud-duty", "generic-worker"):
+        if container_running("bizhub-" + service):
+            run(compose_cmd("--profile", service, "stop", "-t", "620", service))
+            if inspect_container("bizhub-" + service)["State"]["ExitCode"] == 137:
+                raise RuntimeError(f"{service} drain timed out")
     run(compose_cmd("stop", "-t", "130", "bizhub-runtime", "erp-frontend", "erp-websocket", "erp-worker"))
     run(compose_cmd("stop", "-t", "130", "erp-backend"))
     maintenance(state, True)
@@ -1760,7 +2098,7 @@ def resume(state, *, paused=False):
     if not paused:
         publish("access", {"expires": state.get("expires", 0) if state.get("mode") == "live" else 0,
                            "synthetic": state.get("synthetic", False) and state.get("mode") == "sample"})
-        start_cloud_duty(state["instance"])
+        start_worker(state["instance"])
 
 
 def backup_instance(args):
@@ -1806,9 +2144,11 @@ def restore_instance(args):
     expected = "restore:" + plan["plan_hash"] + ":" + args.snapshot
     if not secrets.compare_digest(expected, args.approve):
         raise RuntimeError("independent recovery approval required")
+    if plan["source"].get("rehearsal_only") and not args.rehearsal:
+        raise RuntimeError("unsigned rehearsal only supports synthetic restore")
     if current_state() or (ETC / "company.json").exists() or (ETC / "secrets.env").exists():
         raise RuntimeError("only an empty recovery target is accepted")
-    if cloud_duty_track(plan["instance"]) != "off":
+    if worker_service(plan["instance"]):
         raise RuntimeError("recovery must have consumption disabled")
     ensure_directories()
     publish("access", {"expires": 0})
@@ -1861,6 +2201,8 @@ def restore_instance(args):
 
 
 def accept_drill(state, proof_id):
+    if state["source"].get("rehearsal_only"):
+        raise RuntimeError("an unsigned rehearsal cannot be activated")
     env = restic_env(False)
     point = state["backup"]
     if point["rehearsal"] or point["repository"] != remote_id(env):
@@ -1882,7 +2224,8 @@ def accept_drill(state, proof_id):
 
 def promote_recovery(args):
     state = current_state()
-    if not state or state["status"] != "recovered_paused" or state.get("rehearsal", True):
+    if (not state or state["status"] != "recovered_paused" or state.get("rehearsal", True)
+            or state["source"].get("rehearsal_only")):
         raise RuntimeError("only verified independent disaster recovery can be promoted")
     expected = f"promote-fenced-reconciled:{state['plan_hash']}:{state['restored_from']}"
     if args.approve != expected or remote_id(restic_env(False)) != state["repository"]:
@@ -1893,6 +2236,8 @@ def promote_recovery(args):
     if expires <= time.time():
         raise RuntimeError("recovery point expired; review the gap before resuming")
     evidence(state)
+    if not read_env_file(ETC / "secrets.env").get("ERPNEXT_INGRESS_API_TOKEN"):
+        provision(state)
     state.update(status="installed", mode="live", expires=expires, gap="operator reconciled")
     company = state["company_profile"]
     company["authority_epoch"] += 1
@@ -1917,7 +2262,7 @@ def restart_instance(args):
         accept_drill(state, args.accept_drill)
     else:
         require_confirmation(state, args.approve)
-    check_duty_support(state)
+    check_worker_support(state)
     freeze(state)
     resume(state)
     return {"status": "restarted", "health": state["health"], "mode": state["mode"]}
@@ -1962,7 +2307,7 @@ def update_instance(args):
             or previous.get("operator", operator_name(plan)) != operator_name(plan)):
         raise RuntimeError("site and login identity cannot change in an update")
     ids = prepare_images(plan)
-    check_duty_support(plan)
+    check_worker_support(plan)
     deployment = stage_programs()
     legacy = not previous.get("image_ids")
     if legacy:
@@ -1975,6 +2320,8 @@ def update_instance(args):
         write_compose_env(previous)
         run(compose_cmd("--profile", "cloud-duty", "create", "--no-recreate", "cloud-duty"))
     run(compose_cmd("config", "--quiet"))
+    if "worker" not in previous["instance"]:
+        preserve_legacy_usage()
     window = freeze(previous)
     with tempfile.TemporaryDirectory(dir=BACKUPS) as tmp:
         stage = Path(tmp)
@@ -1995,6 +2342,8 @@ def update_instance(args):
                 # the old DB container without its original initialization secrets.
                 start_storage(candidate)
                 candidate["retire_legacy_gateway"] = True
+            else:
+                prepare_runtime_dirs()
             provision(candidate)
             candidate.pop("retire_legacy_gateway", None)
             if evidence(candidate)["schema"] != point["schema"]:
@@ -2009,10 +2358,12 @@ def update_instance(args):
             resume(previous)
             raise RuntimeError("upgrade interrupted; unchanged frozen recovery point verified and restored") from cause
         # Leaving this block permanently ends eligibility for automatic restore.
+        if "worker" not in previous["instance"]:
+            preserve_legacy_usage(copy=True)
         if transition == "identity_enrichment":
             write_secure(ETC / "company.json", canonical(plan["company_profile"]) + b"\n")
-        if cloud_duty_track(candidate["instance"]) == "off":
-            stop_cloud_duty(previous["instance"])
+        if worker_service(candidate["instance"]) != worker_service(previous["instance"]):
+            stop_worker(previous["instance"])
         resume(candidate)
     return {"status": "updated", "health": candidate["health"], "resources": candidate["resources"],
             "company_profile_transition": transition}
@@ -2029,6 +2380,7 @@ def rollback_instance(args):
                  "instance": point["instance"], "deployment": point["deployment"],
                  "rolled_back_from": current["plan_hash"]}
     candidate.pop("rollback_point")
+    check_worker_support(candidate)
     freeze(current)
     if (evidence(current)["schema"] != point["schema"]
             or point["images"]["erp"] != current["images"]["erp"]
@@ -2037,8 +2389,7 @@ def rollback_instance(args):
     for key, ref in point["images"].items():
         if json.loads(run(["docker", "image", "inspect", ref]).stdout)[0]["Id"] != point["image_ids"][key]:
             raise RuntimeError("previous program identity unavailable; restricted for forward repair")
-    check_duty_support(candidate)
-    stop_cloud_duty(current["instance"])
+    stop_worker(current["instance"])
     resume(candidate)
     return {"status": "rolled_back", "plan_hash": candidate["plan_hash"], "health": candidate["health"],
             "resources": candidate["resources"]}
@@ -2053,8 +2404,8 @@ def uninstall(args: argparse.Namespace) -> dict[str, Any]:
     if not secrets.compare_digest(expected, supplied):
         raise RuntimeError("uninstall confirmation did not match")
     if (ETC / "compose.env").is_file():
-        stop_cloud_duty(state["instance"])
-        run(compose_cmd("--profile", "cloud-duty", "down", "--remove-orphans"))
+        stop_worker(state["instance"])
+        run(compose_cmd("--profile", "*", "down", "--remove-orphans"))
     else:
         for service in reversed(required_services(state["instance"])):
             name = service if service.startswith("bizhub-") else f"bizhub-{service}"
@@ -2104,7 +2455,9 @@ def parser() -> argparse.ArgumentParser:
     )
     plan.add_argument("--cpu-millicores", type=int, default=1000)
     plan.add_argument("--pids-limit", type=int, default=256)
-    plan.add_argument(
+    worker = plan.add_mutually_exclusive_group()
+    worker.add_argument("--worker", choices=("off", *WORKERS), help="one registered generic worker, initially off")
+    worker.add_argument(
         "--cloud-duty", nargs="?", const="agno_api", choices=CLOUD_DUTY_TRACKS,
         help="enable automatic duty (default track agno_api) or turn it off; omission keeps the installed setting, initially off",
     )

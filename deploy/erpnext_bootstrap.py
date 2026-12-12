@@ -259,20 +259,30 @@ def service_accounts(spec, *, provision):
         identities = (
             ("bizhub-readonly", "BizHub 只读查询", READABLE, "reader_api_token"),
             ("bizhub-task", "BizHub 任务服务", ("ToDo", "Comment"), "task_api_token"),
+            ("bizhub-ingress", "BizHub 收件服务", ("Communication",), "ingress_api_token"),
             ("bizhub-gateway", "BizHub 身份核验", ("User",), "api_token"),
         )
         for slug, role, tables, key in identities:
             email = f"{slug}@{site}"
-            if provision:
+            if spec.get("action") == "rekey" and key == "ingress_api_token" and not frappe.db.exists("User", email):
+                # Restore must preserve the original role/permission rows. Provision
+                # this new identity only after a verified recovery is promoted.
+                result["legacy_identities"] = True
+                continue
+            if provision and spec.get("action") != "rekey":
                 if not frappe.db.exists("Role", role):
                     frappe.get_doc({"doctype": "Role", "role_name": role, "desk_access": 1}).insert()
                 for table in tables:
                     if not frappe.db.exists("Custom DocPerm", {"parent": table, "role": role}):
                         add_permission(table, role)
-                        if table == "ToDo":
+                        if key == "ingress_api_token":
                             update_permission_property(table, role, 0, "write", 1)
-                        if table == "Comment":
                             update_permission_property(table, role, 0, "create", 1)
+                    if key == "task_api_token":
+                        # Revoke both legacy grants on upgrades as well as clean installs.
+                        for grant in ("create", "write"):
+                            if frappe.db.get_value("Custom DocPerm", {"parent": table, "role": role}, grant):
+                                update_permission_property(table, role, 0, grant, 0)
                 if not frappe.db.exists("User", email):
                     frappe.get_doc({"doctype": "User", "email": email, "first_name": slug,
                                     "username": slug, "user_type": "System User", "enabled": 1,
@@ -315,8 +325,8 @@ def service_accounts(spec, *, provision):
             token = f"{doc.api_key}:{secret}"
             if provision:
                 result[key] = token
-            elif key == "task_api_token" and not secrets.compare_digest(token, spec[key]):
-                raise RuntimeError("wrong task credentials")
+            elif key in spec and not secrets.compare_digest(token, spec[key]):
+                raise RuntimeError("wrong service credentials")
         if provision:
             frappe.db.commit()
         return result
@@ -372,7 +382,9 @@ def evidence(spec):
                     with path.open("rb") as f:
                         files[str(path.relative_to(SITES_DIR / site))] = hashlib.file_digest(f, "sha256").hexdigest()
         if spec.get("decrypt"):
-            for slug in ("bizhub-task", "bizhub-readonly", "bizhub-gateway"):
+            for slug in ("bizhub-task", "bizhub-readonly", "bizhub-gateway", "bizhub-ingress"):
+                if slug == "bizhub-ingress" and not frappe.db.exists("User", f"{slug}@{site}"):
+                    continue  # Pre-upgrade recovery point without this identity.
                 if not get_decrypted_password("User", f"{slug}@{site}", fieldname="api_secret"):
                     raise RuntimeError("unreadable service credential")
         columns = frappe.db.sql("SELECT TABLE_NAME,COLUMN_NAME,COLUMN_TYPE,IS_NULLABLE,COLUMN_DEFAULT "
@@ -652,7 +664,7 @@ finally:
 
 def main() -> int:
     spec = json.loads(sys.stdin.read())
-    if spec.get("action") == "verify_duty_access":
+    if spec.get("action") == "verify_worker_access":
         result = service_accounts(spec, provision=False)
     elif spec.get("action") == "evidence":
         result = evidence(spec)

@@ -23,11 +23,16 @@ on:
         default: ""
 
 permissions:
-  contents: write
+  contents: read
+
+env:
+  RELEASE_TAG: ${{ inputs.release_tag || (github.event_name == 'push' && github.ref_name) || '' }}
 
 jobs:
   ubuntu-release:
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    env:
+      BIZHUB_E2E_COMMIT: ${{ github.sha }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -47,7 +52,7 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
-          ref: ${{ inputs.release_tag || (github.event_name == 'push' && github.ref_name) || '' }}
+          ref: ${{ github.sha }}
           fetch-depth: 0
           path: release
 
@@ -60,8 +65,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          release_tag="${{ inputs.release_tag || (github.event_name == 'push' && github.ref_name) || '' }}"
+          release_tag="$RELEASE_TAG"
           if [[ -n "$release_tag" ]]; then
+            test "$GITHUB_REF" = "refs/tags/$release_tag"
             test "$(git -C release describe --exact-match --tags HEAD)" = "$release_tag"
             test "$release_tag" = "v$(jq -r .version release/plugins/bizhub-core/.codex-plugin/plugin.json)"
           fi
@@ -77,7 +83,7 @@ jobs:
           set -euo pipefail
           plugin_path="$PWD/release/plugins/bizhub-core"
           release_version="$(jq -r .version "$plugin_path/.codex-plugin/plugin.json")"
-          release_tag="${{ inputs.release_tag || (github.event_name == 'push' && github.ref_name) || '' }}"
+          release_tag="$RELEASE_TAG"
           if [[ -n "$release_tag" ]]; then
             release_version="${release_tag#v}"
             test "$release_tag" = "v$(jq -r .version "$plugin_path/.codex-plugin/plugin.json")"
@@ -102,7 +108,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          release_tag="${{ inputs.release_tag || (github.event_name == 'push' && github.ref_name) || '' }}"
+          release_tag="$RELEASE_TAG"
           if [[ -z "$release_tag" ]]; then
             export BIZHUB_ALLOW_UNRELEASED_COMMIT=1
             echo "allow_unreleased=1" >> "$GITHUB_OUTPUT"
@@ -146,6 +152,58 @@ jobs:
             --plan-hash "${{ steps.plan.outputs.plan_hash }}" \
             --instance-url "http://${{ steps.plan.outputs.runner_ip }}:8080"
 
+  # Only the fixed public tag can produce public provenance. Private build
+  # workflow_ref/run/attempt/source_sha stay untouched inside the reviewed manifest.
+  attest-release:
+    needs: ubuntu-release
+    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.release_tag != '')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Require the reviewed public tag and regenerate its checksums
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REF" = "refs/tags/$RELEASE_TAG"
+          test "$RELEASE_TAG" = "v$(jq -r .version plugins/bizhub-core/.codex-plugin/plugin.json)"
+          test -s install/manifest.json
+          python3 scripts/update_checksums.py
+          git diff --exit-code -- install/CHECKSUMS.sha256
+          python3 scripts/verify_checksums.py
+          python3 - <<'PYTHON'
+          import json, runpy
+          from pathlib import Path
+          cli = runpy.run_path("bizhubctl")
+          path = Path("install/manifest.json")
+          if cli["file_digest"](path) != cli["REVIEWED_MANIFEST_SHA256"]:
+              raise SystemExit("unreviewed manifest")
+          cli["validate_manifest"](json.loads(path.read_bytes()))
+          PYTHON
+      - name: Attest public installer checksums and image manifest
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: |
+            install/CHECKSUMS.sha256
+            install/manifest.json
+          create-storage-record: false
+
+      - name: Verify both public subjects before publishing
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for subject in install/CHECKSUMS.sha256 install/manifest.json; do
+            gh attestation verify "$subject" --repo "$GITHUB_REPOSITORY" \
+              --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release-e2e.yml" \
+              --source-ref "$GITHUB_REF" --source-digest "$GITHUB_SHA" --deny-self-hosted-runners
+          done
+
       - name: Publish the verified preview release
         if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.release_tag != '')
         env:
@@ -153,9 +211,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          release_tag="${{ inputs.release_tag || github.ref_name }}"
+          release_tag="$RELEASE_TAG"
           release_version="${release_tag#v}"
-          test "$release_tag" = "v$(jq -r .version release/plugins/bizhub-core/.codex-plugin/plugin.json)"
+          test "$release_tag" = "v$(jq -r .version plugins/bizhub-core/.codex-plugin/plugin.json)"
           if ! gh release view "$release_tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release create "$release_tag" \
               --repo "$GITHUB_REPOSITORY" \
