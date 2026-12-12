@@ -7,6 +7,7 @@ import argparse
 import base64
 import re
 import tempfile
+import time
 from contextlib import contextmanager
 from unittest.mock import patch
 from importlib.machinery import SourceFileLoader
@@ -637,6 +638,34 @@ def sample_edge():
             os.setns(original.fileno())
 
 
+@contextmanager
+def synthetic_task_backend(cli, site):
+    """An unpublished backend with a test-only lease. The installed site remains restricted."""
+    with tempfile.TemporaryDirectory() as tmp:
+        status = Path(tmp)
+        status.chmod(0o755)
+        lease = status / "access.json"
+        lease.write_text(json.dumps({"expires": time.time() + 180}))
+        lease.chmod(0o644)
+        name = "bizhub-e2e-tasks"
+        run(cli.compose_cmd("run", "--rm", "-d", "--no-deps", "--name", name,
+                            "-v", f"{status}:/run/bizhub:ro", "erp-backend"))
+        try:
+            address = cli.internal_url(name, 8000)
+            for _ in range(60):
+                try:
+                    if cli.http_get_json(address + "/api/method/ping", headers={"Host": site}, timeout=2)[0] == 200:
+                        break
+                except OSError:
+                    pass
+                time.sleep(1)
+            else:
+                raise RuntimeError("synthetic task backend unavailable")
+            yield address
+        finally:
+            run(["docker", "stop", name])
+
+
 def check_scopes(cli, api, site, company, flow, public, *, recovered=False):
     if not recovered:
         api.create_doc("Company", {"company_name": "Other Synthetic Company", "abbr": "OTH",
@@ -649,14 +678,17 @@ def check_scopes(cli, api, site, company, flow, public, *, recovered=False):
     auth = cli.read_env_file(cli.ETC / "secrets.env")
     reader = auth["ERPNEXT_READER_AGENT_API_TOKEN"]
     task = auth["ERPNEXT_TASK_API_TOKEN"]
-    assert len({reader, task, auth["ERPNEXT_API_TOKEN"]}) == 3
+    ingress = auth["ERPNEXT_INGRESS_API_TOKEN"]
+    assert len({t.split(":")[0] for t in (reader, task, ingress, auth["ERPNEXT_API_TOKEN"])}) == 4
     assert "ROOT_PASSWORD" not in json.dumps([cli.inspect_container(n)["Config"]["Env"]
                                              for n in ("bizhub-db", "bizhub-erp-backend", "bizhub-runtime")])
 
+    task_base = None
+
     def request(path, data, token, method="POST"):
         outside = path.endswith("/mcp") and not recovered
-        req = Request((public if outside else api.base) + path, data=json.dumps(data).encode() if data else None, method=method,
-                      headers={"Authorization": "token " + token, "Content-Type": "application/json",
+        req = Request((public if outside else task_base or api.base) + path, data=json.dumps(data).encode() if data else None, method=method,
+                      headers={**({"Host": site} if task_base else {}), "Authorization": "token " + token, "Content-Type": "application/json",
                                "Accept": "application/json, text/event-stream", "X-BizHub-Request": "1"})
         # The public listener is in the host network, separate from the internal fixture client.
         with open("/proc/self/ns/net", "rb", buffering=0) as edge, open("/proc/1/ns/net", "rb", buffering=0) as host:
@@ -715,19 +747,56 @@ def check_scopes(cli, api, site, company, flow, public, *, recovered=False):
     assigned = api.create_doc("ToDo", {"description": "Synthetic assigned", "allocated_to": "bizhub-task@" + site})
     other = api.create_doc("ToDo", {"description": "Synthetic private"})
     comment = {"reference_doctype": "ToDo", "reference_name": assigned["name"], "content": "task note"}
-    assert request("/api/resource/Comment", comment, task)[0] == 200
-    envelope = {"actions": [{"op": "comment", "doctype": "ToDo", "name": assigned["name"],
-                             "note": "synthetic duty action"}], "preview": False}
-    operation = "/api/method/bizhub_erp.ledger_apply.apply"
-    assert request(operation, {"payload": json.dumps(envelope)}, task)[0] == 403
-    envelope["actions"][0]["op"] = "submit"
-    assert request(operation, {"payload": json.dumps(envelope)}, task)[0] == 403
-    assert request("/api/resource/Comment", {**comment, "reference_name": other["name"]}, task)[0] == 403
-    code, payload = request("/api/resource/Comment?fields=%5B%22content%22%5D", None, task, "GET")
-    assert code == 200 and "task note" in json.dumps(payload) and "synthetic duty action" not in json.dumps(payload)
-    assert request("/api/resource/ToDo/" + assigned["name"], {"status": "Closed"}, task, "PUT")[0] == 200
-    assert request("/api/resource/Stock%20Entry", create, task)[0] == 403
-    assert request("/api/resource/Comment", comment, reader)[0] == 403
+    assert request("/api/resource/Comment", comment, task)[0] == 403
+    assert request("/api/resource/Stock%20Entry", create, ingress)[0] == 403
+    assert request("/api/resource/Communication", None, ingress, "GET")[0] == 403
+    user = "bizhub-task@" + site
+    comment.update(comment_email=user, comment_by=user)
+    add = "/api/method/frappe.desk.form.utils.add_comment"
+    assert request(add, comment, task)[0] == 403
+    with synthetic_task_backend(cli, site) as task_base:
+        assert request(add, comment, task)[0] == 200
+        assert request(add, {**comment, "reference_name": other["name"]}, task)[0] == 403
+        listing = "/api/method/frappe.client.get_list"
+        code, payload = request(listing, {"doctype": "ToDo", "fields": ["name", "status", "modified"],
+                                          "order_by": "creation asc, name asc", "limit_page_length": 20}, task)
+        assert code == 200 and [t["name"] for t in payload["message"]] == [assigned["name"]]
+        from html import escape, unescape
+        version = payload["message"][0]["modified"]
+        for action in ("claim", "ask", "note", "owner"):
+            meta = dict(t=action, id=secrets.token_hex(16), at=datetime.now(timezone.utc).isoformat(), version=version)
+            marker = escape(json.dumps(meta), quote=True)
+            content = f'<p data-bizhub-duty-tag="{action}" data-bizhub-duty="{marker}">Synthetic {action}</p>'
+            status, saved = request(add, {**comment, "content": content}, task)
+            if action == "owner":
+                assert status == 403
+                continue
+            assert status == 200
+            code, payload = request(listing, {"doctype": "Comment", "fields": ["name", "content", "reference_name"],
+                                              "filters": [["name", "=", saved["message"]["name"]]]}, task)
+            assert code == 200 and len(payload["message"]) == 1
+            row = payload["message"][0]
+            assert row["reference_name"] == assigned["name"] and meta["id"] in unescape(row["content"])
+        code, payload = request(listing, {"doctype": "Comment", "fields": ["owner", "content", "reference_name"],
+                                          "filters": [["owner", "=", user]], "order_by": "creation desc",
+                                          "limit_page_length": 1}, task)
+        assert code == 200 and payload["message"][0]["reference_name"] == assigned["name"]
+        envelope = {"actions": [{"op": "comment", "doctype": "ToDo", "name": assigned["name"],
+                                 "note": "synthetic duty action"}], "preview": False}
+        operation = "/api/method/bizhub_erp.ledger_apply.apply"
+        assert request(operation, {"payload": json.dumps(envelope)}, task)[0] == 403
+        envelope["actions"][0]["op"] = "submit"
+        assert request(operation, {"payload": json.dumps(envelope)}, task)[0] == 403
+        assert request("/api/resource/Comment", {**comment, "reference_name": other["name"]}, task)[0] == 403
+        code, payload = request("/api/resource/Comment?fields=%5B%22content%22%5D", None, task, "GET")
+        assert code == 200 and "task note" in json.dumps(payload) and "synthetic duty action" not in json.dumps(payload)
+        assert request("/api/resource/ToDo/" + assigned["name"], {"status": "Closed"}, task, "PUT")[0] == 403
+        closed = api.create_doc("ToDo", {"description": "Synthetic closed", "allocated_to": user})
+        api.call("/api/resource/ToDo/" + closed["name"], {"status": "Closed"}, method="PUT")
+        assert request(add, {**comment, "reference_name": closed["name"]}, task)[0] == 403
+        assert request("/api/resource/ToDo/" + closed["name"], None, task, "GET")[0] == 403
+        assert request("/api/resource/Stock%20Entry", create, task)[0] == 403
+        assert request("/api/resource/Comment", comment, reader)[0] == 403
     return assigned["name"]
 
 
@@ -842,6 +911,13 @@ def main() -> None:
     cli = module_from_spec(spec_from_loader(loader.name, loader))
     loader.exec_module(cli)
     assert cli.current_state()["mode"] == "sample"
+    for rel in ("data", "runtime", "state", "data/agent-team"):
+        directory = cli.volume("runtime-data") / rel
+        assert (directory.stat().st_uid, directory.stat().st_gid) == (10001, 10001)
+    env = dict(item.split("=", 1) for item in cli.inspect_container("bizhub-runtime")["Config"]["Env"])
+    assert env["BIZHUB_RUNTIME_PROFILE_ID"] == "generic" and env["BIZHUB_RUN_BACKGROUND_LOOPS"] == "0"
+    assert json.loads(env["BIZHUB_GENERIC_LIMITS"]) == cli.generic_limits("off")
+    assert not cli.container_running("bizhub-generic-worker")
     try:
         ErpApi(args.instance_url, admin_user, password)
     except AssertionError as exc:
@@ -931,22 +1007,42 @@ def main() -> None:
     run([str(args.repo / "bizhubctl"), "update", "--plan", str(update_plan), "--approve", duty_hash])
     assert cli.cloud_duty_status(cli.installed()["instance"])["status"] == "healthy"
     duty_env = cli.inspect_container("bizhub-cloud-duty")["Config"]["Env"]
-    assert not any("READONLY_DB" in item or "ROOT_PASSWORD" in item or "ACP_" in item for item in duty_env)
-    run(["docker", "exec", "bizhub-cloud-duty", "python", "-c", """
-import asyncio, sys
+    assert not any("DB_URL" in item or "ROOT_PASSWORD" in item or "ACP_" in item for item in duty_env)
+    env = dict(item.split("=", 1) for item in duty_env)
+    assert not {"ERPNEXT_API_TOKEN", "ERPNEXT_READER_AGENT_API_TOKEN", "ERPNEXT_DIRECTOR_AGENT_API_TOKEN",
+                "ERPNEXT_INGRESS_API_TOKEN"} & env.keys()
+    assert env["ERPNEXT_DUTY_TASK_USER"] == "bizhub-task@" + site
+    assert env["ERPNEXT_DUTY_TASK_API_TOKEN"] == config["ERPNEXT_TASK_API_TOKEN"]
+    assert json.loads(env["BIZHUB_GENERIC_LIMITS"]) == cli.generic_limits("cloud_duty_desk")
+    with sample_edge() as base:
+        api = ErpApi(base, admin_user, password)
+        assigned = api.create_doc("ToDo", {"description": "Synthetic worker round trip",
+                                            "allocated_to": "bizhub-task@" + site})["name"]
+    with synthetic_task_backend(cli, site) as address:
+        run(["docker", "exec", "-e", "ERPNEXT_BASE_URL=" + address, "bizhub-cloud-duty", "python", "-c", """
+import asyncio, os, sys
 from backend import worker_main as worker
-from backend.modules.platform.operations.erpnext_client import ErpClient
-from service_access import record_note
 async def exercise():
     worker.initialize_runtime()
-    erp = ErpClient.from_settings()
+    if sys.argv[3] == "native":
+        from backend.modules.platform.message_operations.duty_todo_store import assigned_task
+        claim = await assigned_task("next", task_id=sys.argv[1])
+        assert claim["status"] == "claimed"
+        result = await assigned_task("note", task_id=sys.argv[1], claim_token=claim["claim_token"],
+                                     note="Synthetic comment from the duty process")
+        assert result["status"] == "recorded" and result["comment"]
+        return
+    from backend.modules.platform.operations.erpnext_client import ErpClient
+    from service_access import record_note
+    erp = ErpClient(base_url=os.environ["ERPNEXT_BASE_URL"], site=os.environ["ERPNEXT_SITE"],
+                    token=os.environ["ERPNEXT_DUTY_TASK_API_TOKEN"])
     try:
         assert await erp.read_method("frappe.auth.get_logged_user") == sys.argv[2]
         await record_note(erp, sys.argv[1], "Synthetic comment from the duty process")
     finally:
         await erp.close()
 asyncio.run(exercise())
-""", assigned, "bizhub-task@" + site])
+""", assigned, "bizhub-task@" + site, "native" if cli.REVIEWED_MANIFEST_SHA256 else "legacy"])
     print("API duty healthy, assigned comment written and read back (no live provider call)", flush=True)
     run([str(args.repo / "bizhubctl"), "update", "--plan", str(args.plan), "--approve", args.plan_hash])
     run(["apt-get", "-qq", "update"])
@@ -1000,7 +1096,7 @@ with sqlite3.connect(root/'supervisor_team.db') as db:
     previous_tokens = cli.read_env_file(cli.ETC / "secrets.env")
     cli.ETC = target / "etc/bizhub"
     new_tokens = cli.read_env_file(cli.ETC / "secrets.env")
-    for name in ("ERPNEXT_TASK_API_TOKEN", "ERPNEXT_READER_AGENT_API_TOKEN", "ERPNEXT_API_TOKEN"):
+    for name in ("ERPNEXT_TASK_API_TOKEN", "ERPNEXT_READER_AGENT_API_TOKEN", "ERPNEXT_INGRESS_API_TOKEN", "ERPNEXT_API_TOKEN"):
         assert previous_tokens[name] != new_tokens[name]
     cli.COMPOSE_PROJECT = recovery_plan["instance"]["compose_project"]
     assert cli.runtime_snapshot() == volumes

@@ -1,4 +1,5 @@
 """Scope machine credentials at the two HTTP entry points of the generic stack."""
+from html import unescape
 import json
 import os
 import re
@@ -8,11 +9,15 @@ from pathlib import Path
 
 READABLE = ("Company", "Sales Invoice", "Sales Order", "Purchase Order", "Purchase Invoice",
             "Stock Entry", "Purchase Receipt", "Delivery Note", "Payment Entry", "Journal Entry")
-TASK_FIELDS = {
-    "ToDo": {"name", "bizhub_todo_key", "status", "allocated_to", "description", "modified", "creation",
-             "bizhub_attention_since", "bizhub_watch_reason", "reference_type", "reference_name"},
-    "Comment": {"name", "content", "comment_email", "creation", "reference_name", "reference_doctype", "comment_type"},
+SERVICE_FIELDS = {
+    "ToDo": {"name", "status", "allocated_to", "description", "modified", "creation"},
+    "Comment": {"name", "owner", "content", "comment_email", "creation", "reference_name", "reference_doctype", "comment_type"},
+    "Communication": {"name", "bizhub_source_key", "subject", "sender_full_name", "content", "communication_date",
+                      "creation", "message_id", "status", "modified", "bizhub_read_state", "bizhub_read_result",
+                      "reference_doctype", "reference_name"},
 }
+LIST_METHOD = "/api/method/frappe.client.get_list"
+COMMENT_METHOD = "frappe.desk.form.utils.add_comment"
 
 
 def allowed_call(payload, tools):
@@ -32,65 +37,135 @@ def allowed_call(payload, tools):
     return True
 
 
-def task_request(frappe, request, user):
-    """Always constrain the parent row, even when reading a list of comments."""
+def service_list(frappe, request, kind, scope):
+    """Support both native list transports. Never forward arbitrary query arguments."""
     from werkzeug.wrappers import Response
 
-    def deny():
-        raise frappe.PermissionError
+    args = frappe.form_dict
+    try:
+        fields = args.get("fields", ["name"])
+        filters = args.get("filters") or []
+        fields = json.loads(fields) if isinstance(fields, str) else fields
+        filters = json.loads(filters) if isinstance(filters, str) else filters
+        start = int(args.get("limit_start", 0))
+        limit = int(args.get("limit_page_length", 0))
+        order = args.get("order_by") or "creation asc"
+        if (not isinstance(fields, list) or not fields or not set(fields) <= SERVICE_FIELDS[kind]
+                or not isinstance(filters, list) or min(start, limit) < 0
+                or not re.fullmatch(r"(?:creation|modified|name|communication_date|subject) (?:asc|desc)(?:, (?:name|creation) (?:asc|desc))?", order)):
+            raise frappe.PermissionError
+        for f in filters:
+            if (not isinstance(f, list) or len(f) != 3 or f[0] not in SERVICE_FIELDS[kind]
+                    or f[1] not in ("=", "!=", "in", "not in", "like", ">=", "<=", ">", "<")
+                    or not all(isinstance(v, (str, int)) for v in (f[2] if isinstance(f[2], list) else [f[2]]))):
+                raise frappe.PermissionError
+    except (TypeError, ValueError):
+        raise frappe.PermissionError from None
+    rows = frappe.get_list(kind, filters=filters + scope, fields=fields, order_by=order,
+                           limit_start=start, limit_page_length=limit) if scope else []
+    key = "message" if request.path == LIST_METHOD else "data"
+    return Response(frappe.as_json({key: rows}), mimetype="application/json")
+
+
+def has_access(*, synthetic_read=False):
+    try:
+        lease = json.loads(Path("/run/bizhub/access.json").read_text())
+        return time.time() < lease["expires"] or (synthetic_read and lease.get("synthetic") is True)
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+
+
+def task_request(frappe, request, user):
+    from frappe.desk.form.utils import add_comment
+    from werkzeug.wrappers import Response
 
     def assigned(name):
         if not isinstance(name, str) or not name:
-            deny()
+            raise frappe.PermissionError
         doc = frappe.get_doc("ToDo", name, for_update=True)
-        if doc.allocated_to != user or not doc.has_permission("read"):
-            deny()
+        if doc.allocated_to != user or doc.status != "Open" or not doc.has_permission("read"):
+            raise frappe.PermissionError
         return doc
 
-    match = re.fullmatch(r"/api/resource/(ToDo|Comment)(?:/([^/]+))?", request.path)
-    if not match:
-        deny()
-    kind, name = match.groups()
     args = frappe.form_dict
-    if request.method == "GET" and not name:
-        fields = json.loads(args.get("fields", '["name"]'))
-        filters = json.loads(args.get("filters", "[]"))
-        order = args.get("order_by", "creation asc")
-        if not isinstance(fields, list) or not fields or not set(fields) <= TASK_FIELDS[kind]:
-            deny()
-        if not isinstance(filters, list) or any(not isinstance(f, list) or len(f) != 3 or f[0] not in TASK_FIELDS[kind]
-                                               or f[1] not in ("=", "!=", "in", "like", ">=", "<=", ">", "<", "not like", "is") or (f[1] == "is" and f[2] != "set")
-                                               for f in filters):
-            deny()
-        if not re.fullmatch(r"(?:creation|modified|name) (?:asc|desc)(?:, name (?:asc|desc))?", order):
-            deny()
-        if kind == "ToDo":
-            filters.append(["allocated_to", "=", user])
-        else:
-            names = frappe.get_list("ToDo", filters={"allocated_to": user}, pluck="name", limit_page_length=0)
-            if not names:
-                return Response(json.dumps({"data": []}), mimetype="application/json")
-            filters.extend([["reference_doctype", "=", "ToDo"], ["reference_name", "in", names]])
-        rows = frappe.get_list(kind, filters=filters, fields=fields, order_by=order, limit_page_length=0)
-        return Response(frappe.as_json({"data": rows}), mimetype="application/json")
-    if kind == "ToDo" and name:
-        doc = assigned(name)
-        if request.method == "PUT" and set(args) == {"status"} and args.status in ("Open", "Closed"):
-            doc.status = args.status
-            doc.save()
-        elif request.method != "GET":
-            deny()
-    elif kind == "Comment" and not name and request.method == "POST":
-        if set(args) != {"reference_doctype", "reference_name", "content"} or args.reference_doctype != "ToDo":
-            deny()
+    scope = [["allocated_to", "=", user], ["status", "=", "Open"]]
+    if request.method == "POST" and request.path == "/api/method/" + COMMENT_METHOD:
+        if (not has_access() or set(args) != {"reference_doctype", "reference_name", "content", "comment_email", "comment_by"}
+                or args.reference_doctype != "ToDo" or args.comment_email != user or args.comment_by != user
+                or not isinstance(args.content, str) or not args.content.strip() or len(args.content) > 8192):
+            raise frappe.PermissionError
         parent = assigned(args.reference_name)
-        if (not isinstance(args.content, str) or not args.content.strip()
-                or re.search("data-bizhub-|<|>", args.content, re.I) or len(args.content) > 8192):
-            deny()
-        doc = parent.add_comment("Comment", text=args.content)
+        # Only the three assignment actions, or escaped plain text from the pinned preview.
+        if "<" in args.content or ">" in args.content:
+            match = re.fullmatch(r'<p data-bizhub-duty-tag="(claim|ask|note)" data-bizhub-duty="([^"<>]+)">'
+                                 r'(?:[^<>]|<br>)+</p>', args.content)
+            if not match:
+                raise frappe.PermissionError
+            try:
+                meta = json.loads(unescape(match[2]))
+            except ValueError:
+                raise frappe.PermissionError from None
+            if (not isinstance(meta, dict) or set(meta) != {"id", "t", "at", "version"}
+                    or meta["t"] != match[1] or meta["version"] != str(parent.modified)):
+                raise frappe.PermissionError
+        doc = add_comment("ToDo", parent.name, args.content, user, user)
+        return Response(frappe.as_json({"message": {"name": doc.name, "content": doc.content}}),
+                        mimetype="application/json")
+    if request.method == "POST" and request.path == LIST_METHOD:
+        kind = args.get("doctype")
+    elif request.method == "GET" and (match := re.fullmatch(r"/api/resource/(ToDo|Comment)(?:/([^/]+))?", request.path)):
+        kind, name = match.groups()
+        if name:
+            if kind != "ToDo":
+                raise frappe.PermissionError
+            doc = assigned(name)
+            return Response(frappe.as_json({"data": {f: doc.get(f) for f in SERVICE_FIELDS[kind]}}),
+                            mimetype="application/json")
     else:
-        deny()
-    return Response(frappe.as_json({"data": {f: doc.get(f) for f in TASK_FIELDS[kind]}}), mimetype="application/json")
+        raise frappe.PermissionError
+    if kind == "Comment":
+        names = frappe.get_list("ToDo", filters=scope, pluck="name", limit_page_length=0)
+        scope = [["reference_doctype", "=", "ToDo"], ["reference_name", "in", names],
+                 ["comment_type", "=", "Comment"]] if names else []
+    elif kind != "ToDo":
+        raise frappe.PermissionError
+    return service_list(frappe, request, kind, scope)
+
+
+def ingress_request(frappe, request):
+    """Only received chat records for the configured groups, never a ledger operation."""
+    from werkzeug.wrappers import Response
+
+    groups = [g.strip() for g in os.environ.get("WECHAT_GROUPS", "").split(",") if g.strip()]
+    args = frappe.form_dict
+    path = "/api/resource/Communication"
+    if not groups or not has_access():
+        raise frappe.PermissionError
+    fixed = {"communication_type": "Communication", "communication_medium": "Chat", "sent_or_received": "Received"}
+    if ((request.method == "GET" and request.path == path) or
+            (request.method == "POST" and request.path == LIST_METHOD and args.get("doctype") == "Communication")):
+        return service_list(frappe, request, "Communication", [
+            ["subject", "in", groups], ["bizhub_source_key", "like", "opening:wechat_messages:%"],
+            *[[k, "=", v] for k, v in fixed.items()]])
+    updates = {"status", "bizhub_read_state", "bizhub_read_result"}
+    if request.method == "POST" and request.path == path and set(args) <= updates | set(fixed) | {
+            "subject", "sender_full_name", "content", "communication_date", "message_id", "bizhub_source_key"}:
+        doc = frappe.get_doc({"doctype": "Communication", **args})
+        new = True
+    elif request.method == "PUT" and (match := re.fullmatch(path + r"/([^/]+)", request.path)) and set(args) <= updates:
+        doc = frappe.get_doc("Communication", match[1], for_update=True)
+        doc.update(args)
+        new = False
+    else:
+        raise frappe.PermissionError
+    if (doc.subject not in groups or any(doc.get(k) != v for k, v in fixed.items())
+            or not re.fullmatch(r"opening:wechat_messages:[0-9]+", doc.get("bizhub_source_key") or "")):
+        raise frappe.PermissionError
+    if new:
+        doc.insert()
+    else:
+        doc.save()
+    return Response(frappe.as_json({"data": {"name": doc.name, "status": doc.status}}), mimetype="application/json")
 
 
 def ledger(environ, start_response):
@@ -117,6 +192,8 @@ def ledger(environ, start_response):
             frappe.cache.set_value("bizhub:verified:" + user, user, expires_in_sec=10)
         elif user == f"bizhub-task@{site}" and roles == {"BizHub 任务服务"}:
             response = task_request(frappe, request, user)
+        elif user == f"bizhub-ingress@{site}" and roles == {"BizHub 收件服务"}:
+            response = ingress_request(frappe, request)
         elif user == f"bizhub-gateway@{site}" and roles == {"BizHub 身份核验"} and request.method == "GET":
             match = re.fullmatch(r"/api/resource/User/([^/]+)", request.path)
             if not match or frappe.cache.get_value("bizhub:verified:" + match[1]) != match[1]:
@@ -163,12 +240,7 @@ def gateway():
         if scope["type"] == "http":
             path = scope["path"].rstrip("/")
             if path in ("/_access", "/_read_access"):
-                try:
-                    lease = json.loads(Path("/run/bizhub/access.json").read_text())
-                    active = time.time() < lease["expires"] or (
-                        path == "/_read_access" and lease.get("synthetic") is True)
-                except (OSError, ValueError, KeyError, TypeError):
-                    active = False
+                active = has_access(synthetic_read=path == "/_read_access")
                 return await Response(status_code=204 if active else 403)(scope, receive, send)
             if path == "/api/bots/mcp" and scope["method"] == "POST":
                 req = Request(scope, receive)
@@ -206,7 +278,9 @@ async def record_note(erp, name, text):
     safe = escape(text.strip())[:8000]
     if not safe:
         raise ValueError("missing duty result")
-    note = await erp.insert("Comment", {"reference_doctype": "ToDo", "reference_name": name, "content": safe})
+    user = os.environ["ERPNEXT_DUTY_TASK_USER"]
+    note = await erp.call(COMMENT_METHOD, reference_doctype="ToDo", reference_name=name, content=safe,
+                          comment_email=user, comment_by=user)
     rows = await erp.list("Comment", fields=["name", "reference_name", "content"],
                           filters=[["name", "=", note["name"]]], live=True)
     if len(rows) != 1 or rows[0]["reference_name"] != name or rows[0]["content"] != note["content"]:
@@ -223,7 +297,7 @@ async def duty_cycle(erp):
         if action != "next" or not preview:
             raise PermissionError
         user = await erp.read_method("frappe.auth.get_logged_user")
-        if user != "bizhub-task@" + os.environ["ERPNEXT_SITE"]:
+        if user != os.environ["ERPNEXT_DUTY_TASK_USER"]:
             raise PermissionError
         tasks = await erp.list("ToDo", fields=["name", "description", "allocated_to", "modified"],
                                filters=[["status", "=", "Open"]], order_by="creation asc, name asc", live=True)
@@ -233,8 +307,7 @@ async def duty_cycle(erp):
         pending = next((t for t in tasks if t["allocated_to"] == user and t["name"] not in answered), None)
         if not pending:
             return {"status": "empty"}
-        lease = json.loads(Path("/run/bizhub/access.json").read_text())
-        if time.time() >= lease["expires"]:
+        if not has_access():
             raise PermissionError("no live duty lease")
         return {"status": "preview", "task_id": pending["name"]}
 
@@ -275,11 +348,18 @@ async def duty():
     from backend import worker_main as worker
     from backend.modules.platform.operations.erpnext_client import ErpClient
 
+    # Only preview.3 uses this adapter. Never clear or run through a persisted pause.
+    path = Path(os.environ["BIZHUB_CLOUD_DUTY_STATUS_PATH"])
+    if path.exists():
+        state = json.loads(path.read_bytes())
+        if state.get("status") in {"blocked", "paused", "error"} or state.get("auth_expired"):
+            raise RuntimeError("review the paused duty status before resuming")
     await worker.ensure_live_database_ready()
     worker.initialize_runtime()
     stop = asyncio.Event()
     worker.install_shutdown_signal_handlers(asyncio.get_running_loop(), stop.set)
-    client = ErpClient.from_settings()
+    client = ErpClient(base_url=os.environ["ERPNEXT_BASE_URL"], site=os.environ["ERPNEXT_SITE"],
+                       token=os.environ["ERPNEXT_DUTY_TASK_API_TOKEN"])
     try:
         while not stop.is_set():
             result = await duty_cycle(client)

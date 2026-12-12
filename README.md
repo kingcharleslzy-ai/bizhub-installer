@@ -250,14 +250,23 @@ unbroken isolation and identical data may restore its own snapshot.
 Disaster recovery has a separate approval and requires an empty target.
 Uninstall retains the volumes, configuration and recovery points.
 
-### Optional cloud duty
+### Optional generic workers
 
-Public v1.0 supports **online model API duty only**, initially off. Stop any
+The installer keeps the published preview.3 image group. The runtime profile
+is always `generic`, independent of the company identifier. Global loops and
+all optional workers start disabled. Use one `--worker` selection per plan,
+or `--worker off` to stop it. Omitting the option preserves an existing
+selection. The installed image must implement that role and its safeguards.
+See [worker prerequisites and signed image groups](docs/operations.md#generic-workers).
+
+Preview.3 supports **online model API duty only**, initially off. Stop any
 other scheduler, set a provider key such as `DEEPSEEK_API_KEY` in the root-only
 `/etc/bizhub/secrets.env`, plan with `--cloud-duty agno_api`, then approve the
 exact plan. Use `--cloud-duty off` to disable it. Check `status` and `verify`.
 An idle health check contacts the task board without calling a paid model.
-The worker receives a dedicated account for assigned tasks and comments.
+The worker reads only its own open assignments and their comments. It can
+comment through the parent task and cannot change task status. Its pause
+state survives restarts and is mounted read-only in the gateway.
 With live access, it sends only an assigned open task description to the
 configured provider and posts a plain-text suggestion once per task. It
 cannot approve, reassign or execute accounting actions. After a model
