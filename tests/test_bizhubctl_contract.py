@@ -582,7 +582,8 @@ def test_unsigned_rehearsal_cannot_activate_or_sign_before_ubuntu():
     assert "install/CHECKSUMS.sha256\n            install/manifest.json" in workflow
 
 
-def test_readonly_ledger_company_methods(monkeypatch):
+@pytest.fixture
+def service_ledger(monkeypatch):
     monkeypatch.syspath_prepend(str(ROOT / "deploy"))
     import service_access as access
 
@@ -625,6 +626,11 @@ def test_readonly_ledger_company_methods(monkeypatch):
             req.get_json = lambda: {"method": "tools/call", "params": {"name": "update_document"}}
         return access.ledger({"HTTP_AUTHORIZATION": "test", "request": req}, None)
 
+    return access, frappe, call, visible
+
+
+def test_readonly_ledger_company_methods(service_ledger):
+    access, frappe, call, visible = service_ledger
     granted = (200, {"message": {"has_permission": True}})
     assert call("get_list") == call("get_list", fields='["name"]', limit_page_length="2") == (200, {"message": visible})
     assert call("has_permission", ptype="read") == call("has_permission", docname="Example", perm_type="read") == granted
@@ -647,3 +653,51 @@ def test_readonly_ledger_company_methods(monkeypatch):
     assert call("has_permission", ptype="read")[0] == 403
     visible.append({"name": "Other"})
     assert call("get_list")[0] == 403
+
+
+def test_direct_private_file_list(service_ledger, monkeypatch):
+    access, frappe, call, _ = service_ledger
+    monkeypatch.setattr(access, "has_access", lambda *, direct: direct)
+    frappe.session.user = "bizhub-direct@test"
+    user = SimpleNamespace(roles=[SimpleNamespace(role="BizHub 直投收件")])
+    identity = dict(channel="direct", tenant="Example", connection="test", trust="evidence_only",
+                    conversation="Sample", sender="Sample", external_id="receipt")
+    doc = SimpleNamespace(owner=frappe.session.user, sender_full_name="Sample", check_permission=lambda action: None,
+                          communication_type="Communication", communication_medium="Chat", sent_or_received="Received",
+                          reference_doctype="Company", reference_name="Example", subject=access.DIRECT_INBOX,
+                          message_id="bizhub:direct:" + hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest(),
+                          bizhub_source_key="opening:wechat_messages:1", bizhub_read_result=json.dumps(
+                              dict(msg_type="submission", source=dict(identity, media=[], media_status="ready"))))
+    doc.get = vars(doc).get
+
+    def get_doc(kind, name, **kwargs):
+        if kind == "User":
+            return user
+        assert (kind, name, kwargs) == ("Communication", "receipt", {"for_update": False})
+        return doc
+
+    frappe.get_doc = get_doc
+    queries = []
+    frappe.get_list = lambda kind, **kw: queries.append((kind, kw)) or []
+    filters = [["attached_to_doctype", "=", "Communication"], ["attached_to_name", "=", "receipt"], ["is_private", "=", 1]]
+    current = dict(fields=["name", "file_name", "content_hash"], filters=filters, limit_page_length=11)
+    legacy = dict(fields=["name"], filters=[*filters, ["content_hash", "=", "a" * 32]], limit_page_length=1)
+
+    def query(params):
+        return call("get_list", "POST", doctype="File", **params)
+
+    for params in (current, legacy):
+        assert query(params) == (200, {"message": []})
+        assert queries.pop() == ("File", {**params, "filters": [*params["filters"], ["owner", "=", frappe.session.user]]})
+    for extra in ({"fields": [*current["fields"], "file_url"]}, {"fields": ["*"]}, {"fields": ["content"]},
+                  {"limit_page_length": 12}, {"limit_page_length": 11.0}, {"or_filters": []},
+                  {"filters": legacy["filters"]}, {"filters": [*filters, ["owner", "=", "other"]]},
+                  {"filters": [*filters[:2], ["is_private", "=", 0]]},
+                  {"filters": [filters[0], ["attached_to_name", "like", "%"], filters[2]]},
+                  {"filters": [filters[0], ["attached_to_name", "=", ["receipt"]], filters[2]]}):
+        assert query({**current, **extra})[0] == 403
+    for extra in ({"filters": filters}, {"limit_page_length": True}, {"filters": [*filters, ["content_hash", "=", "bad"]]}):
+        assert query({**legacy, **extra})[0] == 403
+    doc.owner = "other"
+    assert query(current)[0] == query(legacy)[0] == 403
+    assert not queries

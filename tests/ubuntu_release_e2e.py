@@ -821,6 +821,11 @@ def check_scopes(cli, api, site, company, flow, public, *, recovered=False):
             bizhub_read_result=json.dumps(dict(msg_type="submission", source=source))), direct)
         assert code == 200, message
         parent = message["data"]["name"]
+        listing = "/api/method/frappe.client.get_list"
+        lookup = dict(doctype="File", fields=["name", "file_name", "content_hash"], limit_page_length=11,
+                      filters=[["attached_to_doctype", "=", "Communication"], ["attached_to_name", "=", parent],
+                               ["is_private", "=", 1]])
+        assert request(listing, lookup, direct) == (200, {"message": []})
         boundary = secrets.token_hex(16)
         body = "".join(f'--{boundary}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n'
                        for k, v in dict(doctype="Communication", docname=parent, is_private=1).items())
@@ -835,16 +840,20 @@ def check_scopes(cli, api, site, company, flow, public, *, recovered=False):
             assert status == 200, uploaded
             ids.append(uploaded["message"]["name"])
         assert ids[0] == ids[1]
+        digest = hashlib.md5(raw, usedforsecurity=False).hexdigest()
+        assert request(listing, lookup, direct) == (200, {"message": [
+            {"name": ids[0], "file_name": photo.name, "content_hash": digest}]})
+        assert request(listing, {**lookup, "fields": [*lookup["fields"], "file_url"]}, direct)[0] == 403
+        print("Direct File list (name, file_name, content_hash; limit 11): 0 before, 1 after, file_url denied 403", flush=True)
         files = api.list_docs("File", fields=["name", "content_hash", "file_url", "is_private"],
                               filters={"attached_to_doctype": "Communication", "attached_to_name": parent})
         assert len(files) == 1 and files[0]["name"] == ids[0] and files[0]["is_private"] == 1
-        assert files[0]["content_hash"] == hashlib.md5(raw, usedforsecurity=False).hexdigest()
+        assert files[0]["content_hash"] == digest
         with build_opener().open(Request(task_base + files[0]["file_url"], headers=headers), timeout=40) as response:
             assert response.read() == raw
         print(f"EXIF JPEG retained all {len(raw)} bytes and MD5, two uploads returned one private File", flush=True)
         assert request(add, comment, task)[0] == 200
         assert request(add, {**comment, "reference_name": other["name"]}, task)[0] == 403
-        listing = "/api/method/frappe.client.get_list"
         code, payload = request(listing, {"doctype": "ToDo", "fields": ["name", "status", "modified"],
                                           "order_by": "creation asc, name asc", "limit_page_length": 20}, task)
         assert code == 200 and [t["name"] for t in payload["message"]] == [assigned["name"]]
