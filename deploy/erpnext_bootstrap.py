@@ -200,51 +200,7 @@ def ensure_readonly_db_user(
 
         verify_readonly_grants(grants, db_name, ro_user)
 
-        ro_conn = pymysql.connect(
-            host=db_host,
-            port=int(db_port),
-            user=ro_user,
-            password=ro_password,
-            database=db_name,
-            charset="utf8mb4",
-            connect_timeout=10,
-            read_timeout=10,
-            write_timeout=10,
-            client_flag=0,
-            autocommit=True,
-        )
-        try:
-            with ro_conn.cursor() as cur:
-                cur.execute("SELECT 1")
-                row = cur.fetchone()
-                if not row or int(row[0]) != 1:
-                    raise RuntimeError("read-only MariaDB ping check returned unexpected value")
-                cur.execute("SELECT CURRENT_USER()")
-                current_user = str((cur.fetchone() or [""])[0])
-                cur.execute("SHOW GRANTS FOR CURRENT_USER()")
-                effective_grants = [str(item[0]) for item in cur.fetchall() if item]
-                cur.execute("SELECT PRIVILEGE_TYPE, IS_GRANTABLE FROM information_schema.USER_PRIVILEGES")
-                user_privs = [(str(item[0]), str(item[1])) for item in cur.fetchall()]
-                cur.execute(
-                    "SELECT TABLE_SCHEMA, PRIVILEGE_TYPE, IS_GRANTABLE FROM information_schema.SCHEMA_PRIVILEGES"
-                )
-                schema_privs = [(str(item[0]), str(item[1]), str(item[2])) for item in cur.fetchall()]
-                cur.execute(
-                    "SELECT TABLE_SCHEMA, PRIVILEGE_TYPE, IS_GRANTABLE FROM information_schema.TABLE_PRIVILEGES"
-                )
-                table_privs = [(str(item[0]), str(item[1]), str(item[2])) for item in cur.fetchall()]
-        finally:
-            ro_conn.close()
-
-        verify_effective_readonly_privileges(
-            current_user,
-            effective_grants,
-            user_privs,
-            schema_privs,
-            table_privs,
-            db_name,
-            ro_user,
-        )
+        verify_readonly_connection(db_name, ro_password, db_host, db_port, ro_user)
     except Exception as exc:
         raise RuntimeError(
             f"failed to ensure read-only MariaDB user: {_redact_secrets(str(exc), secrets_to_hide)}"
@@ -258,6 +214,85 @@ def ensure_readonly_db_user(
         "readonly_db_host": db_host,
         "readonly_db_port": int(db_port),
     }
+
+
+def verify_readonly_connection(
+    db_name: str, ro_password: str, db_host: str = DB_HOST, db_port: int = DB_PORT, ro_user: str = READONLY_DB_USER,
+) -> None:
+    import pymysql
+
+    ro_conn = pymysql.connect(
+        host=db_host,
+        port=int(db_port),
+        user=ro_user,
+        password=ro_password,
+        database=db_name,
+        charset="utf8mb4",
+        connect_timeout=10,
+        read_timeout=10,
+        write_timeout=10,
+        client_flag=0,
+        autocommit=True,
+    )
+    try:
+        with ro_conn.cursor() as cur:
+            cur.execute("SELECT 1")
+            row = cur.fetchone()
+            if not row or int(row[0]) != 1:
+                raise RuntimeError("read-only MariaDB ping check returned unexpected value")
+            cur.execute("SELECT CURRENT_USER()")
+            current_user = str((cur.fetchone() or [""])[0])
+            cur.execute("SHOW GRANTS FOR CURRENT_USER()")
+            effective_grants = [str(item[0]) for item in cur.fetchall() if item]
+            cur.execute("SELECT PRIVILEGE_TYPE, IS_GRANTABLE FROM information_schema.USER_PRIVILEGES")
+            user_privs = [(str(item[0]), str(item[1])) for item in cur.fetchall()]
+            cur.execute(
+                "SELECT TABLE_SCHEMA, PRIVILEGE_TYPE, IS_GRANTABLE FROM information_schema.SCHEMA_PRIVILEGES"
+            )
+            schema_privs = [(str(item[0]), str(item[1]), str(item[2])) for item in cur.fetchall()]
+            cur.execute(
+                "SELECT TABLE_SCHEMA, PRIVILEGE_TYPE, IS_GRANTABLE FROM information_schema.TABLE_PRIVILEGES"
+            )
+            table_privs = [(str(item[0]), str(item[1]), str(item[2])) for item in cur.fetchall()]
+    finally:
+        ro_conn.close()
+
+    verify_effective_readonly_privileges(
+        current_user,
+        effective_grants,
+        user_privs,
+        schema_privs,
+        table_privs,
+        db_name,
+        ro_user,
+    )
+
+
+def verify_duty_access(spec: dict) -> dict[str, str]:
+    """Check the actual service identities without changing credentials or grants."""
+    import frappe
+    from frappe.utils.password import get_decrypted_password
+
+    site = spec["site"]
+    db_name = read_site_db_name(site)
+    if db_name != spec["db_name"]:
+        raise RuntimeError("cloud duty database does not match the site")
+    verify_readonly_connection(db_name, spec["ro_password"])
+    os.chdir(SITES_DIR)
+    frappe.init(site=site)
+    frappe.connect()
+    try:
+        reader = frappe.get_doc("User", f"bizhub-readonly@{site}")
+        if not reader.enabled or {row.role for row in reader.roles} != {"BizHub 只读查询"}:
+            raise RuntimeError("cloud duty requires the dedicated read-only role")
+        secret = get_decrypted_password("User", reader.name, fieldname="api_secret")
+        if not secret or not reader.api_key or not secrets.compare_digest(
+            f"{reader.api_key}:{secret}", spec["reader_api_token"]
+        ):
+            raise RuntimeError("cloud duty reader identity mismatch")
+    finally:
+        frappe.destroy()
+    return {"status": "ok"}
 
 
 def create_site_in_process(site: str, db_root_password: str, admin_password: str) -> None:
@@ -515,7 +550,9 @@ finally:
 
 def main() -> int:
     spec = json.loads(sys.stdin.read())
-    if spec.get("action") == "ensure_readonly_db_user":
+    if spec.get("action") == "verify_duty_access":
+        result = verify_duty_access(spec)
+    elif spec.get("action") == "ensure_readonly_db_user":
         db_root_password = spec.get("db_root_password") or os.environ.get("MYSQL_ROOT_PASSWORD") or ""
         result = ensure_readonly_db_user(
             spec["site"],
