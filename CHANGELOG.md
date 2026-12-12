@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.8.0-preview.3
+
+- The supervisor streams progress as it checks the ledger. Choose minimal, summary (default), or full detail.
+- The generic runtime uses ERPNext for business records and master data. It removes the legacy business database and the Agents SDK dependency.
+- The bot MCP endpoint is stateless.
+- **Known limitation — leave cloud duty off (the default).** In an isolated upgrade, ERPNext denied the read-only account access to task comments (HTTP 403), so the worker failed its health check. Activation awaits a separate task service identity in Wave 0. Do not grant extra permissions to the query account.
+
 ## v0.8.0-preview.2
 
 - Advance all three immutable public container images in lockstep from generic core commit `873f52c3555b4880dd95628a5f8eb33b20ac5fd1` (CP-5 + Gate-B zero hits across `bizhub-common`, `bizhub-deploy-base`, `bizhub-frontend-generic`, and prebuilt static `dist/`):

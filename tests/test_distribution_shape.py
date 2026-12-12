@@ -68,7 +68,7 @@ class DistributionShapeTests(unittest.TestCase):
         self.assertEqual(executable_files, {PLUGIN / "scripts" / "bizhub_mcp.py"})
 
     def test_preview_version_is_consistent_across_delivery_surfaces(self) -> None:
-        version = "0.8.0-preview.2"
+        version = "0.8.0-preview.3"
         plugin = json.loads((PLUGIN / ".codex-plugin" / "plugin.json").read_text(encoding="utf-8"))
         bootstrap = (ROOT / "install/bootstrap.yaml").read_text(encoding="utf-8")
         installer = (ROOT / "bizhubctl").read_text(encoding="utf-8")
