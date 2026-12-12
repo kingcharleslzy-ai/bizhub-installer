@@ -274,17 +274,25 @@ def direct_request(frappe, request):
         return file
 
     if listing and args.get("doctype") == "File":
+        fields = args.get("fields")
         filters = args.get("filters")
-        if (args.get("fields") != ["name"] or args.get("limit_page_length") != 1
-                or not isinstance(filters, list) or len(filters) != 4
+        limit = args.get("limit_page_length")
+        if (set(args) != {"doctype", "fields", "filters", "limit_page_length"}
+                or type(limit) is not int or not isinstance(filters, list) or len(filters) not in (3, 4)
                 or any(not isinstance(f, list) or len(f) != 3 or f[:2] != [key, "="]
                        for f, key in zip(filters, ("attached_to_doctype", "attached_to_name", "is_private", "content_hash")))
-                or filters[0][2] != "Communication" or filters[2][2] != 1
-                or not re.fullmatch(r"[0-9a-f]{32}", str(filters[3][2]))):
+                or filters[0][2] != "Communication" or type(filters[2][2]) is not int or filters[2][2] != 1):
+            raise frappe.PermissionError
+        # Fetch one past the ten-file batch cap, or look up one exact digest on older runtimes.
+        if len(filters) == 3:
+            if fields != ["name", "file_name", "content_hash"] or limit != 11:
+                raise frappe.PermissionError
+        elif (fields != ["name"] or limit != 1 or not isinstance(filters[3][2], str)
+              or not re.fullmatch(r"[0-9a-f]{32}", filters[3][2])):
             raise frappe.PermissionError
         parent(filters[1][2])
-        return reply("message", frappe.get_list("File", fields=["name"], filters=[
-            *filters, ["owner", "=", user]], limit_page_length=1))
+        return reply("message", frappe.get_list("File", fields=fields, filters=[
+            *filters, ["owner", "=", user]], limit_page_length=limit))
     if request.method == "POST" and request.path == "/api/method/upload_file":
         if (args != {"doctype": "Communication", "docname": args.get("docname"), "is_private": "1"}
                 or len(request.files.getlist("file")) != 1 or set(request.files) != {"file"}):
