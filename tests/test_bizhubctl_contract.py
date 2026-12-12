@@ -23,6 +23,82 @@ def load_cli():
     return module
 
 
+def four_sources_map():
+    return {
+        "contract": "rule_map.four_sources.v1",
+        "sources": [
+            {"key": "official", "name_zh": "账本自带设置", "count": 0, "unreadable": True},
+            {"key": "guard", "name_zh": "账本事务防线", "count": 1, "unreadable": False},
+            {"key": "skill", "name_zh": "AI 技能与阈值", "count": 1, "unreadable": False},
+            {"key": "enterprise", "name_zh": "企业厂规与词典", "count": 0, "unreadable": True},
+        ],
+        "rules": [
+            {"source": "guard", "id": "guard:Payment Entry:validate:bizhub_erp.money_common.check_duplicate_payment",
+             "title": "检查重复付款", "tag": "通用扩展包", "value": "", "say": "", "doctype": "", "name": ""},
+            {"source": "skill", "id": "skill:supervisor", "title": "总管", "tag": "岗位手册",
+             "value": "", "say": "核对账本", "doctype": "", "name": ""},
+        ],
+    }
+
+
+def test_generic_rule_map_checks_both_legacy_counts_and_rejects_unknown_shapes():
+    verify = load_cli().verify_generic_rule_map
+    cell = {"scope": "private_code", "count": 0}
+    legacy = {"health_summary": {"private": 0}, "matrix": [cell]}
+    assert verify(legacy) == 0
+    for body in (None, [], {}, {"health_summary": {"private": 0}}, {"matrix": [cell]},
+                 dict(legacy, contract="unknown"), dict(legacy, contract=None), dict(legacy, rules=[]),
+                 dict(legacy, health_summary={"private": 1}), dict(legacy, health_summary={"private": False})):
+        with pytest.raises(RuntimeError):
+            verify(body)
+    for matrix in ([], [{}], [dict(cell, scope="generic_base")], [dict(cell, count=1)],
+                   [dict(cell, count=1), dict(cell, count=-1)], [dict(cell, count="0")], [cell, None]):
+        with pytest.raises(RuntimeError):
+            verify(dict(legacy, matrix=matrix))
+
+
+def test_generic_rule_map_four_sources_requires_complete_public_rules():
+    verify = load_cli().verify_generic_rule_map
+    body = four_sources_map()
+    assert verify(body) == 0
+    restricted = four_sources_map()
+    restricted["sources"][1]["count"] = 0
+    restricted["rules"].pop(0)
+    assert verify(restricted) == 0
+    restricted["sources"][0].update(count=1, unreadable=False)
+    restricted["rules"].append({"source": "official", "id": "official:Stock Settings:allow_negative_stock",
+                                "title": "允许负库存", "tag": "库存设置", "value": "关", "say": "",
+                                "doctype": "Stock Settings", "name": ""})
+    assert verify(restricted) == 0
+    sources, rules = body["sources"], body["rules"]
+    for invalid in (dict(body, rules=[]), dict(body, sources={}), dict(body, sources=sources[:-1]),
+                    dict(body, sources=sources + sources[:1]), dict(body, rules=[None]),
+                    dict(body, contract="rule_map.four_sources.v2"), dict(body, private=1),
+                    dict(body, health_summary={"private": 1})):
+        with pytest.raises(RuntimeError):
+            verify(invalid)
+    for section, index, changes in [
+        ("sources", 0, {"key": "private_code"}), ("sources", 3, {"count": 1, "unreadable": False}),
+        ("sources", 1, {"unreadable": True}), ("sources", 2, {"count": True}),
+        ("sources", 1, {"count": 2}), ("sources", 2, {"private_count": 1}),
+        ("rules", 0, {"tag": "企业扩展包"}), ("rules", 0, {"source": "enterprise"}),
+        ("rules", 0, {"id": "guard:Payment Entry:validate:other.module.check"}),
+        ("rules", 1, {"source": "private_code"}), ("rules", 1, {"scope": "private_code"}),
+        ("rules", 1, {"id": "threshold:custom_extensions:amount", "tag": "阈值"}),
+        ("rules", 1, {"title": " "}), ("rules", 1, {"value": []}),
+    ]:
+        invalid = four_sources_map()
+        invalid[section][index].update(changes)
+        with pytest.raises(RuntimeError):
+            verify(invalid)
+    for section in ("sources", "rules"):
+        for key in body[section][0]:
+            invalid = four_sources_map()
+            del invalid[section][0][key]
+            with pytest.raises(RuntimeError):
+                verify(invalid)
+
+
 def test_cli_has_only_bounded_lifecycle_commands():
     cli = load_cli()
     choices = cli.parser()._subparsers._group_actions[0].choices

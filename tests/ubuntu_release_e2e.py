@@ -265,13 +265,28 @@ finally:
     return json.loads(proc.stdout.strip().splitlines()[-1])
 
 
-def verify_generic_surface(repo: Path, api: ErpApi) -> dict:
+def verify_generic_surface(cli, repo: Path, api: ErpApi) -> dict:
     app_html = api.get_text("/app/")
     assert "<html" in app_html.lower()
     assert_zero_private_terms(repo, "/app/", app_html)
 
     version_json = api.call("/app/version.json")
-    assert version_json.get("profile") == "generic", version_json
+    if cli.REVIEWED_MANIFEST_SHA256:
+        # The new build emits version metadata without a profile. Bind the
+        # served file to the exact edge image in the reviewed generic set.
+        manifest = (repo / "install/manifest.json").read_bytes()
+        assert hashlib.sha256(manifest).hexdigest() == cli.REVIEWED_MANIFEST_SHA256
+        profile = json.loads(manifest)["profile_id"]
+        assert cli.inspect_container(cli.EDGE_CONTAINER)["Image"] == cli.IMAGE_BUNDLES["edge"]["config_id"]
+        installed = run(["docker", "exec", cli.EDGE_CONTAINER, "cat", "/usr/share/nginx/html/app/version.json"])
+        assert version_json == json.loads(installed.stdout)
+        assert set(version_json) == {"app", "buildTime", "git"}
+        assert isinstance(version_json["app"], str) and version_json["app"].strip()
+        assert datetime.fromisoformat(version_json["buildTime"]).tzinfo is not None
+        assert version_json["git"] == {"commit": None, "shortCommit": None, "branch": None, "dirty": False}
+    else:
+        profile = version_json.get("profile")
+    assert profile == "generic"
 
     ping = api.call("/api/method/ping")
     assert ping.get("message") == "pong", ping
@@ -284,13 +299,8 @@ def verify_generic_surface(repo: Path, api: ErpApi) -> dict:
 
     rule_map = api.call("/api/attention/rule-map")
     assert_zero_private_terms(repo, "/api/attention/rule-map", json.dumps(rule_map, ensure_ascii=False))
-    private_code = (rule_map.get("health_summary") or {}).get("private")
-    matrix_private = sum(
-        int(cell.get("count") or 0)
-        for cell in (rule_map.get("matrix") or [])
-        if isinstance(cell, dict) and cell.get("scope") == "private_code"
-    )
-    assert private_code == 0 and matrix_private == 0, f"expected private_code=0, got {rule_map.get('health_summary')}"
+    private_code = cli.verify_generic_rule_map(rule_map)
+    assert ("contract" in rule_map) == bool(cli.REVIEWED_MANIFEST_SHA256)
 
     bots = api.call("/api/bots/catalog")
     assert_zero_private_terms(repo, "/api/bots/catalog", json.dumps(bots, ensure_ascii=False))
@@ -299,7 +309,7 @@ def verify_generic_surface(repo: Path, api: ErpApi) -> dict:
     return {
         "rule_map_private_code": private_code,
         "bots_count": len(bots.get("bots") or []),
-        "frontend_profile": version_json.get("profile"),
+        "frontend_profile": profile,
     }
 
 
@@ -592,7 +602,7 @@ def add_material_receipt(api: ErpApi, company: str, warehouse: str, qty: float) 
     return se["name"]
 
 
-def exercise_mcp(repo: Path, instance_url: str, username: str, password_file: Path) -> None:
+def exercise_mcp(cli, repo: Path, instance_url: str, username: str, password_file: Path) -> None:
     messages = [
         {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2024-11-05", "capabilities": {}}},
         {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "bizhub_instance_health", "arguments": {}}},
@@ -617,7 +627,8 @@ def exercise_mcp(repo: Path, instance_url: str, username: str, password_file: Pa
     responses = [json.loads(line) for line in process.stdout.splitlines()]
     assert responses[1]["result"]["structuredContent"]["status"] == "ok", responses[1]
     rule_map = responses[2]["result"]["structuredContent"]
-    assert rule_map["health_summary"]["private"] == 0, rule_map
+    cli.verify_generic_rule_map(rule_map)
+    assert ("contract" in rule_map) == bool(cli.REVIEWED_MANIFEST_SHA256)
     bots = responses[3]["result"]["structuredContent"]
     assert len(bots.get("bots") or []) >= 1, bots
     inv = responses[4]["result"]["structuredContent"]
@@ -728,6 +739,13 @@ def check_scopes(cli, api, site, company, flow, public, *, recovered=False):
             document = result["structuredContent"]
             assert document["name"] == name and document["doctype"] == "Stock Entry"
             assert document["stock_entry_type"] == original["stock_entry_type"]
+        elif cli.REVIEWED_MANIFEST_SHA256:
+            # A read-only identity can discover tools but cannot trace a chain.
+            denial = json.loads(result["content"][0]["text"])
+            assert denial["status"] == "error" and denial["error_code"] == "permission_denied"
+            assert denial["tool"] == read and "target" not in denial
+            code, catalog = request(endpoint, {"jsonrpc": "2.0", "id": 2, "method": "tools/list"}, reader)
+            assert code == 200 and read in {tool["name"] for tool in catalog["result"]["tools"]}
         else:
             chain = json.loads(result["content"][0]["text"])
             assert chain["status"] in ("ok", "partial")
@@ -739,7 +757,7 @@ def check_scopes(cli, api, site, company, flow, public, *, recovered=False):
                     and re.search("permission|not permitted|无权|权限", json.dumps(payload, ensure_ascii=False), re.I)):
                 run(cli.compose_cmd("stop", "bizhub-edge"))
                 raise AssertionError(f"{endpoint} did not deny {tool} on permission grounds ({code})")
-        print(f"{endpoint}: authenticated read + company and six operation denials passed", flush=True)
+        print(f"{endpoint}: authenticated tool checks + company and six operation denials passed", flush=True)
     assert api.get_doc("Stock Entry", name) == original
     assert query_ledger_and_stock(site, company) == before
     if recovered:
@@ -926,13 +944,13 @@ def main() -> None:
         raise AssertionError("public writes reachable before backup drill")
     with sample_edge() as base:
         api = ErpApi(base, admin_user, password)
-        surface = verify_generic_surface(args.repo.resolve(), api)
+        surface = verify_generic_surface(cli, args.repo.resolve(), api)
         flow = run_nine_step_business_flow(api, site, company, abbr)
         assigned = check_scopes(cli, api, site, company, flow, args.instance_url)
         with tempfile.TemporaryDirectory() as tmp:
             password_file = Path(tmp) / "password"
             cli.write_secure(password_file, password.encode())
-            exercise_mcp(args.repo, base, admin_user, password_file)
+            exercise_mcp(cli, args.repo, base, admin_user, password_file)
     print("login, task grants, stock and ledger verified", flush=True)
 
     comp = original_plan["company_profile"]
@@ -1105,7 +1123,7 @@ with sqlite3.connect(root/'supervisor_team.db') as db:
         api = ErpApi(base, admin_user, password)
         assert api.get_doc("Stock Entry", receipt)["docstatus"] == 1
         assert api.get_text(attachment["file_url"]).encode() == original
-        verify_generic_surface(args.repo.resolve(), api)
+        verify_generic_surface(cli, args.repo.resolve(), api)
         # Recheck both protocols on the isolated edge. Public access remains closed.
         check_scopes(cli, api, site, company, flow, args.instance_url, recovered=True)
     print("restic check, empty project restore, restart, login, original and runtime readback passed", flush=True)
