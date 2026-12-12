@@ -1,6 +1,9 @@
 """Scope machine credentials at the two HTTP entry points of the generic stack."""
 from html import unescape
+from datetime import datetime
+import hashlib
 import json
+import math
 import os
 import re
 import time
@@ -67,12 +70,36 @@ def service_list(frappe, request, kind, scope):
     return Response(frappe.as_json({key: rows}), mimetype="application/json")
 
 
-def has_access(*, synthetic_read=False):
+def has_access(*, synthetic_read=False, direct=False, expected_expiry=None):
     try:
         lease = json.loads(Path("/run/bizhub/access.json").read_text())
-        return time.time() < lease["expires"] or (synthetic_read and lease.get("synthetic") is True)
-    except (OSError, ValueError, KeyError, TypeError):
+        expires = lease["expires"]
+        if type(expires) not in (float, int) or not math.isfinite(expires):
+            return False
+        if expected_expiry is not None:
+            return expires == expected_expiry and time.time() < expires
+        return time.time() < expires or (lease.get("synthetic") is True and (
+            synthetic_read or (direct and lease.get("sample_direct") is True)))
+    except (OSError, ValueError, KeyError, TypeError, OverflowError):
         return False
+
+
+def public_backup_status():
+    """Never expose a receipt or a cached positive result after expiry, freeze or restore."""
+    try:
+        record = json.loads(Path("/run/bizhub/backup.json").read_bytes())
+        status = record["status"]
+        point = record["recovery_point"]
+        expiry = datetime.fromisoformat(point).timestamp() + 86400 if point else None
+        if status in ("ok", "failed", "unverified", "recovered_paused"):
+            verified = (status == "ok" and record.get("offsite_verified") is True and record.get("rehearsal") is False
+                        and expiry is not None and has_access(expected_expiry=expiry))
+            return {"status": status, "gap": "since recovery_point" if status == "ok" else "unknown",
+                    "recovery_point": point, "rehearsal": record.get("rehearsal") is True,
+                    "offsite_verified": verified}
+    except (OSError, ValueError, KeyError, TypeError, OverflowError):
+        pass
+    return {"status": "unverified", "gap": "unknown", "recovery_point": None, "offsite_verified": False}
 
 
 def task_request(frappe, request, user):
@@ -132,6 +159,166 @@ def task_request(frappe, request, user):
     return service_list(frappe, request, kind, scope)
 
 
+DIRECT_INBOX = "bizhub:submissions"
+
+
+def direct_request(frappe, request):
+    """Only the web service can enter this inbox. No group, mail or ledger writes."""
+    from werkzeug.wrappers import Response
+
+    def reply(key, value):
+        return Response(frappe.as_json({key: value}), mimetype="application/json")
+
+    args = frappe.form_dict
+    company = os.environ["ERPNEXT_COMPANY"]
+    user = frappe.session.user
+    if not company or not has_access(direct=True):
+        raise frappe.PermissionError
+    if request.method == "GET" and request.path == LIST_METHOD:
+        if args != {"doctype": "Company", "fields": '["name"]', "limit_page_length": "2"}:
+            raise frappe.PermissionError
+        # Check the actual permission scope, never filter a second company out of the result.
+        rows = frappe.get_list("Company", fields=["name"], limit_page_length=2)
+        if rows != [{"name": company}]:
+            raise frappe.PermissionError
+        return reply("message", rows)
+
+    fixed = {"communication_type": "Communication", "communication_medium": "Chat", "sent_or_received": "Received",
+             "reference_doctype": "Company", "reference_name": company, "subject": DIRECT_INBOX}
+    path = "/api/resource/Communication"
+    listing = request.method == "POST" and request.path == LIST_METHOD
+    if (listing and args.get("doctype") == "Communication") or (request.method == "GET" and request.path == path):
+        if not args.get("filters"):
+            raise frappe.PermissionError
+        return service_list(frappe, request, "Communication", [
+            ["owner", "=", user], ["message_id", "like", "bizhub:direct:%"],
+            ["bizhub_source_key", "like", "opening:wechat_messages:%"], *[[k, "=", v] for k, v in fixed.items()]])
+
+    def source_of(doc):
+        try:
+            result = json.loads(doc.bizhub_read_result)
+            source = result["source"]
+            identity = dict(channel="direct", tenant=company, connection=frappe.local.site, trust="evidence_only",
+                            conversation=doc.sender_full_name, sender=doc.sender_full_name, external_id=source["external_id"])
+            external = "bizhub:direct:" + hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
+            if (not doc.sender_full_name or not re.fullmatch(r"[a-zA-Z0-9._-]{1,128}", source["external_id"])
+                    or any(source[k] != v for k, v in identity.items()) or doc.message_id != external
+                    or any(doc.get(k) != v for k, v in fixed.items())
+                    or not re.fullmatch(r"opening:wechat_messages:[0-9]+", doc.bizhub_source_key)
+                    or result.get("msg_type") != "submission" or not isinstance(source["media"], list)
+                    or source["media_status"] not in {"pending", "ready", "recalled"} or len(source["media"]) > 10):
+                raise frappe.PermissionError
+            return source
+        except (ValueError, KeyError, TypeError):
+            raise frappe.PermissionError from None
+
+    def parent(name, *, write=False):
+        if not isinstance(name, str) or not name:
+            raise frappe.PermissionError
+        doc = frappe.get_doc("Communication", name, for_update=write)
+        doc.check_permission("write" if write else "read")
+        if doc.owner != user:
+            raise frappe.PermissionError
+        return doc, source_of(doc)
+
+    def attachment(name, owner=None):
+        if not isinstance(name, str) or not name:
+            raise frappe.PermissionError
+        file = frappe.get_doc("File", name)
+        file.check_permission("read")
+        if (file.owner != user or file.is_private != 1 or file.attached_to_doctype != "Communication"
+                or not re.fullmatch(r"/private/files/[^/\\]+", file.file_url or "")
+                or (owner and file.attached_to_name != owner)):
+            raise frappe.PermissionError
+        if not owner:
+            parent(file.attached_to_name)
+        return file
+
+    if listing and args.get("doctype") == "File":
+        filters = args.get("filters")
+        if (args.get("fields") != ["name"] or args.get("limit_page_length") != 1
+                or not isinstance(filters, list) or len(filters) != 4
+                or any(not isinstance(f, list) or len(f) != 3 or f[:2] != [key, "="]
+                       for f, key in zip(filters, ("attached_to_doctype", "attached_to_name", "is_private", "content_hash")))
+                or filters[0][2] != "Communication" or filters[2][2] != 1
+                or not re.fullmatch(r"[0-9a-f]{32}", str(filters[3][2]))):
+            raise frappe.PermissionError
+        parent(filters[1][2])
+        return reply("message", frappe.get_list("File", fields=["name"], filters=[
+            *filters, ["owner", "=", user]], limit_page_length=1))
+    if request.method == "POST" and request.path == "/api/method/upload_file":
+        if (args != {"doctype": "Communication", "docname": args.get("docname"), "is_private": "1"}
+                or len(request.files.getlist("file")) != 1 or set(request.files) != {"file"}):
+            raise frappe.PermissionError
+        doc, source = parent(args.docname, write=True)
+        original = request.files["file"]
+        raw = original.read(10 * 1024 * 1024 + 1)
+        digest = hashlib.sha256(raw).hexdigest()
+        if (source["media_status"] != "pending" or not 0 < len(raw) <= 10 * 1024 * 1024
+                or len(original.filename or "") > 140
+                or not re.fullmatch(r"[^/\\\x00-\x1f]+\.(?:bmp|gif|heic|jpe?g|png|tiff?|webp|pdf|xml|ofd|xlsx?|csv|wav)",
+                                    original.filename or "", re.I)
+                or not any(item["filename"] == original.filename and item["bytes"] == len(raw)
+                           and item["sha256"] == digest for item in source["media"])):
+            raise frappe.PermissionError
+        file = frappe.get_doc(dict(doctype="File", attached_to_doctype="Communication", attached_to_name=doc.name,
+                                   is_private=1, file_name=original.filename, content=raw)).insert()
+        return reply("message", {"name": file.name})
+    if request.method == "GET" and (match := re.fullmatch(r"/api/resource/File/([^/]+)", request.path)):
+        file = attachment(match[1])
+        return reply("data", {k: file.get(k) for k in (
+            "name", "attached_to_doctype", "attached_to_name", "is_private", "file_url")})
+    if request.method == "GET" and request.path.startswith("/private/files/"):
+        rows = frappe.get_list("File", filters={"owner": user, "is_private": 1, "file_url": request.path,
+                               "attached_to_doctype": "Communication"}, fields=["name"], limit_page_length=1)
+        file = attachment(rows[0]["name"]) if rows else None
+        if not file or file.file_url != request.path:
+            raise frappe.PermissionError
+        return Response(file.get_content(encodings=[]), mimetype="application/octet-stream",
+                        headers={"Cache-Control": "no-store", "Content-Disposition": "attachment"})
+
+    updates = {"status", "bizhub_read_state", "bizhub_read_result"}
+    if request.method == "POST" and request.path == path and set(args) <= updates | set(fixed) | {
+            "sender_full_name", "content", "communication_date", "message_id", "bizhub_source_key"}:
+        doc = frappe.get_doc({"doctype": "Communication", **args})
+        source = source_of(doc)
+        result = json.loads(doc.bizhub_read_result)
+        if (result.get("parsed_data_json") or result.get("parsed_type")
+                or source["media_status"] not in ("pending", "recalled") or doc.bizhub_read_state != source["media_status"]
+                or bool(source["media"]) != (source["media_status"] == "pending")
+                or any(not isinstance(item, dict) or set(item) != {"index", "bytes", "filename", "sha256"}
+                       for item in source["media"])):
+            raise frappe.PermissionError
+        doc.insert()
+    elif request.method == "PUT" and (match := re.fullmatch(path + r"/([^/]+)", request.path)) and set(args) <= updates:
+        doc, before = parent(match[1], write=True)
+        prior = json.loads(doc.bizhub_read_result)
+        doc.update(args)
+        after = source_of(doc)
+        changed = json.loads(doc.bizhub_read_result)
+        if (changed.get("parsed_data_json") != prior.get("parsed_data_json")
+                or changed.get("parsed_type") not in (prior.get("parsed_type"), "generic_reader")):
+            raise frappe.PermissionError
+        if after["media_status"] == "recalled" and doc.bizhub_read_state not in {"recalled", "recalled_review"}:
+            raise frappe.PermissionError
+        if before != after and after != {**before, "media_status": "recalled"}:
+            if (before["media_status"] != "pending" or doc.bizhub_read_state != "agent_pending" or not before["media"]
+                    or after != {**before, "media_status": "ready", "media": after["media"]}
+                    or len(before["media"]) != len(after["media"])):
+                raise frappe.PermissionError
+            for item, saved in zip(before["media"], after["media"]):
+                if not isinstance(saved, dict):
+                    raise frappe.PermissionError
+                file = attachment(saved.get("file"), doc.name)
+                if (saved != {**item, "file": file.name}
+                        or hashlib.sha256(file.get_content(encodings=[])).hexdigest() != item["sha256"]):
+                    raise frappe.PermissionError
+        doc.save()
+    else:
+        raise frappe.PermissionError
+    return reply("data", {"name": doc.name, "status": doc.status})
+
+
 def ingress_request(frappe, request):
     """Only received chat records for the configured groups, never a ledger operation."""
     from werkzeug.wrappers import Response
@@ -139,7 +326,7 @@ def ingress_request(frappe, request):
     groups = [g.strip() for g in os.environ.get("WECHAT_GROUPS", "").split(",") if g.strip()]
     args = frappe.form_dict
     path = "/api/resource/Communication"
-    if not groups or not has_access():
+    if not groups or DIRECT_INBOX in {g.casefold() for g in groups} or not has_access():
         raise frappe.PermissionError
     fixed = {"communication_type": "Communication", "communication_medium": "Chat", "sent_or_received": "Received"}
     if ((request.method == "GET" and request.path == path) or
@@ -192,6 +379,8 @@ def ledger(environ, start_response):
             frappe.cache.set_value("bizhub:verified:" + user, user, expires_in_sec=10)
         elif user == f"bizhub-task@{site}" and roles == {"BizHub 任务服务"}:
             response = task_request(frappe, request, user)
+        elif user == f"bizhub-direct@{site}" and roles == {"BizHub 直投收件"}:
+            response = direct_request(frappe, request)
         elif user == f"bizhub-ingress@{site}" and roles == {"BizHub 收件服务"}:
             response = ingress_request(frappe, request)
         elif user == f"bizhub-gateway@{site}" and roles == {"BizHub 身份核验"} and request.method == "GET":
@@ -239,6 +428,8 @@ def gateway():
     async def guarded(scope, receive, send):
         if scope["type"] == "http":
             path = scope["path"].rstrip("/")
+            if path == "/_backup_status" and scope["method"] in ("GET", "HEAD"):
+                return await Response(json.dumps(public_backup_status()), media_type="application/json")(scope, receive, send)
             if path in ("/_access", "/_read_access"):
                 active = has_access(synthetic_read=path == "/_read_access")
                 return await Response(status_code=204 if active else 403)(scope, receive, send)

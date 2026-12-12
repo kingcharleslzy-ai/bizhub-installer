@@ -260,14 +260,16 @@ def service_accounts(spec, *, provision):
             ("bizhub-readonly", "BizHub 只读查询", READABLE, "reader_api_token"),
             ("bizhub-task", "BizHub 任务服务", ("ToDo", "Comment"), "task_api_token"),
             ("bizhub-ingress", "BizHub 收件服务", ("Communication",), "ingress_api_token"),
+            ("bizhub-direct", "BizHub 直投收件", ("Company", "Communication", "File"), "direct_api_token"),
             ("bizhub-gateway", "BizHub 身份核验", ("User",), "api_token"),
         )
         for slug, role, tables, key in identities:
             email = f"{slug}@{site}"
-            if spec.get("action") == "rekey" and key == "ingress_api_token" and not frappe.db.exists("User", email):
+            if (spec.get("action") == "rekey" and key in {"ingress_api_token", "direct_api_token"}
+                    and not frappe.db.exists("User", email)):
                 # Restore must preserve the original role/permission rows. Provision
                 # this new identity only after a verified recovery is promoted.
-                result["legacy_identities"] = True
+                result["legacy_identities" if key == "ingress_api_token" else "legacy_direct"] = True
                 continue
             if provision and spec.get("action") != "rekey":
                 if not frappe.db.exists("Role", role):
@@ -275,8 +277,10 @@ def service_accounts(spec, *, provision):
                 for table in tables:
                     if not frappe.db.exists("Custom DocPerm", {"parent": table, "role": role}):
                         add_permission(table, role)
-                        if key == "ingress_api_token":
+                        if key in {"ingress_api_token", "direct_api_token"} and table == "Communication":
                             update_permission_property(table, role, 0, "write", 1)
+                            update_permission_property(table, role, 0, "create", 1)
+                        if key == "direct_api_token" and table == "File":
                             update_permission_property(table, role, 0, "create", 1)
                     if key == "task_api_token":
                         # Revoke both legacy grants on upgrades as well as clean installs.
@@ -287,7 +291,7 @@ def service_accounts(spec, *, provision):
                     frappe.get_doc({"doctype": "User", "email": email, "first_name": slug,
                                     "username": slug, "user_type": "System User", "enabled": 1,
                                     "send_welcome_email": 0, "roles": [{"role": role}]}).insert()
-                if key == "reader_api_token":
+                if key in {"reader_api_token", "direct_api_token"}:
                     company = spec["legal_name"]
                     if not frappe.db.exists("User Permission", {"user": email, "allow": "Company", "for_value": company}):
                         frappe.get_doc({"doctype": "User Permission", "user": email, "allow": "Company",
@@ -296,7 +300,7 @@ def service_accounts(spec, *, provision):
             doc = frappe.get_doc("User", email)
             if not doc.enabled or {row.role for row in doc.roles} != {role}:
                 raise RuntimeError("service role mismatch, review grants")
-            if key == "reader_api_token":
+            if key in {"reader_api_token", "direct_api_token"}:
                 permitted = frappe.get_all("User Permission", filters={"user": email, "allow": "Company"},
                                            fields=["for_value", "apply_to_all_doctypes"])
                 if len(permitted) != 1 or not permitted[0].apply_to_all_doctypes:
@@ -382,8 +386,8 @@ def evidence(spec):
                     with path.open("rb") as f:
                         files[str(path.relative_to(SITES_DIR / site))] = hashlib.file_digest(f, "sha256").hexdigest()
         if spec.get("decrypt"):
-            for slug in ("bizhub-task", "bizhub-readonly", "bizhub-gateway", "bizhub-ingress"):
-                if slug == "bizhub-ingress" and not frappe.db.exists("User", f"{slug}@{site}"):
+            for slug in ("bizhub-task", "bizhub-readonly", "bizhub-gateway", "bizhub-ingress", "bizhub-direct"):
+                if slug in {"bizhub-ingress", "bizhub-direct"} and not frappe.db.exists("User", f"{slug}@{site}"):
                     continue  # Pre-upgrade recovery point without this identity.
                 if not get_decrypted_password("User", f"{slug}@{site}", fieldname="api_secret"):
                     raise RuntimeError("unreadable service credential")
@@ -552,6 +556,13 @@ try:
         }))
         frappe.db.commit()
 
+    if payload.get("sample_tax_id"):
+        company = frappe.get_doc("Company", payload["legal_name"])
+        if company.tax_id and company.tax_id != payload["sample_tax_id"]:
+            raise RuntimeError("sample company identity conflict")
+        company.tax_id = payload["sample_tax_id"]
+        company.save()
+
     # Enable standard ERPNext username login and persist the planned IANA timezone
     frappe.db.set_single_value("System Settings", "allow_login_using_user_name", 1)
     frappe.db.set_single_value("System Settings", "time_zone", payload["timezone"])
@@ -630,6 +641,7 @@ finally:
         "site": site,
         "legal_name": legal_name,
         "abbr": abbr,
+        "sample_tax_id": spec.get("sample_tax_id") if created_site else None,
         "country": country,
         "timezone": timezone_name,
         "currency": currency,

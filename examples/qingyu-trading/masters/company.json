@@ -7,6 +7,7 @@
   "label": "虚构样本，不可报销",
   "perpetual_inventory": true,
   "preset": "trading_light_assembly",
+  "tax_id": "QYSAMPLE0000000001",
   "timezone": "Asia/Shanghai",
   "valuation_method": "Moving Average"
 }

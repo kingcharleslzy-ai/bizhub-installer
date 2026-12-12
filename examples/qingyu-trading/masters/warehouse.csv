@@ -1,3 +1,3 @@
-Warehouse Name,Parent Warehouse,Company
-原料仓,全部仓库 - QY,青屿样板商贸（QY）
-成品仓,全部仓库 - QY,青屿样板商贸（QY）
+warehouse_name,parent_warehouse
+原料仓,All Warehouses - QY
+成品仓,All Warehouses - QY

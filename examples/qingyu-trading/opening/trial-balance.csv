@@ -1,9 +1,8 @@
-Account Key,Debit,Credit
-bank,10000.00,0.00
-wechat,0.00,0.00
-alipay,0.00,0.00
-stock,400.00,0.00
-receivable,500.00,0.00
-payable,0.00,300.00
-equity,0.00,10600.00
-temporary_opening,0.00,0.00
+account,debit,credit
+样板银行存款 - QY,10000.00,0.00
+微信钱包 - QY,0.00,0.00
+支付宝钱包 - QY,0.00,0.00
+Stock In Hand - QY,400.00,0.00
+Debtors - QY,500.00,0.00
+Creditors - QY,0.00,300.00
+Capital Stock - QY,0.00,10600.00

@@ -1,2 +1,2 @@
-Supplier Name,Supplier Type,Supplier Group,Default Currency
-样板配件厂,Company,样板供方组,CNY
+supplier_name,supplier_type,supplier_group,default_currency,tax_id
+样板配件厂,Company,Local,CNY,SPSAMPLE0000000002

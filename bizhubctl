@@ -46,7 +46,8 @@ RUNTIME_CONTAINER = "bizhub-runtime"
 EDGE_CONTAINER = "bizhub-edge"
 ERP_BACKEND_CONTAINER = "bizhub-erp-backend"
 CLOUD_DUTY_CONTAINER = "bizhub-cloud-duty"
-WORKERS = ("cloud_duty_desk", "collector", "duty_board_service", "generic_reader", "health")
+WORKERS = ("channel_intake", "cloud_duty_desk", "collector", "duty_board_service", "generic_reader", "health")
+STARTABLE_WORKERS = ("cloud_duty_desk", "collector", "generic_reader", "health")
 INGRESS_ROLES = ("collector", "generic_reader")
 PUBLIC_REPOSITORY = "kingcharleslzy-ai/bizhub-installer"
 # Future releases pin the reviewed manifest bytes (including the private build
@@ -423,7 +424,7 @@ def worker_role(instance):
     role = instance.get("worker", "cloud_duty_desk" if duty == "agno_api" else "off")
     if role == "duty_board_service":
         raise ValueError("duty_board_service requires a dedicated host, unavailable in this stack")
-    if role not in ("off", *WORKERS) or (role == "cloud_duty_desk") != (duty == "agno_api"):
+    if role not in ("off", *STARTABLE_WORKERS) or (role == "cloud_duty_desk") != (duty == "agno_api"):
         raise ValueError("select one registered worker with matching duty settings")
     return role
 
@@ -435,7 +436,9 @@ def worker_service(instance):
 
 
 def generic_limits(role):
-    sources = ["wechat"] if role in INGRESS_ROLES else ["duty"] if role == "cloud_duty_desk" else []
+    # The web service accepts authenticated submissions, never a worker lease.
+    sources = {"off": ["direct"], "cloud_duty_desk": ["duty"], "health": [],
+               "collector": ["wechat"], "generic_reader": ["wechat"]}[role]
     caps = dict(items=100, bytes=64 * 1024 * 1024, requests=20, parallel=1, tokens=655360)
     return {"request_tokens": 32768, "sources": sources,
             **{key: caps.copy() for key in ("source", "sender", "company", "account")}}
@@ -445,6 +448,8 @@ def group_digest(role, config):
     if role not in INGRESS_ROLES:
         return None
     groups = config.get("WECHAT_GROUPS", "")
+    if any(g.strip().casefold() == "bizhub:submissions" for g in groups.split(",")):
+        raise ValueError("the direct submissions inbox is reserved")
     if not any(g.strip() for g in groups.split(",")):
         raise ValueError("configure WECHAT_GROUPS before enabling ingress or reading")
     return hashlib.sha256(groups.encode()).hexdigest()
@@ -484,7 +489,8 @@ def make_plan(args: argparse.Namespace) -> dict[str, Any]:
 
     source = source_identity()
     if hosted_rehearsal(source) and REVIEWED_MANIFEST_SHA256:
-        if args.profile_id != "github-e2e" or legal_name != "GitHub E2E Synthetic Company":
+        if args.profile_id != "qingyu-sample" and (
+                args.profile_id != "github-e2e" or legal_name != "GitHub E2E Synthetic Company"):
             raise RuntimeError("unsigned rehearsals require the disposable synthetic company")
         source["rehearsal_only"] = True
     manifest = release_manifest(source)
@@ -566,6 +572,7 @@ def make_plan(args: argparse.Namespace) -> dict[str, Any]:
             "worker": role,
             "runtime_profile": "generic",
             "generic_limits": generic_limits(role),
+            "runtime_limits": generic_limits("off"),
             "groups_sha256": group_digest(role, read_env_file(ETC / "secrets.env")),
             "target_host_frontend_build": False,
         },
@@ -582,6 +589,8 @@ def make_plan(args: argparse.Namespace) -> dict[str, Any]:
         "external_steps": external_steps,
         "rollback": "compatible program images and resource limits only; never overwrite current records or files",
     }
+    if args.profile_id == "qingyu-sample":
+        plan["sample_tax_id"] = isolated_sample_identity(plan)
     plan["plan_hash"] = plan_hash(plan)
     return plan
 
@@ -605,15 +614,20 @@ def require_apply_environment(plan: dict[str, Any]) -> None:
             raise RuntimeError(f"plan source {key} does not match this checkout")
     if plan["source"].get("rehearsal_only"):
         state = current_state()
-        if (not hosted_rehearsal(source) or plan["company_profile"]["profile_id"] != "github-e2e"
-                or plan["company_profile"]["legal_name"] != "GitHub E2E Synthetic Company"
+        company = plan["company_profile"]
+        if (not hosted_rehearsal(source) or (company["profile_id"] != "qingyu-sample" and (
+                company["profile_id"] != "github-e2e" or company["legal_name"] != "GitHub E2E Synthetic Company"))
                 or (state and (not state["source"].get("rehearsal_only") or state["mode"] != "sample"))):
             raise RuntimeError("rehearsal plan cannot be used on this host")
+    if plan["company_profile"]["profile_id"] == "qingyu-sample" or "sample_tax_id" in plan:
+        if isolated_sample_identity(plan) != plan.get("sample_tax_id"):
+            raise RuntimeError("sample tax identity differs from the approved pack")
     if plan["source"]["application_sha256"] != application_digest():
         raise RuntimeError("application files do not match the planned checksum")
     instance = plan["instance"]
     role = worker_role(instance)
     if (instance.get("runtime_profile") != "generic" or instance.get("generic_limits") != generic_limits(role)
+            or instance.get("runtime_limits") != generic_limits("off")
             or instance.get("groups_sha256") != group_digest(role, read_env_file(ETC / "secrets.env"))):
         raise RuntimeError("runtime profile, limits or ingress groups differ from approved plan")
     if plan["source"].get("core_source_commit") != CORE_SOURCE_COMMIT or "cloud_duty_acp" in plan["instance"]:
@@ -729,6 +743,9 @@ def write_compose_env(plan: dict[str, Any]) -> Path:
         "BIZHUB_STATUS_DIR": str(DATA / "public-status"),
         "COMPOSE_PROFILES": "",
         "BIZHUB_GENERIC_LIMITS": canonical(generic_limits(role)).decode(),
+        "BIZHUB_RUNTIME_LIMITS": canonical(generic_limits("off")).decode(),
+        "BIZHUB_DIRECT_USER": "bizhub-direct@" + instance["erpnext_site"],
+        "BIZHUB_DIRECT_TOKEN": secrets_values.get("ERPNEXT_DIRECT_API_TOKEN", ""),
         "BIZHUB_WORKER_ROLE": role if role not in ("off", "cloud_duty_desk") else "off",
         "BIZHUB_DUTY_MODULE": "service_access" if legacy else "backend.worker_main",
         "BIZHUB_CLOUD_DUTY_DESK_ENABLED": "0" if duty == "off" else "1",
@@ -1322,6 +1339,7 @@ def bootstrap_erpnext_site(plan: dict[str, Any], admin_password: str) -> dict[st
         "admin_username": plan["administrator"]["username"],
         "legal_name": plan["company_profile"]["legal_name"],
         "brand_mark": plan["company_profile"]["brand_mark"],
+        "sample_tax_id": plan.get("sample_tax_id"),
         "timezone": plan["company_profile"]["timezone"],
         "currency": plan["company_profile"]["currency"],
     }
@@ -1333,11 +1351,17 @@ def save_identities(plan, result, secrets_values, ro_password):
     task = result.pop("task_api_token")
     legacy = result.pop("legacy_identities", False)
     ingress = None if legacy else result.pop("ingress_api_token")
+    direct = None if result.pop("legacy_direct", False) else result.pop("direct_api_token")
     api_token = str(result.pop("api_token", "")).strip()
     reader_api_token = str(result.pop("reader_api_token", "")).strip()
     db_name = str(result.get("readonly_db_name") or "").strip()
     readonly_db_url = _build_readonly_db_url(db_name, ro_password)
     credentials = (task, api_token, reader_api_token) + (() if legacy else (ingress,))
+    if direct is not None:
+        credentials += (direct,)
+        secrets_values["ERPNEXT_DIRECT_API_TOKEN"] = direct
+    else:
+        secrets_values.pop("ERPNEXT_DIRECT_API_TOKEN", None)
     if len({t.partition(":")[0] for t in credentials}) != len(credentials) or not all(re.fullmatch("[^:]+:[^:]+", t) for t in credentials):
         raise RuntimeError("ERPNext bootstrap did not return valid API tokens")
     secrets_values["ERPNEXT_TASK_API_TOKEN"] = task
@@ -1581,6 +1605,16 @@ def internal_url(container, port):
     return f"http://{ipaddress.ip_address(address)}:{port}"
 
 
+def publish_access(state):
+    synthetic = state.get("synthetic", False) and state["mode"] == "sample"
+    publish("access", {"expires": state.get("expires", 0) if state["mode"] == "live" else 0,
+                       "synthetic": synthetic, "sample_direct": synthetic and ROOT != Path("/")
+                       and state["company_profile"]["profile_id"] == "qingyu-sample"
+                       and state["instance"]["bind_address"] == "127.0.0.1"
+                       and state["instance"]["compose_project"] == sample_project_name(ROOT)
+                       and worker_role(state["instance"]) == "off"})
+
+
 def publish(name, payload):
     status = DATA / "public-status"
     status.mkdir(exist_ok=True, mode=0o755)
@@ -1747,7 +1781,7 @@ def install(args: argparse.Namespace) -> dict[str, Any]:
     if bootstrap_info is not None:
         state["site_bootstrap"] = bootstrap_info
     write_state(state)
-    publish("access", {"expires": 0, "synthetic": state["synthetic"]})
+    publish_access(state)
     start_worker(state["instance"])
     return {
         "status": "installed",
@@ -1761,7 +1795,7 @@ def install(args: argparse.Namespace) -> dict[str, Any]:
 RUNTIME_VOLUMES = ("runtime-data", "cloud-duty-sandbox", "cloud-duty-state")
 WRITERS = ("bizhub-edge", "erp-frontend", "erp-scheduler", "erp-worker", "erp-websocket",
            "bizhub-runtime", "erp-backend")
-PERSISTENT = {"supervisor_team.db", "model-usage.json", "model-routes.json", "watermarks.json",
+PERSISTENT = {"supervisor_team.db", "model-usage.json", "model-routes.json", "watermarks.json", "communication-watermark.json",
               "cloud_duty_worker_status.json", "pending.json", "checkpoints.json", "budgets.json", "connectors.json"}
 
 
@@ -2105,9 +2139,17 @@ def resume(state, *, paused=False):
         state.update(status="recovered_paused", mode="sample")
     write_state(state)
     if not paused:
-        publish("access", {"expires": state.get("expires", 0) if state.get("mode") == "live" else 0,
-                           "synthetic": state.get("synthetic", False) and state.get("mode") == "sample"})
+        publish_access(state)
         start_worker(state["instance"])
+
+
+def publish_backup(state):
+    point = state["backup"]
+    verified = (state["mode"] == "live" and bool(state.get("receipt")) and point["rehearsal"] is False
+                and point["repository"] == state.get("repository") and state["expires"] > time.time()
+                and state["expires"] == datetime.fromisoformat(point["recovery_point"]).timestamp() + 86400)
+    publish("backup", {"status": point["status"], "recovery_point": point["recovery_point"],
+                       "gap": "since recovery_point", "rehearsal": point["rehearsal"], "offsite_verified": verified})
 
 
 def backup_instance(args):
@@ -2138,8 +2180,7 @@ def backup_instance(args):
             state["expires"] = datetime.fromisoformat(meta["created_at"]).timestamp() + 86400
             publish("access", {"expires": state["expires"]})
         write_state(state)
-        publish("backup", {"status": "ok", "recovery_point": meta["created_at"], "gap": "since recovery_point",
-                           "rehearsal": args.rehearsal})
+        publish_backup(state)
         return result
     except Exception:
         publish("backup", {"status": "failed", "gap": "unknown",
@@ -2161,6 +2202,7 @@ def restore_instance(args):
         raise RuntimeError("recovery must have consumption disabled")
     ensure_directories()
     publish("access", {"expires": 0})
+    publish("backup", {"status": "unverified", "recovery_point": None, "offsite_verified": False})
     env = restic_env(args.rehearsal)
     with tempfile.TemporaryDirectory(dir=BACKUPS) as tmp:
         stage = Path(tmp)
@@ -2198,31 +2240,42 @@ def restore_instance(args):
             raise RuntimeError("post-restart persistent volume state differs")
         publish("backup", {"status": "recovered_paused", "gap": "unknown", "recovery_point": meta["created_at"]})
         state.update(recovery_point=meta["created_at"], recovery_origin=meta["origin"],
-                     repository=remote_id(env), rehearsal=args.rehearsal)
-        write_state(state)
+                     recovery_plan_hash=meta["plan_hash"], repository=remote_id(env), rehearsal=args.rehearsal)
         receipt = {"origin": meta["origin"], "target": target_fingerprint(), "snapshot": args.snapshot,
-                   "site": meta["ledger"]["site"], "plan_hash": meta["plan_hash"], "repository": remote_id(env),
+                   "site": meta["ledger"]["site"], "plan_hash": meta["plan_hash"], "repository": state["repository"],
                    "rehearsal": args.rehearsal}
         with tempfile.TemporaryDirectory(dir=BACKUPS) as proof:
             write_secure(Path(proof) / "receipt.json", canonical(receipt))
             proof_id = upload(env, proof, "bizhub-restore-drill")
+        state["recovery_proof"] = proof_id
+        write_state(state)
     return {"status": "recovered_paused", "gap": "unknown", "receipt": proof_id}
 
 
+def verify_drill(env, proof_id, state, snapshot_id, source_plan, origin, *, target=None):
+    with tempfile.TemporaryDirectory(dir=BACKUPS) as tmp:
+        fetch(env, proof_id, tmp)
+        path = Path(tmp) / "receipt.json"
+        if path.is_symlink() or not path.is_file():
+            raise RuntimeError("missing restore receipt")
+        receipt = json.loads(path.read_bytes())
+    destination = receipt.get("target")
+    if (not isinstance(destination, str) or not re.fullmatch("[0-9a-f]{64}", destination)
+            or destination == origin or (target is not None and destination != target)
+            or receipt["origin"] != origin or receipt["rehearsal"] is not False
+            or receipt["snapshot"] != snapshot_id or receipt["repository"] != remote_id(env)
+            or receipt["site"] != state["instance"]["erpnext_site"] or receipt["plan_hash"] != source_plan):
+        raise RuntimeError("no matching independent restore drill")
+
+
 def accept_drill(state, proof_id):
-    if state["source"].get("rehearsal_only"):
-        raise RuntimeError("an unsigned rehearsal cannot be activated")
+    if state["source"].get("rehearsal_only") or state["company_profile"]["profile_id"] == "qingyu-sample":
+        raise RuntimeError("a rehearsal or sample project cannot be activated")
     env = restic_env(False)
     point = state["backup"]
     if point["rehearsal"] or point["repository"] != remote_id(env):
         raise RuntimeError("no verified offsite backup")
-    with tempfile.TemporaryDirectory(dir=BACKUPS) as tmp:
-        fetch(env, proof_id, tmp)
-        receipt = json.loads((Path(tmp) / "receipt.json").read_bytes())
-    if (receipt["origin"] != target_fingerprint() or receipt["target"] == receipt["origin"] or receipt["rehearsal"]
-            or receipt["snapshot"] != point["snapshot"] or receipt["repository"] != point["repository"]
-            or receipt["site"] != state["instance"]["erpnext_site"] or receipt["plan_hash"] != state["plan_hash"]):
-        raise RuntimeError("no matching independent restore drill")
+    verify_drill(env, proof_id, state, point["snapshot"], state["plan_hash"], target_fingerprint())
     expires = datetime.fromisoformat(point["recovery_point"]).timestamp() + 86400
     if expires <= time.time():
         raise RuntimeError("backup expired")
@@ -2234,20 +2287,29 @@ def accept_drill(state, proof_id):
 def promote_recovery(args):
     state = current_state()
     if (not state or state["status"] != "recovered_paused" or state.get("rehearsal", True)
-            or state["source"].get("rehearsal_only")):
+            or state["source"].get("rehearsal_only") or state["company_profile"]["profile_id"] == "qingyu-sample"):
         raise RuntimeError("only verified independent disaster recovery can be promoted")
     expected = f"promote-fenced-reconciled:{state['plan_hash']}:{state['restored_from']}"
-    if args.approve != expected or remote_id(restic_env(False)) != state["repository"]:
+    env = restic_env(False)
+    if args.approve != expected or remote_id(env) != state["repository"]:
         raise RuntimeError("explicit source fencing and gap reconciliation approval required")
+    proof = state.get("recovery_proof")
+    if proof:
+        verify_drill(env, proof, state, state["restored_from"], state["recovery_plan_hash"],
+                     state["recovery_origin"], target=target_fingerprint())
     run(["systemctl", "is-active", "--quiet", "bizhub-backup.timer"])
     run(["systemctl", "is-enabled", "--quiet", "bizhub-backup.timer"])
     expires = datetime.fromisoformat(state["recovery_point"]).timestamp() + 86400
     if expires <= time.time():
         raise RuntimeError("recovery point expired; review the gap before resuming")
     evidence(state)
-    if not read_env_file(ETC / "secrets.env").get("ERPNEXT_INGRESS_API_TOKEN"):
+    credentials = read_env_file(ETC / "secrets.env")
+    if not credentials.get("ERPNEXT_INGRESS_API_TOKEN") or not credentials.get("ERPNEXT_DIRECT_API_TOKEN"):
         provision(state)
     state.update(status="installed", mode="live", expires=expires, gap="operator reconciled")
+    if proof:  # Older recoveries have no saved receipt and stay unverified.
+        state.update(receipt=proof, backup={"snapshot": state["restored_from"], "repository": state["repository"],
+                     "status": "ok", "rehearsal": False, "recovery_point": state["recovery_point"]})
     company = state["company_profile"]
     company["authority_epoch"] += 1
     company["writer_instance_id"] = "deployment-writer:" + hashlib.sha256(
@@ -2257,6 +2319,8 @@ def promote_recovery(args):
     check_running_ids(state["image_ids"])
     wait_healthy(state)
     write_state(state)
+    if proof:
+        publish_backup(state)
     publish("access", {"expires": expires})
     return {"status": "promoted", "mode": "live", "outbound_connectors": "paused"}
 
@@ -2274,6 +2338,8 @@ def restart_instance(args):
     check_worker_support(state)
     freeze(state)
     resume(state)
+    if args.accept_drill:
+        publish_backup(state)
     return {"status": "restarted", "health": state["health"], "mode": state["mode"]}
 
 
@@ -2793,6 +2859,7 @@ def load_sample_pack(pack: Path) -> dict[str, Any]:
     if manifest_path.is_symlink() or not manifest_path.is_file() or manifest_path.stat().st_size > 256 * 1024:
         raise ValueError("sample pack manifest.json is missing or too large")
     manifest_raw = manifest_path.read_bytes()
+    sample_scan_markers(manifest_raw.decode("utf-8"), "manifest")
     manifest = json.loads(manifest_raw.decode("utf-8"), parse_constant=reject_json_constant,
                           parse_float=reject_json_constant)
     if not isinstance(manifest, dict) or set(manifest) != SAMPLE_MANIFEST_KEYS:
@@ -2849,6 +2916,7 @@ def load_sample_pack(pack: Path) -> dict[str, Any]:
         if len(raw) != entry["bytes"] or hashlib.sha256(raw).hexdigest() != entry["sha256"]:
             raise ValueError(f"sample file does not match its SHA-256 manifest entry: {path}")
         try:
+            sample_scan_markers(raw.decode("utf-8", errors="replace"), path)
             sample_check_content(path, raw)
         except (UnicodeDecodeError, zipfile.BadZipFile, ElementTree.ParseError, csv.Error, struct.error) as exc:
             raise ValueError(f"sample file is malformed: {path}") from exc
@@ -2903,7 +2971,9 @@ class SampleLedger:
         self.references: dict[tuple[str, str], Decimal] = {}
         self.tax_invoices: dict[str, dict[str, Any]] = {}
         self.blocked = 0
-        self.accounts = {row["Key"] for row in sample_csv(self.files["masters/accounts.csv"], "accounts")}
+        self.account_keys = {row["Account Name"]: row["Key"]
+                             for row in sample_csv(self.files["masters/accounts.csv"], "accounts")}
+        self.accounts = set(self.account_keys.values())
         bom = sample_csv(self.files["masters/bom.csv"], "bom")
         self.bom = {row["Component"]: int(row["Component Qty"]) for row in bom}
 
@@ -2972,14 +3042,14 @@ class SampleLedger:
         self.history.append(event)
 
     def import_masters(self) -> int:
-        tables = {"customer": ("masters/customer.csv", "Customer Name"), "supplier": ("masters/supplier.csv", "Supplier Name"),
-                  "uom": ("masters/uom.csv", "UOM Name"), "item": ("masters/item.csv", "Item Code"),
-                  "price": ("masters/item-price.csv", "Item Code"), "warehouse": ("masters/warehouse.csv", "Warehouse Name"),
+        tables = {"customer": ("masters/customer.csv", "customer_name"), "supplier": ("masters/supplier.csv", "supplier_name"),
+                  "uom": ("masters/uom.csv", "uom_name"), "item": ("masters/item.csv", "item_code"),
+                  "price": ("masters/item-price.csv", "item_code"), "warehouse": ("masters/warehouse.csv", "warehouse_name"),
                   "employee": ("masters/employee.csv", "Employee Name"), "bom": ("masters/bom.csv", "Item")}
         created = 0
         for kind, (path, column) in tables.items():
             for row in sample_csv(self.files[path], path):
-                key = row[column] + ("@" + row["Price List"] if kind == "price" else "")
+                key = row[column] + ("@" + row["price_list"] if kind == "price" else "")
                 if key not in self.masters.setdefault(kind, set()):
                     self.masters[kind].add(key)
                     created += 1
@@ -2992,38 +3062,45 @@ class SampleLedger:
 
     def import_opening_base(self) -> None:
         for row in sample_csv(self.files["opening/stock-reconciliation.csv"], "stock"):
-            key = "opening-stock:" + row["Item Code"] + "@" + row["Warehouse"]
+            key = "opening-stock:" + row["item_code"] + "@" + row["warehouse"]
             if key in self.docs:
                 continue
-            self.require("item", row["Item Code"])
-            self.require("warehouse", row["Warehouse"])
-            qty, rate = sample_qty(int(row["Qty"])), sample_money(row["Valuation Rate"])
+            self.require("item", row["item_code"])
+            self.require("warehouse", row["warehouse"].removesuffix(" - QY"))
+            qty, rate = sample_qty(int(row["qty"])), sample_money(row["valuation_rate"])
             self.new_doc(key, kind="opening_stock")
-            self.stock_in(row["Item Code"], qty, rate * qty)
+            self.stock_in(row["item_code"], qty, rate * qty)
             self.post([("stock", rate * qty), ("temporary_opening", -rate * qty)])
-        for index, row in enumerate(sample_csv(self.files["opening/opening-balances.csv"], "balances")):
-            key = f"opening-balance:{row['Account Key']}"
-            if key in self.docs:
+        # Stock and parties have their own native opening tools. Only the
+        # remaining balances pass through the temporary opening account.
+        for row in sample_csv(self.files["opening/trial-balance.csv"], "trial"):
+            account = self.account_keys[row["account"]]
+            if account == "temporary_opening":
+                raise ValueError("the trial balance cannot contain the temporary opening account")
+            key = "opening-balance:" + account
+            amount = sample_money(row["debit"]) - sample_money(row["credit"])
+            if account in {"stock", "receivable", "payable"} or key in self.docs or not amount:
                 continue
             self.new_doc(key, kind="opening_balance")
-            amount = sample_money(row["Debit"]) - sample_money(row["Credit"])
-            self.post([(row["Account Key"], amount), (row["Against"], -amount)])
+            self.post([(account, amount), ("temporary_opening", -amount)])
 
     def import_opening_invoices(self, path: str) -> tuple[int, int, int]:
         ok = failed = skipped = 0
-        for row in sample_csv(self.files[path], path):
-            number = row["Invoice Number"]
-            party_kind = {"Sales": "customer", "Purchase": "supplier"}[row["Invoice Type"]]
+        sales = "opening/opening-sales-invoices.csv"
+        cutoff = datetime.fromisoformat(self.pack["manifest"]["anchors"]["opening_date"])
+        for row in sample_csv(self.files[sales], sales) + sample_csv(self.files[path], path):
+            number = row["invoice_number"]
+            party_kind = {"Sales": "customer", "Purchase": "supplier"}[row["invoice_type"]]
             if number in self.docs:
                 skipped += 1
                 continue
-            if row["Party"] not in self.masters.get(party_kind, set()):
+            if row["party"] not in self.masters.get(party_kind, set()):
                 failed += 1
                 continue
-            amount = sample_money(row["Outstanding Amount"])
+            amount = sample_money(row["outstanding_amount"])
             side = "receivable" if party_kind == "customer" else "payable"
-            self.new_doc(number, kind="opening_invoice", side=side, party=row["Party"], outstanding=amount,
-                         due_day=int(row["Due Day Offset"]))
+            self.new_doc(number, kind="opening_invoice", side=side, party=row["party"], outstanding=amount,
+                         due_day=(datetime.fromisoformat(row["due_date"]) - cutoff).days)
             sign = 1 if side == "receivable" else -1
             self.post([(side, sign * amount), ("temporary_opening", -sign * amount)])
             ok += 1
@@ -3048,11 +3125,11 @@ class SampleLedger:
         if created or ok or failed or self.snapshot() != before:
             raise ValueError("sample opening resubmission created new records")
         trial = sample_csv(self.files["opening/trial-balance.csv"], "trial")
-        if sum(sample_money(r["Debit"]) for r in trial) != sum(sample_money(r["Credit"]) for r in trial):
+        if sum(sample_money(r["debit"]) for r in trial) != sum(sample_money(r["credit"]) for r in trial):
             raise ValueError("sample opening trial balance does not balance")
         for row in trial:
-            if self.bal(row["Account Key"]) != sample_money(row["Debit"]) - sample_money(row["Credit"]):
-                raise ValueError(f"sample opening differs from trial balance: {row['Account Key']}")
+            if self.bal(self.account_keys[row["account"]]) != sample_money(row["debit"]) - sample_money(row["credit"]):
+                raise ValueError(f"sample opening differs from trial balance: {row['account']}")
 
     def on_purchase_order(self, event: dict[str, Any], facts: dict[str, Any]) -> None:
         self.require("supplier", facts["party"])
@@ -3236,7 +3313,7 @@ class SampleLedger:
         rows = self.statement_rows(facts["file"])
         if account == "bank":
             running = Decimal("10000.00")
-            for row in sorted(rows, key=lambda item: (int(item["日"]), item["交易号"])):
+            for row in sorted(rows, key=lambda item: (datetime.fromisoformat(item["日期"]), item["流水号"])):
                 running += sample_money(row["金额"])
                 if running != sample_money(row["余额"]):
                     raise ValueError("sample bank statement running balance is inconsistent")
@@ -3244,13 +3321,13 @@ class SampleLedger:
             if row.get("状态", "成功") != "成功":
                 pending += 1
                 continue
-            key, amount = (account, row["交易号"]), sample_money(row["金额"])
+            key, amount = (account, row["流水号"]), sample_money(row["金额"])
             if key in self.transactions:
                 if self.transactions[key] != amount:
-                    raise ValueError(f"sample statement row changed amount: {row['交易号']}")
+                    raise ValueError(f"sample statement row changed amount: {row['流水号']}")
                 continue
             if self.references.get(key) != amount:
-                raise ValueError(f"sample statement row has no matching formal entry: {row['交易号']}")
+                raise ValueError(f"sample statement row has no matching formal entry: {row['流水号']}")
             self.transactions[key] = amount
             new += 1
         expected = event["expect"]
@@ -3653,11 +3730,34 @@ def make_sample_plan(args: argparse.Namespace) -> dict[str, Any]:
     return plan
 
 
+def isolated_sample_identity(plan):
+    marker_path = ROOT / SAMPLE_MARKER
+    if (ROOT == Path("/") or marker_path.is_symlink() or not marker_path.is_file()
+            or any(path.stat().st_uid != 0 or path.stat().st_mode & 0o022 for path in (ROOT, marker_path))):
+        raise RuntimeError("isolated sample root required")
+    marker = json.loads(marker_path.read_bytes())
+    report, pack, _ = verify_sample_pack(repository_root() / "examples/qingyu-trading", require_pinned=True)
+    profile, instance = plan["company_profile"], plan["instance"]
+    if (marker.get("synthetic") is not True or marker.get("pack_manifest_sha256") != report["manifest_sha256"]
+            or marker.get("compose_project") != sample_project_name(ROOT)
+            or instance["compose_project"] != marker["compose_project"] or worker_role(instance) != "off"
+            or instance["access"] != "loopback" or instance["bind_address"] != "127.0.0.1" or instance.get("hostname")
+            or instance["port"] != marker.get("port") or plan["administrator"]["username"] != "sample-operator"
+            or profile["profile_id"] != "qingyu-sample" or any(profile.get(k) != v for k, v in sample_company(pack).items())
+            or ("plan_hash" in plan and marker.get("inner_plan_hash") != plan["plan_hash"])):
+        raise RuntimeError("sample identity or isolation differs from the approved plan")
+    return json.loads(pack["files"]["masters/company.json"])["tax_id"]
+
+
 def sample_child_env(sample_root: Path) -> dict[str, str]:
     env = {"PATH": os.environ.get("PATH", "/usr/sbin:/usr/bin:/sbin:/bin"), "LANG": "C.UTF-8",
            "BIZHUBCTL_ROOT": str(sample_root)}
     if os.environ.get("BIZHUB_ALLOW_UNRELEASED_COMMIT") == "1":
         env["BIZHUB_ALLOW_UNRELEASED_COMMIT"] = "1"
+        if os.getenv("GITHUB_ACTIONS") == "true" and hosted_rehearsal(source_identity()):
+            for key in ("GITHUB_ACTIONS", "RUNNER_ENVIRONMENT", "GITHUB_REPOSITORY", "GITHUB_WORKFLOW_REF",
+                        "GITHUB_REF", "BIZHUB_E2E_COMMIT", "GITHUB_SHA"):
+                env[key] = os.environ[key]
     return env
 
 
@@ -3693,7 +3793,7 @@ def sample_init(args: argparse.Namespace) -> dict[str, Any]:
     if not sample_root.exists():
         sample_root.parent.mkdir(mode=0o750, parents=True, exist_ok=True)
         sample_root.mkdir(mode=0o750)
-    marker = {"synthetic": True, "compose_project": plan["compose_project"], "plan_hash": plan["plan_hash"],
+    marker = {"synthetic": True, "port": plan["access"]["port"], "compose_project": plan["compose_project"], "plan_hash": plan["plan_hash"],
               "pack_manifest_sha256": plan["pack"]["manifest_sha256"], "created_at": now()}
     write_secure(sample_root / SAMPLE_MARKER, canonical(marker) + b"\n")
     company = plan["company"]
@@ -3904,13 +4004,51 @@ def validate_try_bundle_dir(output: Path) -> dict[str, Any]:
     first_screen = data_gzip  # first screen loads data only; images are fetched on demand
     if data_gzip > TRY_DATA_GZIP_LIMIT or first_screen > TRY_FIRST_SCREEN_GZIP_LIMIT or image_bytes > TRY_IMAGES_LIMIT:
         raise ValueError("try bundle exceeds its transfer budget")
-    manifest = json.loads((output / "bundle-manifest.json").read_bytes())
+    for name in found:
+        sample_scan_markers((output / name).read_bytes().decode("utf-8", errors="replace"), name)
+    manifest_raw = (output / "bundle-manifest.json").read_bytes()
+    manifest = json.loads(manifest_raw)
+    schema = {"schema": str, "source_pack": {"id": str, "version": str, "manifest_sha256": str},
+              "files": [{"path": str, "sha256": str}]}
+    if "readback_sha256" in manifest:
+        schema["readback_sha256"] = str
+        if not re.fullmatch("[0-9a-f]{64}", str(manifest["readback_sha256"])):
+            raise ValueError("invalid readback digest")
+    try_check_value(manifest, schema, "bundle-manifest")
+    if (manifest_raw != canonical(manifest) + b"\n" or manifest["schema"] != "bizhub.try-bundle-manifest.v1"
+            or raw != canonical(data) + b"\n" or not re.fullmatch("[0-9a-f]{64}", manifest["source_pack"]["manifest_sha256"])):
+        raise ValueError("noncanonical try bundle")
     listed = {row["path"]: row["sha256"] for row in manifest["files"]}
     actual = {name: hashlib.sha256((output / name).read_bytes()).hexdigest() for name in found - {"bundle-manifest.json"}}
-    if listed != actual:
+    if listed != actual or len(listed) != len(manifest["files"]):
         raise ValueError("try bundle manifest differs from its files")
     return {"data_gzip_bytes": data_gzip, "first_screen_gzip_bytes": first_screen, "image_bytes": image_bytes,
             "files": len(found)}
+
+
+def verify_sample_readback(args, report, month):
+    """Compare the operator's independently pinned receipt. Never publish its contents."""
+    path = getattr(args, "readback_proof", None)
+    digest = getattr(args, "readback_sha256", None)
+    if path is None and digest is None:
+        return None  # offline preview only
+    if (path is None or not re.fullmatch("[0-9a-f]{64}", digest or "") or path.is_symlink()
+            or not path.is_file() or path.stat().st_size > 64 * 1024):
+        raise ValueError("a bounded readback proof and its independently reviewed SHA-256 are required")
+    raw = path.read_bytes()
+    if not secrets.compare_digest(hashlib.sha256(raw).hexdigest(), digest):
+        raise ValueError("readback proof SHA-256 mismatch")
+    proof = json.loads(raw)
+    expected = {"schema": "bizhub.sample-readback.v1", "status": "passed", "core_source_commit": CORE_SOURCE_COMMIT,
+                **{key: report[key] for key in ("manifest_sha256", "days_checked", "events", "controls",
+                                               "customer_trace", "second_pass", "variant_partial_receipt")},
+                "counts": {key: month["final"][key] for key in ("account_transactions", "open_reviews", "open_attention")}}
+    if (not isinstance(proof, dict) or raw.rstrip(b"\n") != canonical(proof)
+            or not isinstance(proof.get("ledger_sha256"), str)
+            or not re.fullmatch("[0-9a-f]{64}", proof["ledger_sha256"])
+            or canonical(proof) != canonical({**expected, "ledger_sha256": proof["ledger_sha256"]})):
+        raise ValueError("readback proof differs from the pinned sample and expected results")
+    return digest
 
 
 def export_try_bundle(args: argparse.Namespace) -> dict[str, Any]:
@@ -3918,6 +4056,7 @@ def export_try_bundle(args: argparse.Namespace) -> dict[str, Any]:
     if output.is_symlink() or (output.exists() and (not output.is_dir() or any(output.iterdir()))):
         raise RuntimeError("try bundle output must be a new or empty directory")
     report, pack, month = verify_sample_pack(args.pack, require_pinned=True)
+    proof = verify_sample_readback(args, report, month)
     data, images = build_try_bundle(report, pack, month)
     raw = json.dumps(data, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode() + b"\n"
     if gzip_size(raw) > TRY_DATA_GZIP_LIMIT:
@@ -3932,9 +4071,11 @@ def export_try_bundle(args: argparse.Namespace) -> dict[str, Any]:
     manifest = {"schema": "bizhub.try-bundle-manifest.v1", "source_pack": {
         "id": report["pack_id"], "version": report["pack_version"], "manifest_sha256": report["manifest_sha256"]},
         "files": files}
+    if proof:
+        manifest["readback_sha256"] = proof
     (output / "bundle-manifest.json").write_bytes(canonical(manifest) + b"\n")
     sizes = validate_try_bundle_dir(output)
-    return {"status": "exported", "output": str(output.resolve()), **sizes,
+    return {"status": "exported", "evidence": "pinned_readback" if proof else "offline_preview", "output": str(output.resolve()), **sizes,
             "data_gzip_kib": round(sizes["data_gzip_bytes"] / 1024, 2), "source_pack": manifest["source_pack"]}
 
 
@@ -3975,7 +4116,7 @@ def parser() -> argparse.ArgumentParser:
     plan.add_argument("--cpu-millicores", type=int, default=1000)
     plan.add_argument("--pids-limit", type=int, default=256)
     worker = plan.add_mutually_exclusive_group()
-    worker.add_argument("--worker", choices=("off", *WORKERS), help="one registered generic worker, initially off")
+    worker.add_argument("--worker", choices=("off", *STARTABLE_WORKERS), help="one registered generic worker, initially off")
     worker.add_argument(
         "--cloud-duty", nargs="?", const="agno_api", choices=CLOUD_DUTY_TRACKS,
         help="enable automatic duty (default track agno_api) or turn it off; omission keeps the installed setting, initially off",
@@ -4023,6 +4164,8 @@ def parser() -> argparse.ArgumentParser:
     export = sample_commands.add_parser("export-try-bundle")
     export.add_argument("--pack", type=Path, required=True)
     export.add_argument("--output", type=Path, required=True)
+    export.add_argument("--readback-proof", type=Path, help="canonical bizhub.sample-readback.v1 acceptance receipt")
+    export.add_argument("--readback-sha256", help="independently reviewed receipt digest (omit both for offline only)")
     return root
 
 

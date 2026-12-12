@@ -1,0 +1,2 @@
+invoice_type,party_type,party,invoice_number,outstanding_amount,posting_date,due_date
+Sales,Customer,样板门店乙,OPEN-AR-0001,500.00,2026-03-21,2026-03-26
