@@ -15,9 +15,6 @@ services:
       - --skip-character-set-client-handshake
       - --innodb-snapshot-isolation=OFF
       - --innodb-buffer-pool-size=${BIZHUB_DB_BUFFER_POOL:-512M}
-    environment:
-      MYSQL_ROOT_PASSWORD: ${DB_ROOT_PASSWORD:?}
-      MARIADB_ROOT_PASSWORD: ${DB_ROOT_PASSWORD:?}
     healthcheck:
       test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
       start_period: 10s
@@ -67,7 +64,7 @@ services:
         bench set-config -gp socketio_port $$SOCKETIO_PORT;
         bench set-config -g webserver_host $$WEBSERVER_HOST;
         bench set-config -gp webserver_port $$WEBSERVER_PORT;
-        bench set-config -g server_script_enabled 1;
+        bench set-config -gp server_script_enabled 0;
     environment:
       DB_HOST: db
       DB_PORT: "3306"
@@ -105,17 +102,20 @@ services:
       - --worker-tmp-dir=/dev/shm
       - --timeout=120
       - --preload
-      - frappe.app:application
+      - --pythonpath=/opt/bizhub-access
+      - service_access:ledger
+    # Access policy is mounted read-only, outside the ERP application tree.
     environment:
       DB_HOST: db
       DB_PORT: "3306"
-      MYSQL_ROOT_PASSWORD: ${DB_ROOT_PASSWORD:?}
-      MARIADB_ROOT_PASSWORD: ${DB_ROOT_PASSWORD:?}
+      ERPNEXT_COMPANY: ${ERPNEXT_COMPANY:?}
+      BIZHUB_OPERATOR: ${BIZHUB_OPERATOR:?}
       FORWARDED_ALLOW_IPS: "*"
     depends_on:
       erp-configurator:
         condition: service_completed_successfully
     volumes:
+      - ./service_access.py:/opt/bizhub-access/service_access.py:ro
       - sites:/home/frappe/frappe-bench/sites
       - logs:/home/frappe/frappe-bench/logs
 
@@ -211,6 +211,7 @@ services:
   bizhub-runtime:
     image: ${BIZHUB_RUNTIME_IMAGE}
     container_name: bizhub-runtime
+    command: ["uvicorn", "service_access:gateway", "--factory", "--app-dir", "/opt/bizhub-access", "--host", "0.0.0.0", "--port", "8000"]
     networks:
       - bizhub_net
     restart: unless-stopped
@@ -229,7 +230,7 @@ services:
       BIZHUB_RUN_BACKGROUND_LOOPS: "0"
       BIZHUB_DEPLOY_ROOT: /var/lib/bizhub-runtime
       BIZHUB_CLOUD_DUTY_DESK_ENABLED: ${BIZHUB_CLOUD_DUTY_DESK_ENABLED:-0}
-      BIZHUB_DUTY_DESK_TRACK: ${BIZHUB_DUTY_DESK_TRACK:-agno_api}
+      BIZHUB_DUTY_DESK_TRACK: agno_api
       BIZHUB_CLOUD_DUTY_STATUS_PATH: /run/cloud-duty/cloud_duty_worker_status.json
       BIZHUB_APP_TITLE: ${BIZHUB_APP_TITLE:-BizHub BOS}
       SECRET_KEY: ${SECRET_KEY:?}
@@ -239,10 +240,11 @@ services:
       ERPNEXT_API_TOKEN: ${ERPNEXT_API_TOKEN:?}
       ERPNEXT_READER_AGENT_API_TOKEN: ${ERPNEXT_READER_AGENT_API_TOKEN:-}
       ERPNEXT_DIRECTOR_AGENT_API_TOKEN: ${ERPNEXT_DIRECTOR_AGENT_API_TOKEN:-}
-      ERPNEXT_READONLY_DB_URL: ${ERPNEXT_READONLY_DB_URL:-}
     depends_on:
       - erp-frontend
     volumes:
+      - ./service_access.py:/opt/bizhub-access/service_access.py:ro
+      - ${BIZHUB_STATUS_DIR:?}:/run/bizhub:ro
       - runtime-data:/var/lib/bizhub-runtime
       - type: volume
         source: cloud-duty-state
@@ -257,7 +259,7 @@ services:
     container_name: bizhub-cloud-duty
     entrypoint: ["sh", "-ec", 'rm -f "$${BIZHUB_CLOUD_DUTY_STATUS_PATH}" && exec "$$@"', "--"]
     command: ["python", "-m", "backend.worker_main", "--role", "cloud_duty_desk"]
-    networks: [bizhub_net]
+    networks: [bizhub_net, duty_egress]
     depends_on: [erp-frontend, bizhub-runtime]
     restart: unless-stopped
     user: "10001:10001"
@@ -278,20 +280,14 @@ services:
       ERPNEXT_BASE_URL: http://erp-frontend:8080
       ERPNEXT_SITE: ${ERPNEXT_SITE:?}
       ERPNEXT_COMPANY: ${ERPNEXT_COMPANY:?}
-      ERPNEXT_API_TOKEN: ${ERPNEXT_READER_AGENT_API_TOKEN:-}
-      ERPNEXT_READER_AGENT_API_TOKEN: ${ERPNEXT_READER_AGENT_API_TOKEN:-}
-      ERPNEXT_DIRECTOR_AGENT_API_TOKEN: ${ERPNEXT_READER_AGENT_API_TOKEN:-}
-      ERPNEXT_READONLY_DB_URL: ${ERPNEXT_READONLY_DB_URL:-}
+      ERPNEXT_API_TOKEN: ${ERPNEXT_TASK_API_TOKEN:-}
       BIZHUB_CLOUD_DUTY_DESK_ENABLED: ${BIZHUB_CLOUD_DUTY_DESK_ENABLED:-0}
-      BIZHUB_DUTY_DESK_TRACK: ${BIZHUB_DUTY_DESK_TRACK:-agno_api}
+      BIZHUB_DUTY_DESK_TRACK: agno_api
       BIZHUB_CLOUD_DUTY_INTERVAL_SECONDS: ${BIZHUB_CLOUD_DUTY_INTERVAL_SECONDS:-120}
       BIZHUB_CLOUD_DUTY_IDLE_PATROL_SECONDS: ${BIZHUB_CLOUD_DUTY_IDLE_PATROL_SECONDS:-1800}
       BIZHUB_CLOUD_DUTY_WORKSPACE_DIR: /tmp/bizhub-cloud-duty-sandbox
       BIZHUB_CLOUD_DUTY_STATUS_PATH: /var/lib/bizhub-runtime/state/cloud_duty_worker_status.json
       BIZHUB_CLOUD_DUTY_TIMEOUT_SECONDS: ${BIZHUB_CLOUD_DUTY_TIMEOUT_SECONDS:-600}
-      BIZHUB_CLOUD_DUTY_ACP_COMMAND: ${BIZHUB_CLOUD_DUTY_ACP_COMMAND:-codex-acp}
-      BIZHUB_CLOUD_DUTY_ACP_ARGS: ${BIZHUB_CLOUD_DUTY_ACP_ARGS:-}
-      BIZHUB_CLOUD_DUTY_ACP_TIMEOUT_SECONDS: ${BIZHUB_CLOUD_DUTY_ACP_TIMEOUT_SECONDS:-600}
       BIZHUB_CLOUD_DUTY_LEVEL2_AUTO_FIX_ENABLED: "0"
       DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
       KIMI_CODE_API_KEY: ${KIMI_CODE_API_KEY:-}
@@ -330,19 +326,23 @@ services:
     container_name: bizhub-edge
     networks:
       - bizhub_net
+      - public
     restart: unless-stopped
     mem_limit: 256m
     pids_limit: 128
     environment:
-      EDGE_PORT: "8080"
+      EDGE_PORT: "127.0.0.1:8080"
       ERPNEXT_SITE: ${ERPNEXT_SITE:?}
       ERPNEXT_UPSTREAM: erp-frontend:8080
       RUNTIME_UPSTREAM: bizhub-runtime:8000
     depends_on:
       - erp-frontend
       - bizhub-runtime
+    volumes:
+      - ./edge-access.conf:/etc/nginx/conf.d/access.conf:ro
+      - ${BIZHUB_STATUS_DIR:?}:/run/bizhub:ro
     ports:
-      - "${BIZHUB_BIND_ADDRESS:?}:${BIZHUB_PORT:?}:8080"
+      - "${BIZHUB_BIND_ADDRESS:?}:${BIZHUB_PORT:?}:8081"
 
 volumes:
   db-data:
@@ -356,3 +356,6 @@ volumes:
 networks:
   bizhub_net:
     driver: bridge
+    internal: true
+  public: {}
+  duty_egress: {}

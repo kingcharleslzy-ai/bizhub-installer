@@ -192,7 +192,7 @@ installation or business writes.
 
 The supported target is Ubuntu 24.04 with Docker Engine. Run the `bizhubctl`
 from the selected fixed release on the target through the user's approved SSH
-session. This example uses the stable `v0.3.0` contract:
+session. The following safety contract applies to the next verified installer release. The older fixed tags above do not include it.
 
 ```bash
 sudo ./bizhubctl preflight
@@ -215,7 +215,7 @@ sudo ./bizhubctl install \
   --approve EXACT_PLAN_HASH
 
 sudo ./bizhubctl verify
-sudo ./bizhubctl backup --label initial-restore-test
+sudo ./bizhubctl status
 ```
 
 `domain` and `cloudflare` keep the application on loopback behind HTTPS.
@@ -235,23 +235,34 @@ Fixed host paths:
 - database and install state: `/var/lib/bizhub`;
 - backups: `/var/backups/bizhub`.
 
-Repeated install/update is a no-op when the approved state is already active.
-Updates create a verified online backup and rollback point first. `rollback`
-requires the exact current plan hash and restores the verified previous image,
-plan, resource limits, and database backup. `uninstall` removes only the
-container and retains configuration, data, state, and backups. There is no
-purge command.
+New sites start in **sample mode**. The published port serves the static app
+and status only. Real login, uploads and business calls require a scheduled,
+encrypted offsite backup and a successful restore on an independent host.
+[Set up recovery](docs/operations.md) before entering any real data. A local
+directory, a second disk and a rehearsal snapshot cannot unlock production.
 
-See [operations](docs/operations.md) for update, rollback, restore, private
-derived-image, and uninstall procedures.
+Updates drain writers before taking a verified snapshot. `rollback` selects
+compatible programs and resource limits only. It keeps the current ledger,
+attachments, messages, company, accounts and credentials. An incompatible
+release stays restricted for forward repair. Only an interrupted upgrade with
+unbroken isolation and identical data may restore its own snapshot.
+Disaster recovery has a separate approval and requires an empty target.
+Uninstall retains the volumes, configuration and recovery points.
 
-### Optional cloud duty (keep off in preview.3)
+### Optional cloud duty
 
-Cloud duty is unavailable in this preview. The read-only query account cannot access task comments. Keep the default setting until a separate task identity is available. Do not expand the query account's permissions. The steps below describe the planned setup.
+Public v1.0 supports **online model API duty only**, initially off. Stop any
+other scheduler, set a provider key such as `DEEPSEEK_API_KEY` in the root-only
+`/etc/bizhub/secrets.env`, plan with `--cloud-duty agno_api`, then approve the
+exact plan. Use `--cloud-duty off` to disable it. Check `status` and `verify`.
+An idle health check contacts the task board without calling a paid model.
+The worker receives a dedicated account for assigned tasks and comments.
+It holds no database login, administrative token or reader key. Direct SQL
+is unavailable pending isolated role metadata. Use authorized native queries.
 
-1. **Model API** — Stop any local duty schedule. Set a model key such as `DEEPSEEK_API_KEY` in the target's root-only `/etc/bizhub/secrets.env` and add `--cloud-duty` to `bizhubctl plan` (defaults to `agno_api`).
-2. **External CLI** — Use `--cloud-duty acp_cli` with a trusted, authenticated executable in the pinned image. Set `BIZHUB_CLOUD_DUTY_ACP_COMMAND` (default `codex-acp`) and optional non-secret `BIZHUB_CLOUD_DUTY_ACP_ARGS` in the same file before planning. Changes require a new plan.
-3. **Apply and check** — Approve the exact plan hash for `install` or `update`, then check `bizhubctl status` and `verify`. Use `restart --approve CURRENT_PLAN_HASH` after rotating credentials. Updates preserve the track unless you plan and apply `--cloud-duty off`.
+External subscription commands are deferred to a separately isolated v1.x
+option. Existing external deployments are left unchanged, with no automatic
+switch to paid calls.
 
 ## Data and adapters
 

@@ -4,6 +4,13 @@
 from __future__ import annotations
 
 import argparse
+import base64
+import re
+import tempfile
+from contextlib import contextmanager
+from unittest.mock import patch
+from importlib.machinery import SourceFileLoader
+from importlib.util import module_from_spec, spec_from_loader
 import hashlib
 import http.cookiejar
 import json
@@ -616,6 +623,133 @@ def exercise_mcp(repo: Path, instance_url: str, username: str, password_file: Pa
     assert len(inv.get("data") or []) >= 3, inv
 
 
+@contextmanager
+def sample_edge():
+    """Use the real image's loopback listener inside its isolated network namespace.
+    No synthetic client can enable a live business lease on the host.
+    """
+    pid = run(["docker", "inspect", "-f", "{{.State.Pid}}", "bizhub-edge"]).stdout.strip()
+    with open("/proc/self/ns/net", "rb", buffering=0) as original, open(f"/proc/{pid}/ns/net", "rb", buffering=0) as edge:
+        os.setns(edge.fileno())
+        try:
+            yield "http://127.0.0.1:8080"
+        finally:
+            os.setns(original.fileno())
+
+
+def check_scopes(cli, api, site, company, flow):
+    before = query_ledger_and_stock(site, company)
+    name = flow["documents"]["production_stock_entry"]
+    original = api.get_doc("Stock Entry", name)
+    auth = cli.read_env_file(cli.ETC / "secrets.env")
+    reader = auth["ERPNEXT_READER_AGENT_API_TOKEN"]
+    task = auth["ERPNEXT_TASK_API_TOKEN"]
+    assert len({reader, task, auth["ERPNEXT_API_TOKEN"]}) == 3
+    assert "ROOT_PASSWORD" not in json.dumps([cli.inspect_container(n)["Config"]["Env"]
+                                             for n in ("bizhub-db", "bizhub-erp-backend", "bizhub-runtime")])
+
+    def request(path, data, token, method="POST"):
+        req = Request(api.base + path, data=json.dumps(data).encode() if data else None, method=method,
+                      headers={"Authorization": "token " + token, "Content-Type": "application/json",
+                               "Accept": "application/json, text/event-stream", "X-BizHub-Request": "1"})
+        try:
+            with build_opener().open(req, timeout=40) as response:
+                raw = response.read().decode()
+                if raw.startswith("event:"):
+                    raw = next(line[6:] for line in raw.splitlines() if line.startswith("data: "))
+                return response.status, json.loads(raw)
+        except HTTPError as exc:
+            return exc.code, json.loads(exc.read())
+
+    target = {"doctype": "Stock Entry", "name": name}
+    create = {k: original[k] for k in ("company", "stock_entry_type", "posting_date", "items")}
+    denied = [("create_document", {"doctype": "Stock Entry", "data": create}),
+              ("update_document", {**target, "data": {"remarks": "synthetic denied"}}),
+              ("delete_document", target),
+              ("call_document_method", {**target, "method": "cancel"}),
+              ("call_document_method", {**target, "method": "submit"}),
+              ("call_method", {"method": "frappe.client.delete", "args": target})]
+    for endpoint, read in (("/api/v2/mcp", "get_document"), ("/api/bots/mcp", "trace_document_chain")):
+        def call(tool, arguments):
+            return request(endpoint, {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                                      "params": {"name": tool, "arguments": arguments}}, reader)
+        code, payload = call(read, target)
+        result = payload.get("result", {})
+        assert code == 200 and result.get("isError") is False and name in json.dumps(result), (endpoint, code)
+        for tool, arguments in [(read, {"doctype": "Company", "name": "Other Synthetic Company"}), *denied]:
+            code, payload = call(tool, arguments)
+            if not ((code == 403 or (code == 200 and payload.get("result", {}).get("isError") is True))
+                    and re.search("permission|not permitted|无权|权限", json.dumps(payload, ensure_ascii=False), re.I)):
+                run(cli.compose_cmd("stop", "bizhub-edge"))
+                raise AssertionError(f"{endpoint} did not deny {tool} on permission grounds ({code})")
+        print(f"{endpoint}: authenticated read + company and six operation denials passed", flush=True)
+    assert api.get_doc("Stock Entry", name) == original
+    assert query_ledger_and_stock(site, company) == before
+    assigned = api.create_doc("ToDo", {"description": "Synthetic assigned", "allocated_to": "bizhub-task@" + site})
+    other = api.create_doc("ToDo", {"description": "Synthetic private"})
+    comment = {"reference_doctype": "ToDo", "reference_name": assigned["name"], "content": "task note"}
+    assert request("/api/resource/Comment", comment, task)[0] == 200
+    assert request("/api/resource/Comment", {**comment, "reference_name": other["name"]}, task)[0] == 403
+    code, payload = request("/api/resource/Comment?fields=%5B%22content%22%5D", None, task, "GET")
+    assert code == 200 and "task note" in json.dumps(payload)
+    assert request("/api/resource/ToDo/" + assigned["name"], {"status": "Closed"}, task, "PUT")[0] == 200
+    assert request("/api/resource/Stock%20Entry", create, task)[0] == 403
+    assert request("/api/resource/Comment", comment, reader)[0] == 403
+
+
+def interrupted_updates(cli, update_plan, approval, warehouse):
+    # Fault injection is confined to this disposable host. The real backup,
+    # guard, restore and restart paths are used in all five cases.
+    previous = cli.installed()
+    args = cli.parser().parse_args(["update", "--plan", str(update_plan), "--approve", approval])
+    for case in ("clean", "submitted", "communication", "reopened", "query-error"):
+        def interrupt(plan):
+            if case == "reopened":
+                cli.maintenance(previous, False)
+                cli.maintenance(previous, True)
+            elif case == "query-error":
+                run(["docker", "stop", "bizhub-db"])
+            elif case in ("submitted", "communication"):
+                script = """
+import frappe,os,sys
+os.chdir('/home/frappe/frappe-bench/sites')
+site, company, warehouse, case = sys.argv[1:]
+frappe.init(site=site)
+frappe.connect()
+if case == 'submitted':
+    frappe.get_doc(dict(doctype='Stock Entry', stock_entry_type='Material Receipt', company=company,
+        items=[dict(item_code='RAW-MAT-01',t_warehouse=warehouse,qty=1,basic_rate=10)])).insert().submit()
+else:
+    frappe.get_doc(dict(doctype='Communication', communication_type='Communication', communication_medium='Other',
+        subject='Synthetic interruption', content='Synthetic incoming message', sent_or_received='Received',
+        sender='sample@example.com')).insert()
+frappe.db.commit()
+frappe.destroy()
+"""
+                run(cli.compose_cmd("run", "--rm", "-T", "--no-deps", "--entrypoint", "/home/frappe/frappe-bench/env/bin/python",
+                                    "erp-backend", "-c", script, previous["instance"]["erpnext_site"],
+                                    previous["company_profile"]["legal_name"], warehouse, case))
+            raise RuntimeError("synthetic upgrade interruption")
+        try:
+            with patch.object(cli, "provision", interrupt), patch.object(cli, "restore_data", wraps=cli.restore_data) as restore:
+                try:
+                    cli.update_instance(args)
+                except RuntimeError as exc:
+                    assert str(exc.__cause__) == "synthetic upgrade interruption" if case == "clean" else (
+                        "restricted for forward repair" in str(exc)), (case, str(exc))
+                else:
+                    raise AssertionError("injected failure unexpectedly succeeded")
+                assert restore.call_count == int(case == "clean")
+        finally:
+            if case == "query-error":
+                run(["docker", "start", "bizhub-db"])
+                cli.wait_db_healthy()
+        if case != "clean":
+            assert cli.current_state()["status"] == "restricted" and not cli.container_running("bizhub-edge")
+            cli.resume(previous)
+        print("upgrade interruption", case, "verified", flush=True)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--repo", type=Path, required=True)
@@ -638,38 +772,27 @@ def main() -> None:
     run([str(args.repo / "bizhubctl"), "verify"], cwd=args.repo)
     assert_effective_cgroup_limits(args.plan.resolve())
 
-    api = ErpApi(args.instance_url, admin_user, password)
-    surface = verify_generic_surface(args.repo.resolve(), api)
-    flow = run_nine_step_business_flow(api, site, company, abbr)
-
-    # Backup -> mutate -> restore -> verify ledger and stock returned to exact snapshot
-    backup_result = json.loads(
-        run([str(args.repo / "bizhubctl"), "backup", "--label", "e2e-restore"], cwd=args.repo).stdout
-    )
-    backup_path = Path(backup_result["host_path"])
-    backup_manifest = Path(backup_result["manifest_host_path"])
-    assert backup_path.is_file() and backup_manifest.is_file()
-    assert (backup_path.stat().st_mode & 0o077) == 0
-
-    add_material_receipt(api, company, flow["raw_warehouse"], 5.0)
-    assert query_ledger_and_stock(site, company)["stock"]["RAW-MAT-01"] == 65.0
-
-    run([str(args.repo / "bizhubctl"), "restore", "--backup", str(backup_path)], cwd=args.repo)
-    run([str(args.repo / "bizhubctl"), "verify"], cwd=args.repo)
-    assert_effective_cgroup_limits(args.plan.resolve())
-    restored_ledger = query_ledger_and_stock(site, company)
-    assert restored_ledger == flow["ledger"], f"restored ledger mismatch: {restored_ledger} != {flow['ledger']}"
-
-    # MCP end-to-end verification
-    password_file = Path("/tmp/bizhub-e2e-mcp-password")
-    password_file.write_text(password + "\n", encoding="utf-8")
-    password_file.chmod(0o600)
+    loader = SourceFileLoader("bizhubctl", str(args.repo / "bizhubctl"))
+    cli = module_from_spec(spec_from_loader(loader.name, loader))
+    loader.exec_module(cli)
+    assert cli.current_state()["mode"] == "sample"
     try:
-        exercise_mcp(args.repo, args.instance_url, admin_user, password_file)
-    finally:
-        password_file.unlink(missing_ok=True)
+        ErpApi(args.instance_url, admin_user, password)
+    except AssertionError as exc:
+        assert "got 403" in str(exc)
+    else:
+        raise AssertionError("public writes reachable before backup drill")
+    with sample_edge() as base:
+        api = ErpApi(base, admin_user, password)
+        surface = verify_generic_surface(args.repo.resolve(), api)
+        flow = run_nine_step_business_flow(api, site, company, abbr)
+        check_scopes(cli, api, site, company, flow)
+        with tempfile.TemporaryDirectory() as tmp:
+            password_file = Path(tmp) / "password"
+            cli.write_secure(password_file, password.encode())
+            exercise_mcp(args.repo, base, admin_user, password_file)
+    print("login, task grants, stock and ledger verified", flush=True)
 
-    # Plan update (768 MiB) -> update -> mutate -> rollback -> verify 1024 MiB and 60.0 stock
     comp = original_plan["company_profile"]
     update_plan = Path("/tmp/bizhub-update-plan.json")
     update_command = [
@@ -699,9 +822,16 @@ def main() -> None:
     assert updated["status"] == "updated", updated
     assert_effective_cgroup_limits(update_plan)
 
-    api = ErpApi(args.instance_url, admin_user, password)
-    add_material_receipt(api, company, flow["raw_warehouse"], 3.0)
-    assert query_ledger_and_stock(site, company)["stock"]["RAW-MAT-01"] == 63.0
+    with sample_edge() as base:
+        api = ErpApi(base, admin_user, password)
+        receipt = add_material_receipt(api, company, flow["raw_warehouse"], 3.0)
+        original = b"synthetic private attachment"
+        attachment = api.create_doc("File", {"file_name": "sample.txt", "is_private": 1,
+            "attached_to_doctype": "Stock Entry", "attached_to_name": receipt,
+            "content": base64.b64encode(original).decode(), "decode": 1})
+    new_ledger = query_ledger_and_stock(site, company)
+    assert new_ledger["stock"]["RAW-MAT-01"] == 63.0
+    before = cli.evidence(cli.installed())
 
     rolled_back = json.loads(
         run([str(args.repo / "bizhubctl"), "rollback", "--approve", f"rollback:{update_hash}"], cwd=args.repo).stdout
@@ -709,7 +839,12 @@ def main() -> None:
     assert rolled_back["status"] == "rolled_back", rolled_back
     assert_effective_cgroup_limits(args.plan.resolve())
     rolled_ledger = query_ledger_and_stock(site, company)
-    assert rolled_ledger == flow["ledger"], f"rolled back ledger mismatch: {rolled_ledger} != {flow['ledger']}"
+    assert rolled_ledger == new_ledger and cli.evidence(cli.installed()) == before
+    with sample_edge() as base:
+        api = ErpApi(base, admin_user, password)
+        assert api.get_doc("Stock Entry", receipt)["docstatus"] == 1
+        assert api.get_text(attachment["file_url"]).encode() == original
+    print("program rollback kept receipt, private file, permissions, GL and 63 units", flush=True)
 
     # Idempotency checks
     no_op_install = json.loads(
@@ -721,7 +856,43 @@ def main() -> None:
     )
     assert no_op_update["status"] == "no_op", no_op_update
 
-    # Uninstall with retain-data and verify containers are gone while volumes & backups remain
+    interrupted_updates(cli, update_plan, update_hash, flow["raw_warehouse"])
+    config = cli.ensure_secrets_env()
+    config["DEEPSEEK_API_KEY"] = secrets.token_urlsafe(32)
+    cli.write_secure(cli.ETC / "secrets.env", cli.format_env_file(config))
+    run([*update_command, "--cloud-duty", "agno_api"], cwd=args.repo)
+    duty_hash = json.loads(update_plan.read_text())["plan_hash"]
+    run([str(args.repo / "bizhubctl"), "update", "--plan", str(update_plan), "--approve", duty_hash])
+    assert cli.cloud_duty_status(cli.installed()["instance"])["status"] == "healthy"
+    duty_env = cli.inspect_container("bizhub-cloud-duty")["Config"]["Env"]
+    assert not any("READONLY_DB" in item or "ROOT_PASSWORD" in item or "ACP_" in item for item in duty_env)
+    print("API duty authenticated and healthy on empty queue (no live provider call)", flush=True)
+    run([str(args.repo / "bizhubctl"), "update", "--plan", str(args.plan), "--approve", args.plan_hash])
+    run(["apt-get", "-qq", "update"])
+    run(["apt-get", "-qq", "install", "-y", "restic"])
+    recovery = Path(tempfile.mkdtemp(prefix="bizhub-dr-"))
+    target = recovery / "target"
+    (target / "etc/bizhub").mkdir(parents=True)
+    key = recovery / "password"
+    cli.write_secure(key, secrets.token_bytes(32).hex().encode())
+    settings = f"RESTIC_PASSWORD_FILE={key}\nRESTIC_REPOSITORY={recovery / 'remote'}\n"
+    cli.write_secure(cli.ETC / "restic.env", settings.encode())
+    cli.write_secure(target / "etc/bizhub/restic.env", settings.encode())
+    run(["restic", "init"], env=cli.restic_env(True))
+    run(["docker", "exec", "bizhub-runtime", "python", "-c", """
+import pathlib,sqlite3
+root=pathlib.Path('/var/lib/bizhub-runtime/data')
+(root/'agent-team').mkdir(exist_ok=True,parents=True)
+(root/'agent-team/model-usage.json').write_text('{"synthetic":8}')
+with sqlite3.connect(root/'supervisor_team.db') as db:
+    db.execute("create table if not exists sample (body text)")
+    db.execute("insert into sample values ('synthetic conversation')")
+"""])
+    volumes = cli.runtime_snapshot()
+    ledger = query_ledger_and_stock(site, company)
+    saved = json.loads(run([str(args.repo / "bizhubctl"), "backup", "--rehearsal"]).stdout)
+    assert saved["status"] == "ok" and cli.installed()["mode"] == "sample"
+    # Retain source volumes. A new project gets only the repository and approved plan.
     removed = json.loads(
         run(
             [str(args.repo / "bizhubctl"), "uninstall", "--retain-data", "--approve", f"retain-data:{args.plan_hash}"],
@@ -736,7 +907,24 @@ def main() -> None:
     assert "bizhub_sites" in volumes_out, volumes_out
     assert Path("/etc/bizhub/company.json").is_file()
     assert Path("/var/lib/bizhub/install-state.json").is_file()
-    assert backup_path.is_file() and backup_manifest.is_file()
+    env = {**os.environ, "BIZHUBCTL_ROOT": str(target)}
+    run(update_command, cwd=args.repo, env=env)
+    recovery_plan = json.loads(update_plan.read_bytes())
+    assert recovery_plan["instance"]["compose_project"] != "bizhub"
+    restored = json.loads(run([str(args.repo / "bizhubctl"), "restore", "--rehearsal", "--plan", str(update_plan),
+        "--snapshot", saved["snapshot"], "--approve", "restore:" + recovery_plan["plan_hash"] + ":" + saved["snapshot"]],
+        cwd=args.repo, env=env).stdout)
+    assert restored["status"] == "recovered_paused"
+    assert not cli.container_running("bizhub-cloud-duty") and not cli.container_running("bizhub-erp-worker")
+    cli.COMPOSE_PROJECT = recovery_plan["instance"]["compose_project"]
+    assert cli.runtime_snapshot() == volumes
+    assert query_ledger_and_stock(site, company) == ledger
+    with sample_edge() as base:
+        api = ErpApi(base, admin_user, password)
+        assert api.get_doc("Stock Entry", receipt)["docstatus"] == 1
+        assert api.get_text(attachment["file_url"]).encode() == original
+        verify_generic_surface(args.repo.resolve(), api)
+    print("restic check, empty project restore, restart, login, original and runtime readback passed", flush=True)
 
     print(
         json.dumps(
