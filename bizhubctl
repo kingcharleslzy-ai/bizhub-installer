@@ -3718,9 +3718,14 @@ def sample_init(args: argparse.Namespace) -> dict[str, Any]:
         raise RuntimeError("inner sample install plan escaped the approved isolation")
     marker["inner_plan_hash"] = inner_hash
     write_secure(sample_root / SAMPLE_MARKER, canonical(marker) + b"\n")
-    subprocess.run([*command, "install", "--plan", str(inner_plan), "--approve", inner_hash], env=env, check=True)
+    # stdin stays interactive for the TTY password prompt (getpass uses the terminal); stdout is
+    # captured so this command still prints exactly one JSON result.
+    installed = subprocess.run([*command, "install", "--plan", str(inner_plan), "--approve", inner_hash], env=env,
+                               check=True, stdout=subprocess.PIPE, text=True)
+    inner = json.loads(installed.stdout or "{}")
     return {"status": "sample_installed", "plan_hash": plan["plan_hash"], "compose_project": plan["compose_project"],
-            "sample_root": str(sample_root), "inner_plan_hash": inner_hash, "next_steps": plan["next_steps"]}
+            "sample_root": str(sample_root), "inner_plan_hash": inner_hash, "inner_status": inner.get("status"),
+            "next_steps": plan["next_steps"]}
 
 
 # --------------------------------------------------- public try bundle export

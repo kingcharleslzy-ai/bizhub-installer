@@ -327,11 +327,13 @@ def test_sample_apply_delegates_to_isolated_install_with_scrubbed_env(cli, tmp_p
                                   "cloud_duty": "off", "access": "loopback", "bind_address": "127.0.0.1"}}
             output.write_text(json.dumps(inner))
             return SimpleNamespace(stdout=json.dumps({"plan": {"plan_hash": "f" * 64}}))
-        return SimpleNamespace(stdout="")
+        assert kwargs.get("stdout") == subprocess.PIPE and "stdin" not in kwargs
+        return SimpleNamespace(stdout=json.dumps({"status": "installed"}))
 
     monkeypatch.setattr(cli.subprocess, "run", fake_run)
     result = cli.sample_init(init_args(tmp_path, approve=planned["plan_hash"]))
     assert result["status"] == "sample_installed" and result["inner_plan_hash"] == "f" * 64
+    assert result["inner_status"] == "installed"
     plan_command, plan_env = calls[0]
     assert plan_command[2:4] == ["plan", "--access"] and "--worker" in plan_command
     assert plan_command[plan_command.index("--worker") + 1] == "off"
