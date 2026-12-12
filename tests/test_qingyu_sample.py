@@ -484,15 +484,18 @@ def test_completed_sample_is_recognized_and_not_reinstalled(cli, tmp_path, monke
     (root / "var/lib/bizhub").mkdir(parents=True)
     project = cli.sample_project_name(root.resolve())
     manifest_sha = hashlib.sha256((PACK / "manifest.json").read_bytes()).hexdigest()
-    (root / cli.SAMPLE_MARKER).write_text(json.dumps({"synthetic": True, "compose_project": project,
-                                                       "inner_plan_hash": "a" * 64,
-                                                       "pack_manifest_sha256": manifest_sha}))
+    marker = {"synthetic": True, "compose_project": project, "inner_plan_hash": "a" * 64,
+              "pack_manifest_sha256": manifest_sha}
+    (root / cli.SAMPLE_MARKER).write_text(json.dumps(marker))
     (root / "var/lib/bizhub/install-state.json").write_text(json.dumps({
         "mode": "sample", "status": "installed", "plan_hash": "a" * 64,
         "company_profile": {"profile_id": "qingyu-sample"}, "instance": {"compose_project": project}}))
     planned = cli.sample_init(init_args(tmp_path, sample_root=str(root)))
     monkeypatch.setattr(cli.os, "geteuid", lambda: 0)
     monkeypatch.setattr(cli.subprocess, "run", lambda *a, **k: pytest.fail("must not reinstall"))
+    with pytest.raises(RuntimeError, match="different approved plan"):
+        cli.sample_init(init_args(tmp_path, sample_root=str(root), approve=planned["plan_hash"]))
+    (root / cli.SAMPLE_MARKER).write_text(json.dumps({**marker, "plan_hash": planned["plan_hash"]}))
     result = cli.sample_init(init_args(tmp_path, sample_root=str(root), approve=planned["plan_hash"]))
     assert result["status"] == "sample_already_installed"
 
@@ -532,7 +535,7 @@ def test_spreadsheet_formula_or_external_link_is_rejected(cli, tmp_path):
                 assert b"<f>" in data
             target.writestr(info, data)
     rewrite(pack, "evidence/d11-customer-order.xlsx", buffer.getvalue())
-    with pytest.raises(ValueError, match="formula or external link"):
+    with pytest.raises(ValueError, match="non-static structures|formula or external link"):
         cli.load_sample_pack(pack)
 
 
@@ -565,3 +568,44 @@ def test_variant_missing_the_blocked_step_fails(cli, tmp_path):
     rewrite(pack, "variants/partial-receipt-25/events.jsonl", ("\n".join(lines) + "\n").encode())
     with pytest.raises(ValueError, match="expected step list"):
         cli.verify_sample_pack(pack)
+
+
+def test_remote_docker_daemon_and_writable_empty_root_are_refused(cli, tmp_path, monkeypatch):
+    planned = cli.sample_init(init_args(tmp_path))["plan_hash"]
+    monkeypatch.setattr(cli.os, "geteuid", lambda: 0)
+    monkeypatch.setenv("DOCKER_HOST", "tcp://10.0.0.9:2375")
+    with pytest.raises(RuntimeError, match="local default Docker"):
+        cli.sample_init(init_args(tmp_path, approve=planned))
+    monkeypatch.delenv("DOCKER_HOST")
+    (tmp_path / "sample").mkdir(mode=0o777)
+    (tmp_path / "sample").chmod(0o777)
+    monkeypatch.setattr(cli, "sample_host_collisions", lambda project: pytest.fail("must refuse first"))
+    with pytest.raises(RuntimeError, match="root-owned"):
+        cli.sample_init(init_args(tmp_path, approve=planned))
+
+
+def test_jpeg_fill_bytes_cannot_hide_metadata(cli):
+    raw = cli.strip_image_metadata((PACK / "evidence/d12-signoff.jpg").read_bytes())
+    smuggled = raw[:2] + b"\xff" + b"\xff\xfe\x00\x0chidden-tag" + raw[2:]
+    assert not cli.image_metadata_free(smuggled)
+    assert b"hidden-tag" not in cli.strip_image_metadata(smuggled)
+    with pytest.raises(ValueError, match="unsupported JPEG marker"):
+        cli.jpeg_segments(raw[:2] + b"\xff\x02\x00\x02" + raw[2:])
+
+
+def test_spreadsheet_with_defined_names_or_validation_is_rejected(cli, tmp_path):
+    import io
+    import zipfile
+    pack = copy_pack(tmp_path)
+    source = zipfile.ZipFile(PACK / "evidence/d11-customer-order.xlsx")
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as target:
+        for info in source.infolist():
+            data = source.read(info)
+            if info.filename == "xl/workbook.xml":
+                data = data.replace(b"</sheets>", b'</sheets><definedNames><definedName name="x">1+1</definedName>'
+                                                  b"</definedNames>")
+            target.writestr(info, data)
+    rewrite(pack, "evidence/d11-customer-order.xlsx", buffer.getvalue())
+    with pytest.raises(ValueError, match="non-static structures"):
+        cli.load_sample_pack(pack)
