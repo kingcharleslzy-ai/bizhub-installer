@@ -1509,10 +1509,13 @@ def runtime_snapshot(stage=None):
                 continue
             relative = path.relative_to(base)
             if path.name not in PERSISTENT:
-                if (path.name.startswith(".") or path.name.endswith(("-wal", "-shm", ".lock", ".tmp", ".log", ".pyc"))
+                if (relative.as_posix() == "data/rule-map/checks.json"
+                        or path.name.startswith(".") or path.name.endswith(("-wal", "-shm", ".lock", ".tmp", ".log", ".pyc"))
                         or re.search(r"heartbeat|status|lease|credential|token|cache|sandbox", str(relative), re.I)):
                     continue
-                raise RuntimeError("unclassified persistent state; review volume before backup")
+                # No customer filename, path or content in logs.
+                ref = hashlib.sha256(relative.as_posix().encode()).hexdigest()[:12]
+                raise RuntimeError(f"unclassified persistent state in {name} ({ref}); review before backup")
             if path.name == "supervisor_team.db":
                 with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
                     if db.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
