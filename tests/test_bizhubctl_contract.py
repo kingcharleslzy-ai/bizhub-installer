@@ -99,6 +99,22 @@ def test_generic_rule_map_four_sources_requires_complete_public_rules():
                 verify(invalid)
 
 
+def test_generic_rule_map_rejects_private_terms_and_missing_markers(monkeypatch):
+    cli = load_cli()
+    body = four_sources_map()
+    marker = "synthetic-only"
+    monkeypatch.setattr(cli, "private_markers", lambda: {
+        "test": {"prefix": marker[:2], "length": len(marker), "sha256": hashlib.sha256(marker.encode()).hexdigest()}
+    })
+    assert cli.verify_generic_rule_map(body) == 0
+    body["rules"][1]["say"] = "业务说明 " + marker.upper()
+    with pytest.raises(RuntimeError, match="private term"):
+        cli.verify_generic_rule_map(body)
+    monkeypatch.setattr(cli, "private_markers", lambda: {})
+    with pytest.raises(RuntimeError, match="private term"):
+        cli.verify_generic_rule_map(four_sources_map())
+
+
 def test_cli_has_only_bounded_lifecycle_commands():
     cli = load_cli()
     choices = cli.parser()._subparsers._group_actions[0].choices

@@ -1201,6 +1201,10 @@ def verify_generic_rule_map(body: Any) -> int:
         counts[source] -= 1
     if any(counts.values()):
         raise RuntimeError("generic rule-map source counts disagree with rules")
+    try:
+        sample_scan_markers(json.dumps(body, ensure_ascii=False), "rule-map", required=True)
+    except ValueError as exc:
+        raise RuntimeError("generic rule-map private term check failed") from exc
     return 0
 
 
@@ -2662,9 +2666,12 @@ def sample_scan_text(text: str, where: str, *, xml: bool = False, markers: bool 
         sample_scan_markers(text, where)
 
 
-def sample_scan_markers(text: str, where: str) -> None:
+def sample_scan_markers(text: str, where: str, *, required: bool = False) -> None:
+    markers = private_markers()
+    if required and not markers:
+        raise ValueError(f"private markers unavailable: {where}")
     folded = text.casefold()
-    for key, marker in private_markers().items():
+    for key, marker in markers.items():
         offset = folded.find(marker["prefix"])
         while offset >= 0:
             candidate = folded[offset:offset + marker["length"]]
