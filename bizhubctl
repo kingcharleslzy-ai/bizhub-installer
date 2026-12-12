@@ -28,7 +28,7 @@ from urllib.request import Request, urlopen
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 
-VERSION = "0.8.0-preview.2"
+VERSION = "0.8.0-preview.3"
 COMPOSE_PROJECT = "bizhub"
 RUNTIME_CONTAINER = "bizhub-runtime"
 EDGE_CONTAINER = "bizhub-edge"
@@ -52,27 +52,27 @@ REQUIRED_SERVICES = (
 
 # Pinned immutable public container images (updated together with install/bootstrap.yaml).
 PINNED_IMAGES: dict[str, str] = {
-    "erp": "ghcr.io/kingcharleslzy-ai/bizhub-erp@sha256:698d1e6e04f05f07c296144159cffbda7804cd7af4208a168305dbd25107693e",
-    "runtime": "bizhub-generic-runtime:873f52c3555b",
-    "edge": "bizhub-generic-edge:873f52c3555b",
+    "erp": "ghcr.io/kingcharleslzy-ai/bizhub-erp@sha256:757b848e56044fe148ab1732fd67d3415421b042782ff54bd5cc90c5f434cfd8",
+    "runtime": "bizhub-generic-runtime:3b94d5fce13c",
+    "edge": "bizhub-generic-edge:3b94d5fce13c",
     "mariadb": "mariadb:11.8@sha256:f9c8e1499321d4fef75cd16828bfa6e64a108710ab50c27a27e27812f22afc24",
     "redis": "redis:6.2-alpine@sha256:3f9c6e23ed6bea3b41d0ef709fc164c1a0b7c00d5a21a60e0e9c33ada5496881",
 }
 IMAGE_BUNDLES: dict[str, dict[str, str]] = {
     "runtime": {
-        "tag": "bizhub-generic-runtime:873f52c3555b",
-        "image_id": "sha256:10df64cf6f602205ad93798c13510fa3cd58544e79de1f1b4cfbfcb5c253d56c",
-        "url": "https://github.com/kingcharleslzy-ai/bizhub-installer/releases/download/generic-images-873f52c3555b/bizhub-generic-runtime-873f52c3555b-amd64.tar.gz",
-        "archive_sha256": "33503e6277cd92ef9c092346e77709278ff11a78a4b6b8bf7b65c6fba5048a63",
+        "tag": "bizhub-generic-runtime:3b94d5fce13c",
+        "image_id": "sha256:5991072cb5666d4d599831a64163401fb21b62f7497b13b087749492480d7079",
+        "url": "https://github.com/kingcharleslzy-ai/bizhub-installer/releases/download/generic-images-3b94d5fce13c/bizhub-generic-runtime-3b94d5fce13c-amd64.tar.gz",
+        "archive_sha256": "f5e8b4d32fee458a5420b73d4fc51f2945a59a6f1b5454c63fa507c02e7cc682",
     },
     "edge": {
-        "tag": "bizhub-generic-edge:873f52c3555b",
-        "image_id": "sha256:1126d23e579120d998369d6f9673786b175070c1b632c7907a0c570a762dfbfe",
-        "url": "https://github.com/kingcharleslzy-ai/bizhub-installer/releases/download/generic-images-873f52c3555b/bizhub-generic-edge-873f52c3555b-amd64.tar.gz",
-        "archive_sha256": "03e2fb310ac783e6f755094eaf7e075e1d89d24a747eddd3dbce4b2e32aa250b",
+        "tag": "bizhub-generic-edge:3b94d5fce13c",
+        "image_id": "sha256:57a8dcb2b326f193b4c5ecbc6185e5441ec6d9e88639a266b74fe815478273ec",
+        "url": "https://github.com/kingcharleslzy-ai/bizhub-installer/releases/download/generic-images-3b94d5fce13c/bizhub-generic-edge-3b94d5fce13c-amd64.tar.gz",
+        "archive_sha256": "9992cc8beb96d3afca1d92f4c7e1d5bf66d02004f4d8b046fca7cfaf8ae3b07c",
     },
 }
-CORE_SOURCE_COMMIT = "873f52c3555b4880dd95628a5f8eb33b20ac5fd1"
+CORE_SOURCE_COMMIT = "3b94d5fce13c52c63245ce73523aaa94433a68ae"
 
 ROOT = Path(os.getenv("BIZHUBCTL_ROOT", "/")).resolve()
 ETC = ROOT / "etc/bizhub"
