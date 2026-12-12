@@ -85,6 +85,7 @@ services:
       - logs:/home/frappe/frappe-bench/logs
 
   erp-backend:
+    init: true
     image: ${BIZHUB_ERP_IMAGE}
     container_name: bizhub-erp-backend
     networks:
@@ -120,6 +121,7 @@ services:
       - logs:/home/frappe/frappe-bench/logs
 
   erp-websocket:
+    init: true
     image: ${BIZHUB_ERP_IMAGE}
     container_name: bizhub-erp-websocket
     networks:
@@ -141,6 +143,7 @@ services:
       - logs:/home/frappe/frappe-bench/logs
 
   erp-worker:
+    init: true
     image: ${BIZHUB_ERP_IMAGE}
     container_name: bizhub-erp-worker
     networks:
@@ -164,6 +167,7 @@ services:
       - logs:/home/frappe/frappe-bench/logs
 
   erp-scheduler:
+    init: true
     image: ${BIZHUB_ERP_IMAGE}
     container_name: bizhub-erp-scheduler
     networks:
@@ -182,6 +186,7 @@ services:
       - logs:/home/frappe/frappe-bench/logs
 
   erp-frontend:
+    init: true
     image: ${BIZHUB_ERP_IMAGE}
     container_name: bizhub-erp-frontend
     networks:
@@ -209,6 +214,7 @@ services:
       - logs:/home/frappe/frappe-bench/logs
 
   bizhub-runtime:
+    init: true
     image: ${BIZHUB_RUNTIME_IMAGE}
     container_name: bizhub-runtime
     command: ["python", "-m", "uvicorn", "service_access:gateway", "--factory", "--app-dir", "/opt/bizhub-access", "--host", "0.0.0.0", "--port", "8000"]
@@ -254,6 +260,7 @@ services:
           nocopy: true
 
   cloud-duty:
+    init: true
     profiles: ["cloud-duty"]
     image: ${BIZHUB_RUNTIME_IMAGE}
     container_name: bizhub-cloud-duty
@@ -322,6 +329,7 @@ services:
       retries: 2
 
   bizhub-edge:
+    init: true
     image: ${BIZHUB_EDGE_IMAGE}
     container_name: bizhub-edge
     networks:

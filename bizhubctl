@@ -1453,7 +1453,7 @@ def closed_window(state):
         info = inspect_container(service if service.startswith("bizhub-") else "bizhub-" + service)
         status = info["State"]
         if status["Status"] != "exited" or status["OOMKilled"] or status["ExitCode"] == 137:
-            raise RuntimeError("writer did not drain cleanly: " + service)
+            raise RuntimeError(f"writer did not drain cleanly: {service} ({status['Status']}, exit {status['ExitCode']})")
         proof.append((info["Id"], status["StartedAt"], status["FinishedAt"]))
     duty = run(["docker", "ps", "-aq", "--no-trunc", "--filter", "name=^/bizhub-cloud-duty$"]).stdout.strip()
     if duty:
@@ -1473,7 +1473,10 @@ def freeze(state):
     # Persist restriction before the first stop, including across reboot.
     publish("access", {"expires": 0})
     write_state({**state, "status": "restricted", "reason": "maintenance in progress", "operation": secrets.token_hex(16)})
-    run(compose_cmd("stop", "-t", "130", "bizhub-edge", "erp-scheduler"))
+    run(compose_cmd("stop", "-t", "130", "bizhub-edge"))
+    # SIGINT is handled by Python even on older deployments where bench
+    # itself was PID 1. Never accept a forced kill as evidence of a drain.
+    run(["docker", "stop", "--signal", "SIGINT", "-t", "130", "bizhub-erp-scheduler"])
     if container_running(CLOUD_DUTY_CONTAINER):
         run(compose_cmd("--profile", "cloud-duty", "stop", "-t", "620", "cloud-duty"))
         if inspect_container(CLOUD_DUTY_CONTAINER)["State"]["ExitCode"] == 137:
