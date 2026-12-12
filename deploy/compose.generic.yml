@@ -265,7 +265,7 @@ services:
     image: ${BIZHUB_RUNTIME_IMAGE}
     container_name: bizhub-cloud-duty
     entrypoint: ["sh", "-ec", 'rm -f "$${BIZHUB_CLOUD_DUTY_STATUS_PATH}" && exec "$$@"', "--"]
-    command: ["python", "-m", "backend.worker_main", "--role", "cloud_duty_desk"]
+    command: ["python", "-m", "service_access"]
     networks: [bizhub_net, duty_egress]
     depends_on: [erp-frontend, bizhub-runtime]
     restart: unless-stopped
@@ -304,6 +304,8 @@ services:
     tmpfs:
       - /tmp:rw,nosuid,nodev,noexec,size=128m,mode=1777
     volumes:
+      - ./service_access.py:/opt/bizhub/service_access.py:ro
+      - ${BIZHUB_STATUS_DIR:?}:/run/bizhub:ro
       - cloud-duty-sandbox:/var/lib/bizhub-runtime
       - cloud-duty-state:/var/lib/bizhub-runtime/state
     healthcheck:

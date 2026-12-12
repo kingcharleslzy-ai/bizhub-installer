@@ -719,12 +719,12 @@ def check_scopes(cli, api, site, company, flow, public, *, recovered=False):
     envelope = {"actions": [{"op": "comment", "doctype": "ToDo", "name": assigned["name"],
                              "note": "synthetic duty action"}], "preview": False}
     operation = "/api/method/bizhub_erp.ledger_apply.apply"
-    assert request(operation, {"payload": json.dumps(envelope)}, task)[0] == 200
+    assert request(operation, {"payload": json.dumps(envelope)}, task)[0] == 403
     envelope["actions"][0]["op"] = "submit"
     assert request(operation, {"payload": json.dumps(envelope)}, task)[0] == 403
     assert request("/api/resource/Comment", {**comment, "reference_name": other["name"]}, task)[0] == 403
     code, payload = request("/api/resource/Comment?fields=%5B%22content%22%5D", None, task, "GET")
-    assert code == 200 and all(text in json.dumps(payload) for text in ("task note", "synthetic duty action"))
+    assert code == 200 and "task note" in json.dumps(payload) and "synthetic duty action" not in json.dumps(payload)
     assert request("/api/resource/ToDo/" + assigned["name"], {"status": "Closed"}, task, "PUT")[0] == 200
     assert request("/api/resource/Stock%20Entry", create, task)[0] == 403
     assert request("/api/resource/Comment", comment, reader)[0] == 403
@@ -934,10 +934,17 @@ def main() -> None:
     assert not any("READONLY_DB" in item or "ROOT_PASSWORD" in item or "ACP_" in item for item in duty_env)
     run(["docker", "exec", "bizhub-cloud-duty", "python", "-c", """
 import asyncio, sys
-from backend.modules.platform.message_operations import duty_todo_store as board
+from backend import worker_main as worker
+from backend.modules.platform.operations.erpnext_client import ErpClient
+from service_access import record_note
 async def exercise():
-    assert await board.service_user() == sys.argv[2]
-    assert await board.add_comment(sys.argv[1], board.NOTE, "Synthetic comment from the duty process")
+    worker.initialize_runtime()
+    erp = ErpClient.from_settings()
+    try:
+        assert await erp.read_method("frappe.auth.get_logged_user") == sys.argv[2]
+        await record_note(erp, sys.argv[1], "Synthetic comment from the duty process")
+    finally:
+        await erp.close()
 asyncio.run(exercise())
 """, assigned, "bizhub-task@" + site])
     print("API duty healthy, assigned comment written and read back (no live provider call)", flush=True)

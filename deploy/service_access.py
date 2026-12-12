@@ -47,22 +47,6 @@ def task_request(frappe, request, user):
             deny()
         return doc
 
-    # The pinned board serializes comments as actions. Decode only comments on
-    # assigned tasks here. Never dispatch that envelope to the accounting RPC.
-    if request.path == "/api/method/bizhub_erp.ledger_apply.apply" and request.method == "POST":
-        envelope = json.loads(frappe.form_dict.payload)
-        if set(envelope) != {"actions", "preview"} or envelope["preview"] is not False:
-            deny()
-        actions = envelope["actions"]
-        if not isinstance(actions, list) or not 0 < len(actions) <= 20:
-            deny()
-        for action in actions:
-            if (set(action) != {"op", "doctype", "name", "note"} or action["op"] != "comment"
-                    or action["doctype"] != "ToDo" or not isinstance(action["note"], str)):
-                deny()
-            assigned(action["name"]).add_comment("Comment", text=action["note"])
-        return Response('{"message":{"status":"applied"}}', mimetype="application/json")
-
     match = re.fullmatch(r"/api/resource/(ToDo|Comment)(?:/([^/]+))?", request.path)
     if not match:
         deny()
@@ -100,7 +84,8 @@ def task_request(frappe, request, user):
         if set(args) != {"reference_doctype", "reference_name", "content"} or args.reference_doctype != "ToDo":
             deny()
         parent = assigned(args.reference_name)
-        if not isinstance(args.content, str) or not args.content.strip():
+        if (not isinstance(args.content, str) or not args.content.strip()
+                or re.search("data-bizhub-|<|>", args.content, re.I) or len(args.content) > 8192):
             deny()
         doc = parent.add_comment("Comment", text=args.content)
     else:
@@ -213,3 +198,104 @@ def gateway():
         return await app(scope, receive, send)
 
     return guarded
+
+
+async def record_note(erp, name, text):
+    """Only plain-text comments. No action envelopes, task creation or owner replies."""
+    from html import escape
+    safe = escape(text.strip())[:8000]
+    if not safe:
+        raise ValueError("missing duty result")
+    note = await erp.insert("Comment", {"reference_doctype": "ToDo", "reference_name": name, "content": safe})
+    rows = await erp.list("Comment", fields=["name", "reference_name", "content"],
+                          filters=[["name", "=", note["name"]]], live=True)
+    if len(rows) != 1 or rows[0]["reference_name"] != name or rows[0]["content"] != note["content"]:
+        raise RuntimeError("could not verify assigned task comment")
+
+
+async def duty_cycle(erp):
+    """Bind the pinned API worker's existing hooks to the public, assignment-only board."""
+    from backend.modules.platform.agent_runtime.cloud_duty_worker import run_cloud_duty_cycle_once
+    from backend.architecture.profile_registry import get_runtime_registry
+
+    async def assigned(_session, *, action, preview):
+        nonlocal pending
+        if action != "next" or not preview:
+            raise PermissionError
+        user = await erp.read_method("frappe.auth.get_logged_user")
+        if user != "bizhub-task@" + os.environ["ERPNEXT_SITE"]:
+            raise PermissionError
+        tasks = await erp.list("ToDo", fields=["name", "description", "allocated_to", "modified"],
+                               filters=[["status", "=", "Open"]], order_by="creation asc, name asc", live=True)
+        comments = await erp.list("Comment", fields=["reference_name", "comment_email"],
+                                  filters=[["comment_type", "=", "Comment"]], live=True)
+        answered = {c["reference_name"] for c in comments if c["comment_email"] == user}
+        pending = next((t for t in tasks if t["allocated_to"] == user and t["name"] not in answered), None)
+        if not pending:
+            return {"status": "empty"}
+        lease = json.loads(Path("/run/bizhub/access.json").read_text())
+        if time.time() >= lease["expires"]:
+            raise PermissionError("no live duty lease")
+        return {"status": "preview", "task_id": pending["name"]}
+
+    async def advise(**_):
+        # The image's default tools include accounting actions and private sources.
+        # Do not expose them to the model or persist its response in the status file.
+        import asyncio
+        from agno.agent import Agent
+        resolve = get_runtime_registry().resolve_capability
+        module = "platform.agent_interface.composition"
+        primary, fallback = resolve(module, "resolve_bot_route_configs")("duty-desk")
+        model = resolve(module, "build_routed_agno_model")(
+            agent_id="duty-desk", agent_label="云端值班台", primary_config=primary,
+            fallback_config=fallback, track_activity=True)
+        agent = Agent(name="cloud-duty-desk", model=model, tools=[], markdown=False,
+                      instructions="只根据这张待办给出简短处理建议。资料不全请说明还缺什么。不能替人操作或授权。")
+        reply = await asyncio.wait_for(agent.arun(str(pending["description"])[:8000]), timeout=600)
+        if not isinstance(reply.content, str) or not reply.content.strip():
+            raise ValueError("no duty note")
+        current = await erp.list("ToDo", fields=["modified"], filters=[["name", "=", pending["name"]],
+                                 ["status", "=", "Open"]], live=True)
+        if len(current) != 1 or current[0]["modified"] != pending["modified"]:
+            raise RuntimeError("assignment changed")
+        await record_note(erp, pending["name"], reply.content)
+        return "comment verified"
+
+    async def report_failure(_session, **_):
+        # The worker already stores the failure locally. There is no global heartbeat ToDo.
+        return
+
+    pending = None
+    return await run_cloud_duty_cycle_once(track_override="agno_api", duty_board_fn=assigned,
+                                           agno_runner_fn=advise, heartbeat_fn=report_failure)
+
+
+async def duty():
+    import asyncio
+    from backend import worker_main as worker
+    from backend.modules.platform.operations.erpnext_client import ErpClient
+
+    await worker.ensure_live_database_ready()
+    worker.initialize_runtime()
+    stop = asyncio.Event()
+    worker.install_shutdown_signal_handlers(asyncio.get_running_loop(), stop.set)
+    client = ErpClient.from_settings()
+    try:
+        while not stop.is_set():
+            result = await duty_cycle(client)
+            if result.get("status") == "error" and result.get("model_invoked"):
+                # Keep the failed state visible. Do not repeatedly charge for the same task.
+                await stop.wait()
+                break
+            try:
+                await asyncio.wait_for(stop.wait(), timeout=120)
+            except TimeoutError:
+                pass
+    finally:
+        await client.close()
+        await worker.dispose_live_database()
+
+
+if __name__ == "__main__":
+    import asyncio
+    asyncio.run(duty())

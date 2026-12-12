@@ -165,12 +165,13 @@ def test_duty_render_and_health(duty_site, monkeypatch, tmp_path):
         services = render("--profile", "cloud-duty")
         worker, runtime = services["cloud-duty"], services["bizhub-runtime"]
         assert worker["image"] == runtime["image"]
-        assert worker["command"] == ["python", "-m", "backend.worker_main", "--role", "cloud_duty_desk"]
+        assert worker["command"] == ["python", "-m", "service_access"]
         assert "ports" not in worker and "ports" not in services["db"]
         assert worker["read_only"] and worker["cap_drop"] == ["ALL"] and worker["user"] == "10001:10001"
         assert set(worker["networks"]) == {"bizhub_net", "duty_egress"}
-        assert {v["source"] for v in worker["volumes"]} == {"cloud-duty-sandbox", "cloud-duty-state"}
-        assert all(v["type"] == "volume" for v in worker["volumes"])
+        assert {v["source"] for v in worker["volumes"] if v["type"] == "volume"} == {"cloud-duty-sandbox", "cloud-duty-state"}
+        assert {v["target"] for v in worker["volumes"] if v["type"] == "bind" and v["read_only"]} == {
+            "/opt/bizhub/service_access.py", "/run/bizhub"}
         assert any(v["source"] == "cloud-duty-state" and v["read_only"] for v in runtime["volumes"])
         env = worker["environment"]
         assert env["BIZHUB_CLOUD_DUTY_DESK_ENABLED"] == "1" and env["BIZHUB_DUTY_DESK_TRACK"] == track

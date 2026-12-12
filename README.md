@@ -258,6 +258,10 @@ other scheduler, set a provider key such as `DEEPSEEK_API_KEY` in the root-only
 exact plan. Use `--cloud-duty off` to disable it. Check `status` and `verify`.
 An idle health check contacts the task board without calling a paid model.
 The worker receives a dedicated account for assigned tasks and comments.
+With live access, it sends only an assigned open task description to the
+configured provider and posts a plain-text suggestion once per task. It
+cannot approve, reassign or execute accounting actions. After a model
+failure, inspect the worker status before an approved restart.
 It holds no database login, administrative token or reader key. Direct SQL
 is unavailable pending isolated role metadata. Use authorized native queries.
 
