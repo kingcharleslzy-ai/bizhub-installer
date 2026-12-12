@@ -637,10 +637,11 @@ def sample_edge():
             os.setns(original.fileno())
 
 
-def check_scopes(cli, api, site, company, flow, public):
-    api.create_doc("Company", {"company_name": "Other Synthetic Company", "abbr": "OTH",
-                               "country": "United States", "default_currency": "USD",
-                               "create_chart_of_accounts_based_on": "Standard Template", "chart_of_accounts": "Standard"})
+def check_scopes(cli, api, site, company, flow, public, *, recovered=False):
+    if not recovered:
+        api.create_doc("Company", {"company_name": "Other Synthetic Company", "abbr": "OTH",
+                                   "country": "United States", "default_currency": "USD",
+                                   "create_chart_of_accounts_based_on": "Standard Template", "chart_of_accounts": "Standard"})
     assert api.get_doc("Company", "Other Synthetic Company")["name"] == "Other Synthetic Company"
     before = query_ledger_and_stock(site, company)
     name = flow["documents"]["production_stock_entry"]
@@ -653,12 +654,13 @@ def check_scopes(cli, api, site, company, flow, public):
                                              for n in ("bizhub-db", "bizhub-erp-backend", "bizhub-runtime")])
 
     def request(path, data, token, method="POST"):
-        req = Request((public if path.endswith("/mcp") else api.base) + path, data=json.dumps(data).encode() if data else None, method=method,
+        outside = path.endswith("/mcp") and not recovered
+        req = Request((public if outside else api.base) + path, data=json.dumps(data).encode() if data else None, method=method,
                       headers={"Authorization": "token " + token, "Content-Type": "application/json",
                                "Accept": "application/json, text/event-stream", "X-BizHub-Request": "1"})
         # The public listener is in the host network, separate from the internal fixture client.
         with open("/proc/self/ns/net", "rb", buffering=0) as edge, open("/proc/1/ns/net", "rb", buffering=0) as host:
-            if path.endswith("/mcp"):
+            if outside:
                 os.setns(host.fileno())
             try:
                 return send(req)
@@ -708,6 +710,8 @@ def check_scopes(cli, api, site, company, flow, public):
         print(f"{endpoint}: authenticated read + company and six operation denials passed", flush=True)
     assert api.get_doc("Stock Entry", name) == original
     assert query_ledger_and_stock(site, company) == before
+    if recovered:
+        return
     assigned = api.create_doc("ToDo", {"description": "Synthetic assigned", "allocated_to": "bizhub-task@" + site})
     other = api.create_doc("ToDo", {"description": "Synthetic private"})
     comment = {"reference_doctype": "ToDo", "reference_name": assigned["name"], "content": "task note"}
@@ -986,6 +990,11 @@ with sqlite3.connect(root/'supervisor_team.db') as db:
         cwd=args.repo, env=env).stdout)
     assert restored["status"] == "recovered_paused"
     assert not cli.container_running("bizhub-cloud-duty") and not cli.container_running("bizhub-erp-worker")
+    previous_tokens = cli.read_env_file(cli.ETC / "secrets.env")
+    cli.ETC = target / "etc/bizhub"
+    new_tokens = cli.read_env_file(cli.ETC / "secrets.env")
+    for name in ("ERPNEXT_TASK_API_TOKEN", "ERPNEXT_READER_AGENT_API_TOKEN", "ERPNEXT_API_TOKEN"):
+        assert previous_tokens[name] != new_tokens[name]
     cli.COMPOSE_PROJECT = recovery_plan["instance"]["compose_project"]
     assert cli.runtime_snapshot() == volumes
     assert query_ledger_and_stock(site, company) == ledger
@@ -994,6 +1003,8 @@ with sqlite3.connect(root/'supervisor_team.db') as db:
         assert api.get_doc("Stock Entry", receipt)["docstatus"] == 1
         assert api.get_text(attachment["file_url"]).encode() == original
         verify_generic_surface(args.repo.resolve(), api)
+        # Recheck both protocols on the isolated edge. Public access remains closed.
+        check_scopes(cli, api, site, company, flow, args.instance_url, recovered=True)
     print("restic check, empty project restore, restart, login, original and runtime readback passed", flush=True)
 
     print(

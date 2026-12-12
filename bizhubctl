@@ -466,6 +466,10 @@ def make_plan(args: argparse.Namespace) -> dict[str, Any]:
             }
         )
     previous = current_state() or {}
+    # A promoted recovery keeps the data identity and its new writer epoch
+    # on later program upgrades, regardless of the replacement host ID.
+    if previous.get("recovery_origin") and previous["company_profile"]["profile_id"] == args.profile_id:
+        profile.update({key: previous["company_profile"][key] for key in COMPANY_IDENTITY_FIELDS})
     inherited = cloud_duty_track(previous.get("instance", {}))
     duty = cloud_duty_track({"cloud_duty": args.cloud_duty or inherited})
     plan = {
@@ -1592,7 +1596,7 @@ def snapshot(state, stage, window, label, *, decrypt=True, rehearsal=False):
     os.chown(erp, owner.st_uid, owner.st_gid)
     run(compose_cmd("run", "-T", "--rm", "--no-deps", "-v", f"{erp}:/snapshot",
                     "--entrypoint", "bench", "erp-backend", "--site", state["instance"]["erpnext_site"],
-                    "backup", "--with-files", "--backup-path", "/snapshot"))
+                    "backup", "--with-files", "--ignore-backup-conf", "--backup-path", "/snapshot"))
     config = parts(erp)["config"]
     saved = json.loads(config.read_bytes())
     # Keep site encryption, never the source DB login or application/API credentials.
@@ -1600,7 +1604,7 @@ def snapshot(state, stage, window, label, *, decrypt=True, rehearsal=False):
     config.write_bytes(canonical({k: saved[k] for k in keep if k in saved}))
     volumes = runtime_snapshot(stage)
     meta = {"schema": 3, "label": label, "rehearsal": rehearsal, "created_at": start, "origin": target_fingerprint(),
-            "ledger": ledger, "volumes": volumes, "company": json.loads((ETC / "company.json").read_bytes()),
+            "operator": state["operator"], "ledger": ledger, "volumes": volumes, "company": json.loads((ETC / "company.json").read_bytes()),
             "images": state["images"], "source": state["source"], "plan_hash": state["plan_hash"],
             "files": fingerprints(stage)}
     write_secure(stage / "manifest.json", canonical(meta))
@@ -1642,8 +1646,18 @@ def restore_data(stage, state, *, disaster, window=None):
                 shutil.copyfile(stage / name / rel, dest)
                 os.chown(dest, 10001, 10001)
                 dest.chmod(0o600)
-    if evidence(state, decrypt=True, whole_database=not disaster) != meta["ledger"] or runtime_snapshot() != meta["volumes"]:
-        raise RuntimeError("recovered ledger, attachments, permissions or runtime evidence differs")
+    restored = evidence(state, decrypt=True, whole_database=not disaster)
+    expected = meta["ledger"]
+    if not disaster:
+        # Only after the restore, compare the scheduler setting by value.
+        # Before restoring we require both digests, including the timestamp.
+        for proof in (expected, restored):
+            proof["coverage"].pop("tabSingles")
+            if not proof["coverage"]["settings_digest"]:
+                raise RuntimeError("missing recovered settings digest")
+    if restored != expected or runtime_snapshot() != meta["volumes"]:
+        changed = [key for key in expected if restored.get(key) != expected[key]]
+        raise RuntimeError("recovery mismatch in " + ", ".join(changed or ["runtime state"]))
 
 
 def automatic_recovery(state, stage, window, meta):
@@ -1745,7 +1759,7 @@ def backup_instance(args):
     state = installed()
     if not re.fullmatch(r"[A-Za-z0-9._-]{1,48}", args.label):
         raise ValueError("invalid backup label")
-    if args.rehearsal and state["mode"] != "sample":
+    if args.rehearsal and (state["mode"] != "sample" or not state.get("synthetic")):
         raise RuntimeError("rehearsal repository only for samples")
     try:
         env = restic_env(args.rehearsal)
@@ -1769,7 +1783,8 @@ def backup_instance(args):
             state["expires"] = datetime.fromisoformat(meta["created_at"]).timestamp() + 86400
             publish("access", {"expires": state["expires"]})
         write_state(state)
-        publish("backup", {"status": "ok", "recovery_point": meta["created_at"], "rehearsal": args.rehearsal})
+        publish("backup", {"status": "ok", "recovery_point": meta["created_at"], "gap": "since recovery_point",
+                           "rehearsal": args.rehearsal})
         return result
     except Exception:
         publish("backup", {"status": "failed", "gap": "unknown",
@@ -1794,6 +1809,8 @@ def restore_instance(args):
         stage = Path(tmp)
         fetch(env, args.snapshot, stage)
         meta = verify_set(stage, plan)
+        if meta["operator"] != operator_name(plan):
+            raise RuntimeError("recovery operator differs from source")
         if not args.rehearsal and meta["origin"] == target_fingerprint():
             raise RuntimeError("separate recovery host required")
         if bool(meta["rehearsal"]) != args.rehearsal:
@@ -1981,6 +1998,8 @@ def update_instance(args):
         # Leaving this block permanently ends eligibility for automatic restore.
         if transition == "identity_enrichment":
             write_secure(ETC / "company.json", canonical(plan["company_profile"]) + b"\n")
+        if cloud_duty_track(candidate["instance"]) == "off":
+            stop_cloud_duty(previous["instance"])
         resume(candidate)
     return {"status": "updated", "health": candidate["health"], "resources": candidate["resources"],
             "company_profile_transition": transition}
@@ -2022,7 +2041,7 @@ def uninstall(args: argparse.Namespace) -> dict[str, Any]:
         raise RuntimeError("uninstall confirmation did not match")
     if (ETC / "compose.env").is_file():
         stop_cloud_duty(state["instance"])
-        run(compose_cmd("down", "--remove-orphans"), check=False)
+        run(compose_cmd("--profile", "cloud-duty", "down", "--remove-orphans"))
     else:
         for service in reversed(required_services(state["instance"])):
             name = service if service.startswith("bizhub-") else f"bizhub-{service}"

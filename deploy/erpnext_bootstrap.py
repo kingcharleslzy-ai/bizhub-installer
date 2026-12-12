@@ -391,8 +391,15 @@ def evidence(spec):
                 if len(value) != 1 or value[0][1] is None:
                     raise RuntimeError("incomplete database checksum")
                 coverage[table] = int(value[0][1])
-            if not {"tabCustomer", "tabItem", "tabCommunication", "tabFile", "__Auth"} <= coverage.keys():
+            if not {"tabCustomer", "tabItem", "tabCommunication", "tabFile", "tabSingles", "__Auth"} <= coverage.keys():
                 raise RuntimeError("missing database tables")
+            # bench restore rewrites System Settings' scheduler audit timestamp.
+            # Keep the exact checksum above for eligibility AND a logical digest
+            # for verifying all actual settings after the official restore.
+            singles = frappe.db.sql("SELECT doctype,field,value FROM tabSingles "
+                                    "WHERE NOT (doctype='System Settings' AND field IN ('modified','modified_by')) "
+                                    "ORDER BY doctype,field,value")
+            coverage["settings_digest"] = hashlib.sha256(json.dumps(singles, default=str).encode()).hexdigest()
         return {"coverage": coverage, "site": site, "currency": spec["currency"], "rows": rows, "files": files,
                 "schema": hashlib.sha256(json.dumps(columns, default=str).encode()).hexdigest(),
                 "apps": sorted(frappe.get_installed_apps()), "framework": frappe.__version__}

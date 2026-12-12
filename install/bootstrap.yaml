@@ -58,7 +58,7 @@ capabilities:
   bot_cluster_catalog: true
   backup_restore: true
   trial_until_offsite_drill: true
-  cloud_duty: [off, agno_api]
+  cloud_duty: ["off", "agno_api"]
   rollback_restores_data: false
   upgrade_rollback: true
   loopback_only_access: true
