@@ -10,6 +10,9 @@ from pathlib import Path
 from threading import Thread
 from unittest.mock import patch
 
+from test_bizhubctl_contract import four_sources_map, load_cli
+from ubuntu_release_e2e import exercise_mcp
+
 
 ROOT = Path(__file__).resolve().parents[1]
 PLUGIN = ROOT / "plugins" / "bizhub-core"
@@ -55,6 +58,7 @@ class McpSession:
 
 class FakeBizHub(BaseHTTPRequestHandler):
     calls: list[tuple[str, dict]] = []
+    rule_map = {"health_summary": {"private": 0, "total": 1}, "matrix": [{"scope": "private_code", "count": 0}]}
 
     def log_message(self, *_):
         return
@@ -79,7 +83,8 @@ class FakeBizHub(BaseHTTPRequestHandler):
             "/api/resource/Sales%20Order?limit_page_length=100": {"data": []},
             "/api/resource/Purchase%20Order?limit_page_length=100": {"data": []},
             "/api/resource/Stock%20Ledger%20Entry?limit_page_length=10": {"data": [{"name": "MAT-SLE-0001"}]},
-            "/api/attention/rule-map": {"health_summary": {"private": 0, "total": 1}, "matrix": [{"scope": "private_code", "count": 0}]},
+            "/api/resource/Stock%20Ledger%20Entry?limit_page_length=20": {"data": [{"name": str(i)} for i in range(3)]},
+            "/api/attention/rule-map": self.rule_map,
             "/api/bots/catalog": {"bots": [{"id": "supervisor"}]},
             "/api/auth/me": {"authenticated": True, "erpnext_user": "admin@e2e.local"},
         }
@@ -155,7 +160,7 @@ class BizHubMcpTests(unittest.TestCase):
         thread.join(timeout=2)
         self.assertEqual(health["status"], "ok")
         self.assertEqual(locations["data"][0]["name"], "Stores - E2E")
-        self.assertEqual(rule_map["health_summary"]["private"], 0)
+        self.assertEqual(load_cli().verify_generic_rule_map(rule_map), 0)
         self.assertEqual(bots["bots"][0]["id"], "supervisor")
         self.assertEqual(movements["data"][0]["name"], "MAT-SLE-0001")
         self.assertEqual(applied["status"], "applied")
@@ -163,6 +168,30 @@ class BizHubMcpTests(unittest.TestCase):
             "/api/method/login", "/api/business-edits/preview", "/api/business-edits/apply",
         ])
         self.assertNotIn("correct horse", json.dumps([health, locations, rule_map, bots, movements, preview, applied]))
+
+    def test_release_mcp_checks_both_rule_map_formats_and_rejects_private_rules(self):
+        cli = load_cli()
+        with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0), FakeBizHub) as server:
+            password = Path(tmp) / "password"
+            password.write_text("synthetic test\n")
+            password.chmod(0o600)
+            thread = Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            try:
+                for manifest, body in [(None, FakeBizHub.rule_map), ("a" * 64, four_sources_map())]:
+                    cli.REVIEWED_MANIFEST_SHA256 = manifest
+                    args = (cli, ROOT, f"http://127.0.0.1:{server.server_port}", "admin", password)
+                    with patch.object(FakeBizHub, "rule_map", body):
+                        exercise_mcp(*args)
+                    if manifest:
+                        body["rules"][0]["tag"] = "企业扩展包"
+                    else:
+                        body = dict(body, matrix=[{"scope": "private_code", "count": 1}])
+                    with patch.object(FakeBizHub, "rule_map", body), self.assertRaises(RuntimeError):
+                        exercise_mcp(*args)
+            finally:
+                server.shutdown()
+                thread.join(timeout=2)
 
     def test_missing_or_public_http_configuration_fails_closed(self):
         cases = [

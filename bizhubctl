@@ -1141,6 +1141,73 @@ def http_get_text(url: str, *, timeout: int = 10) -> tuple[int, str]:
         return exc.code, exc.read().decode("utf-8", errors="replace")
 
 
+def verify_generic_rule_map(body: Any) -> int:
+    """Return the verified private rule count for either supported wire format."""
+    if not isinstance(body, dict):
+        raise RuntimeError("invalid generic rule-map response")
+    if "contract" not in body:
+        summary, matrix = body.get("health_summary"), body.get("matrix")
+        private = summary.get("private") if isinstance(summary, dict) else None
+        if (type(private) is not int or private != 0 or not isinstance(matrix, list)
+                or "sources" in body or "rules" in body):
+            raise RuntimeError("generic rule-map requires private=0 and a legacy matrix")
+        found_private = False
+        for cell in matrix:
+            if (not isinstance(cell, dict) or cell.get("scope") not in ("generic_base", "zero_code_config", "private_code")
+                    or type(cell.get("count")) is not int or cell["count"] < 0):
+                raise RuntimeError("invalid generic rule-map matrix cell")
+            if cell["scope"] == "private_code":
+                found_private = True
+                if cell["count"]:
+                    raise RuntimeError("generic rule-map requires matrix private_code=0")
+        if not found_private:
+            raise RuntimeError("generic rule-map missing private_code cells")
+        return private
+
+    if (body["contract"] != "rule_map.four_sources.v1" or set(body) != {"contract", "sources", "rules"}
+            or not isinstance(body["sources"], list) or not isinstance(body["rules"], list) or not body["rules"]):
+        raise RuntimeError("unsupported or incomplete generic rule-map contract")
+    counts = {}
+    for row in body["sources"]:
+        if (not isinstance(row, dict) or set(row) != {"key", "name_zh", "count", "unreadable"}
+                or row["key"] not in ("official", "guard", "skill", "enterprise") or row["key"] in counts
+                or not isinstance(row["name_zh"], str) or not row["name_zh"].strip()
+                or type(row["count"]) is not int or row["count"] < 0 or type(row["unreadable"]) is not bool):
+            raise RuntimeError("invalid generic rule-map source")
+        # The restricted gateway cannot read ledger settings or manual data.
+        # Code sources (hooks and registered skills) must always be readable.
+        if row["unreadable"] and (row["key"] in ("guard", "skill") or row["count"]):
+            raise RuntimeError("unverified generic rule-map source")
+        counts[row["key"]] = row["count"]
+    if len(counts) != 4 or counts["enterprise"]:
+        raise RuntimeError("generic rule-map requires four sources and zero enterprise rules")
+
+    fields = {"id", "source", "title", "value", "tag", "say", "doctype", "name"}
+    for rule in body["rules"]:
+        if (not isinstance(rule, dict) or set(rule) != fields or not all(isinstance(v, str) for v in rule.values())
+                or not rule["title"].strip() or not rule["tag"].strip()):
+            raise RuntimeError("invalid generic rule-map rule")
+        source, identifier, tag = rule["source"], rule["id"], rule["tag"]
+        if source == "guard":
+            generic = tag == "通用扩展包" and re.fullmatch(r"guard:[^:]+:[^:]+:bizhub_erp\.\w+(?:\.\w+)+", identifier)
+        elif source == "skill":
+            # The generic registry ships manuals only, no threshold providers.
+            generic = tag in ("岗位手册", "技能手册") and re.fullmatch(r"skill:[a-z0-9][a-z0-9-]*", identifier)
+        else:
+            generic = (source == "official" and tag in ("库存设置", "销售设置", "采购设置", "财务设置", "表单定制", "定价规则")
+                       and re.fullmatch(r"official:[^:]+:.+", identifier))
+        if not generic:
+            raise RuntimeError("private or unknown generic rule-map rule")
+        counts[source] -= 1
+    if any(counts.values()):
+        raise RuntimeError("generic rule-map source counts disagree with rules")
+    try:
+        sample_scan_markers(json.dumps(body, ensure_ascii=False), "rule-map", required=True)
+    except ValueError as exc:
+        raise RuntimeError("generic rule-map private term check failed") from exc
+    return 0
+
+
 def wait_healthy(plan: dict[str, Any], seconds: int = 180) -> dict[str, Any]:
     base = base_url_for_instance(plan["instance"])
     secrets_values = read_env_file(ETC / "secrets.env")
@@ -1178,19 +1245,7 @@ def wait_healthy(plan: dict[str, Any], seconds: int = 180) -> dict[str, Any]:
                         last_error = f"authenticated checks failed: rule-map={rm_status} bots={bt_status}"
                         time.sleep(3)
                         continue
-                    summary = rm_body.get("health_summary") if isinstance(rm_body, dict) else None
-                    matrix = rm_body.get("matrix") if isinstance(rm_body, dict) else None
-                    private_code = summary.get("private") if isinstance(summary, dict) else None
-                    matrix_private = (
-                        sum(int(cell.get("count") or 0) for cell in matrix if isinstance(cell, dict) and cell.get("scope") == "private_code")
-                        if isinstance(matrix, list)
-                        else None
-                    )
-                    if private_code != 0 or matrix_private != 0:
-                        raise RuntimeError(
-                            f"generic rule-map expected private_code=0, got private={private_code!r} matrix_private={matrix_private!r}"
-                        )
-                    result["rule_map_private_code"] = private_code
+                    result["rule_map_private_code"] = verify_generic_rule_map(rm_body)
                     result["bots_count"] = len(bt_body.get("bots") or []) if isinstance(bt_body, dict) else 0
                 return result
             last_error = f"health={h_status} ping={p_status} frontend={f_status}"
@@ -2611,9 +2666,12 @@ def sample_scan_text(text: str, where: str, *, xml: bool = False, markers: bool 
         sample_scan_markers(text, where)
 
 
-def sample_scan_markers(text: str, where: str) -> None:
+def sample_scan_markers(text: str, where: str, *, required: bool = False) -> None:
+    markers = private_markers()
+    if required and not markers:
+        raise ValueError(f"private markers unavailable: {where}")
     folded = text.casefold()
-    for key, marker in private_markers().items():
+    for key, marker in markers.items():
         offset = folded.find(marker["prefix"])
         while offset >= 0:
             candidate = folded[offset:offset + marker["length"]]
