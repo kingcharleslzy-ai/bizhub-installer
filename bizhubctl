@@ -602,7 +602,7 @@ def load_plan(path: Path) -> dict[str, Any]:
     return plan
 
 
-def require_apply_environment(plan: dict[str, Any]) -> None:
+def require_apply_environment(plan: dict[str, Any], *, operation="install") -> None:
     result = preflight_result()
     if result["status"] != "passed":
         raise RuntimeError(f"preflight failed: {json.dumps(result['checks'], sort_keys=True)}")
@@ -619,8 +619,9 @@ def require_apply_environment(plan: dict[str, Any]) -> None:
                 company["profile_id"] != "github-e2e" or company["legal_name"] != "GitHub E2E Synthetic Company"))
                 or (state and (not state["source"].get("rehearsal_only") or state["mode"] != "sample"))):
             raise RuntimeError("rehearsal plan cannot be used on this host")
-    if plan["company_profile"]["profile_id"] == "qingyu-sample" or "sample_tax_id" in plan:
-        if isolated_sample_identity(plan) != plan.get("sample_tax_id"):
+    if ((ROOT / SAMPLE_MARKER).exists() or (ROOT / SAMPLE_MARKER).is_symlink()
+            or plan["company_profile"]["profile_id"] == "qingyu-sample" or "sample_tax_id" in plan):
+        if isolated_sample_identity(plan, operation=operation) != plan.get("sample_tax_id"):
             raise RuntimeError("sample tax identity differs from the approved pack")
     if plan["source"]["application_sha256"] != application_digest():
         raise RuntimeError("application files do not match the planned checksum")
@@ -1667,7 +1668,11 @@ def check_running_ids(ids):
         name = service if service.startswith("bizhub-") else "bizhub-" + service
         key = {"db": "mariadb", "bizhub-edge": "edge", "bizhub-runtime": "runtime"}.get(
             service, "redis" if service.startswith("redis-") else "erp")
-        if inspect_container(name)["Image"] != ids[key]:
+        container = inspect_container(name)
+        if ((ROOT / SAMPLE_MARKER).exists()
+                and container["Config"]["Labels"].get("com.docker.compose.project") != COMPOSE_PROJECT):
+            raise RuntimeError(f"wrong sample project for {service}")
+        if container["Image"] != ids[key]:
             raise RuntimeError(f"wrong running image for {service}")
 
 
@@ -1923,6 +1928,8 @@ def closed_window(state):
 
 
 def freeze(state):
+    if (ROOT / SAMPLE_MARKER).exists():
+        check_running_ids(state["image_ids"])
     # Persist restriction before the first stop, including across reboot.
     publish("access", {"expires": 0})
     write_state({**state, "status": "restricted", "reason": "maintenance in progress", "operation": secrets.token_hex(16)})
@@ -2261,7 +2268,7 @@ def backup_instance(args):
 
 def restore_instance(args):
     plan = load_plan(args.plan)
-    require_apply_environment(plan)
+    require_apply_environment(plan, operation="restore" if args.rehearsal else "disaster")
     expected = "restore:" + plan["plan_hash"] + ":" + args.snapshot
     if not secrets.compare_digest(expected, args.approve):
         raise RuntimeError("independent recovery approval required")
@@ -2442,7 +2449,7 @@ def verify_instance() -> dict[str, Any]:
 
 def update_instance(args):
     plan = load_plan(args.plan)
-    require_apply_environment(plan)
+    require_apply_environment(plan, operation="update")
     require_confirmation(plan, args.approve)
     previous = installed()
     if previous["plan_hash"] == plan["plan_hash"] and core_running():
@@ -3742,7 +3749,8 @@ def sample_guard(args: argparse.Namespace) -> tuple[Path, dict[str, Any] | None]
         if (data.get("mode") != "sample" or data.get("status") != "installed"
                 or data.get("company_profile", {}).get("profile_id") != "qingyu-sample"
                 or data.get("instance", {}).get("compose_project") != marker["compose_project"]
-                or data.get("plan_hash") != marker.get("inner_plan_hash")):
+                or not data.get("plan_hash") or data["plan_hash"] not in (
+                    marker.get("inner_plan_hash"), marker.get("update_from"), marker.get("update_plan_hash"))):
             raise RuntimeError("sample root points at an existing non-sample or unfinished site; use a new empty directory")
     return sample_root, marker
 
@@ -3752,8 +3760,9 @@ def sample_host_collisions(project: str) -> list[str]:
     found = []
     if Path("/var/lib/bizhub/install-state.json").exists():
         found.append("/var/lib/bizhub/install-state.json")
-    containers = run(["docker", "ps", "-a", "--format", "{{.Names}}"], check=False)
-    volumes = run(["docker", "volume", "ls", "--format", "{{.Name}}"], check=False)
+    local = {**os.environ, "DOCKER_HOST": "unix:///var/run/docker.sock"}
+    containers = run(["docker", "ps", "-a", "--format", "{{.Names}}"], check=False, env=local)
+    volumes = run(["docker", "volume", "ls", "--format", "{{.Name}}"], check=False, env=local)
     if containers.returncode != 0 or volumes.returncode != 0:
         raise RuntimeError("cannot list Docker containers and volumes; refusing to start a sample project")
     found.extend(name for name in containers.stdout.split() if name.startswith("bizhub-"))
@@ -3800,11 +3809,29 @@ def make_sample_plan(args: argparse.Namespace) -> dict[str, Any]:
             "compare each day with expected/daily.json and the period end with expected/period-end.json",
         ],
     }
+    prepare = getattr(args, "prepare", None)
+    if prepare:
+        plan.update(operation="sample_prepare_" + prepare, next_steps=[
+            f"review the generated plan and approve {prepare} separately"])
+        if prepare == "update":
+            if not marker or marker.get("port") != args.port:
+                raise RuntimeError("update needs the installed sample and its approved port")
+            state = json.loads((sample_root / "var/lib/bizhub/install-state.json").read_bytes())
+            if state.get("synthetic") is not True:
+                raise RuntimeError("update needs the original synthetic sample")
+            if state["images"] == plan["images"] and state["deployment"] == deployment_id(repository_root() / "deploy"):
+                raise RuntimeError("sample update requires a different program or image")
+            plan.update(from_plan_hash=state["plan_hash"], volumes="retain this sample's volumes",
+                        secrets="retain the installed credentials", data="preserve the installed synthetic ledger")
+        elif marker:
+            raise RuntimeError("sample restore needs a new empty directory")
+        else:
+            plan.update(data="empty target for a paused synthetic rehearsal restore only")
     plan["plan_hash"] = plan_hash(plan)
     return plan
 
 
-def isolated_sample_identity(plan):
+def isolated_sample_identity(plan, *, operation="install"):
     marker_path = ROOT / SAMPLE_MARKER
     if (ROOT == Path("/") or marker_path.is_symlink() or not marker_path.is_file()
             or any(path.stat().st_uid != 0 or path.stat().st_mode & 0o022 for path in (ROOT, marker_path))):
@@ -3812,13 +3839,27 @@ def isolated_sample_identity(plan):
     marker = json.loads(marker_path.read_bytes())
     report, pack, _ = verify_sample_pack(repository_root() / "examples/qingyu-trading", require_pinned=True)
     profile, instance = plan["company_profile"], plan["instance"]
+    expected = marker.get("inner_plan_hash")
+    if marker.get("restore_only") and "plan_hash" in plan:
+        if operation != "restore" or sample_host_collisions(marker["compose_project"]):
+            raise RuntimeError("prepared target is only for rehearsal restore on an empty host")
+    if operation == "update":
+        previous = installed()
+        if (previous["mode"] != "sample" or previous.get("synthetic") is not True
+                or previous["instance"] != instance
+                or previous["company_profile"] != profile):
+            raise RuntimeError("update source differs from the installed sample")
+        if previous["plan_hash"] in (marker.get("update_from"), marker.get("update_plan_hash")):
+            expected = marker.get("update_plan_hash")
+        elif previous["plan_hash"] != expected:
+            raise RuntimeError("sample update is not bound to the active plan")
     if (marker.get("synthetic") is not True or marker.get("pack_manifest_sha256") != report["manifest_sha256"]
             or marker.get("compose_project") != sample_project_name(ROOT)
             or instance["compose_project"] != marker["compose_project"] or worker_role(instance) != "off"
             or instance["access"] != "loopback" or instance["bind_address"] != "127.0.0.1" or instance.get("hostname")
             or instance["port"] != marker.get("port") or plan["administrator"]["username"] != "sample-operator"
             or profile["profile_id"] != "qingyu-sample" or any(profile.get(k) != v for k, v in sample_company(pack).items())
-            or ("plan_hash" in plan and marker.get("inner_plan_hash") != plan["plan_hash"])):
+            or ("plan_hash" in plan and expected != plan["plan_hash"])):
         raise RuntimeError("sample identity or isolation differs from the approved plan")
     return json.loads(pack["files"]["masters/company.json"])["tax_id"]
 
@@ -3849,6 +3890,14 @@ def sample_init(args: argparse.Namespace) -> dict[str, Any]:
     if any(os.environ.get(key) for key in ("DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CONFIG")):
         raise RuntimeError("sample projects use only the local default Docker daemon; unset DOCKER_HOST/CONTEXT/CONFIG")
     sample_root = Path(plan["sample_root"])
+    prepare = getattr(args, "prepare", None)
+    if prepare == "update":
+        marker = json.loads((sample_root / SAMPLE_MARKER).read_bytes())
+        if (marker.get("restore_only") or plan["from_plan_hash"] not in (
+                marker.get("inner_plan_hash"), marker.get("update_from"), marker.get("update_plan_hash"))
+                or any(p.stat().st_uid or p.stat().st_mode & 0o022 for p in (sample_root, sample_root / SAMPLE_MARKER))):
+            raise RuntimeError("sample update requires the protected original installation")
+        return sample_inner_plan(plan, marker, prepare)
     if sample_root.exists() and any(sample_root.iterdir()):
         marker = json.loads((sample_root / SAMPLE_MARKER).read_text(encoding="utf-8"))
         if marker.get("plan_hash") != plan["plan_hash"]:
@@ -3870,8 +3919,17 @@ def sample_init(args: argparse.Namespace) -> dict[str, Any]:
     marker = {"synthetic": True, "port": plan["access"]["port"], "compose_project": plan["compose_project"], "plan_hash": plan["plan_hash"],
               "pack_manifest_sha256": plan["pack"]["manifest_sha256"], "created_at": now()}
     write_secure(sample_root / SAMPLE_MARKER, canonical(marker) + b"\n")
+    return sample_inner_plan(plan, marker, prepare)
+
+
+def sample_inner_plan(plan, marker, prepare):
+    sample_root = Path(plan["sample_root"])
     company = plan["company"]
-    inner_plan = sample_root / "sample-install-plan.json"
+    inner_plan = sample_root / f"sample-{prepare or 'install'}-plan.json"
+    if prepare == "update":
+        inner_plan = sample_root / f"sample-update-{secrets.token_hex(12)}.json"
+    if inner_plan.is_symlink() or inner_plan.exists():
+        raise RuntimeError("sample plan path already occupied")
     command = [sys.executable, str(repository_root() / "bizhubctl")]
     env = sample_child_env(sample_root)
     planned = subprocess.run([*command, "plan", "--access", "loopback", "--bind-address", "127.0.0.1",
@@ -3890,8 +3948,17 @@ def sample_init(args: argparse.Namespace) -> dict[str, Any]:
             or loaded.get("company_profile", {}).get("profile_id") != "qingyu-sample"
             or loaded.get("target", {}).get("fingerprint") != plan["target_fingerprint"]):
         raise RuntimeError("inner sample install plan escaped the approved isolation")
-    marker["inner_plan_hash"] = inner_hash
+    if prepare == "update":
+        marker.update(update_plan_hash=inner_hash, update_from=plan["from_plan_hash"])
+        inner_plan = inner_plan.replace(sample_root / f"sample-update-{inner_hash}.json")
+    else:
+        marker["inner_plan_hash"] = inner_hash
+        if prepare == "restore":
+            marker["restore_only"] = True
     write_secure(sample_root / SAMPLE_MARKER, canonical(marker) + b"\n")
+    if prepare:
+        return {"status": "sample_prepared", "operation": prepare, "inner_plan": str(inner_plan),
+                "inner_plan_hash": inner_hash}
     # stdin stays interactive for the TTY password prompt (getpass uses the terminal); stdout is
     # captured so this command still prints exactly one JSON result.
     installed = subprocess.run([*command, "install", "--plan", str(inner_plan), "--approve", inner_hash], env=env,
@@ -4230,6 +4297,8 @@ def parser() -> argparse.ArgumentParser:
     sample_init_parser.add_argument("--port", type=int, default=8080, choices=range(1024, 65536), metavar="PORT")
     sample_init_parser.add_argument("--output", type=Path)
     sample_init_parser.add_argument("--approve")
+    sample_init_parser.add_argument("--prepare", choices=["update", "restore"],
+                                    help="only prepare a separately approved sample update or rehearsal restore")
     # Always refused: accepted only so an attempt fails loudly instead of being ignored.
     for refused in ("--volume", "--module", "--channel"):
         sample_init_parser.add_argument(refused, action="append", help=argparse.SUPPRESS)
@@ -4246,6 +4315,10 @@ def parser() -> argparse.ArgumentParser:
 def main() -> None:
     args = parser().parse_args()
     try:
+        if (ROOT / SAMPLE_MARKER).exists():
+            if any(os.environ.get(key) for key in ("DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CONFIG")):
+                raise RuntimeError("sample projects require the local default Docker daemon")
+            os.environ["DOCKER_HOST"] = "unix:///var/run/docker.sock"
         if args.command in ("install", "update", "rollback", "backup", "restore", "restart", "uninstall"):
             if os.geteuid() != 0:
                 raise RuntimeError("root required")

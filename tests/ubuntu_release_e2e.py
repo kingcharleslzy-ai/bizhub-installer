@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import csv
 import re
 import tempfile
 import time
@@ -313,8 +314,17 @@ def verify_generic_surface(cli, repo: Path, api: ErpApi) -> dict:
     }
 
 
-def verify_scheduler_import(api: ErpApi) -> None:
-    assert api.get_doc("System Settings", "System Settings")["enable_scheduler"] == 1
+def verify_scheduler_import(api: ErpApi, company: str) -> None:
+    settings = api.get_doc("System Settings", "System Settings")
+    assert settings["enable_scheduler"] == 1 and settings["strip_exif_metadata_from_uploaded_images"] == 0
+    with (Path(__file__).resolve().parents[1] / "examples/qingyu-trading/masters/employee.csv").open(encoding="utf-8-sig") as f:
+        row = next(csv.DictReader(f))
+    fields = dict(first_name=row["Employee Name"], company=company, status=row["Status"], gender=row["Gender"],
+                  date_of_birth=row["Date of Birth"], date_of_joining=row["Date of Joining"])
+    employee = api.create_doc("Employee", fields)
+    saved = api.get_doc("Employee", employee["name"])
+    assert all(saved[key] == value for key, value in fields.items())
+    print("new site strip_exif=0, owner created Employee and read back sample fields", flush=True)
     source = api.create_doc("File", {
         "file_name": "brands.csv", "is_private": 1, "decode": 1,
         "content": base64.b64encode(b"Brand Name,Description\nSample Brand,Imported by worker\n").decode(),
@@ -794,6 +804,44 @@ def check_scopes(cli, api, site, company, flow, public, *, recovered=False):
     add = "/api/method/frappe.desk.form.utils.add_comment"
     assert request(add, comment, task)[0] == 403
     with synthetic_task_backend(cli, site) as task_base:
+        direct = auth["ERPNEXT_DIRECT_API_TOKEN"]
+        photo = cli.repository_root() / "examples/qingyu-trading/variants/partial-receipt-25/evidence/v-receipt-20.jpg"
+        raw = photo.read_bytes()
+        assert b"Exif\x00\x00" in raw
+        identity = dict(channel="direct", tenant=company, connection=site, trust="evidence_only",
+                        sender="Sample", conversation="Sample", external_id="receipt-20")
+        media = dict(index=0, bytes=len(raw), filename=photo.name, sha256=hashlib.sha256(raw).hexdigest())
+        source = dict(**identity, media_status="pending", media=[media])
+        code, message = request("/api/resource/Communication", dict(
+            communication_type="Communication", communication_medium="Chat", sent_or_received="Received",
+            subject="bizhub:submissions", reference_doctype="Company", reference_name=company,
+            sender_full_name="Sample", content="Synthetic receipt", status="Open",
+            message_id="bizhub:direct:" + hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest(),
+            bizhub_source_key="opening:wechat_messages:200", bizhub_read_state="pending",
+            bizhub_read_result=json.dumps(dict(msg_type="submission", source=source))), direct)
+        assert code == 200, message
+        parent = message["data"]["name"]
+        boundary = secrets.token_hex(16)
+        body = "".join(f'--{boundary}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n'
+                       for k, v in dict(doctype="Communication", docname=parent, is_private=1).items())
+        body += (f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="{photo.name}"\r\n'
+                 'Content-Type: image/jpeg\r\n\r\n')
+        headers = {"Host": site, "Authorization": "token " + direct}
+        ids = []
+        for _ in range(2):
+            status, uploaded = send(Request(task_base + "/api/method/upload_file",
+                data=body.encode() + raw + f"\r\n--{boundary}--\r\n".encode(),
+                headers={**headers, "Content-Type": "multipart/form-data; boundary=" + boundary}))
+            assert status == 200, uploaded
+            ids.append(uploaded["message"]["name"])
+        assert ids[0] == ids[1]
+        files = api.list_docs("File", fields=["name", "content_hash", "file_url", "is_private"],
+                              filters={"attached_to_doctype": "Communication", "attached_to_name": parent})
+        assert len(files) == 1 and files[0]["name"] == ids[0] and files[0]["is_private"] == 1
+        assert files[0]["content_hash"] == hashlib.md5(raw, usedforsecurity=False).hexdigest()
+        with build_opener().open(Request(task_base + files[0]["file_url"], headers=headers), timeout=40) as response:
+            assert response.read() == raw
+        print(f"EXIF JPEG retained all {len(raw)} bytes and MD5, two uploads returned one private File", flush=True)
         assert request(add, comment, task)[0] == 200
         assert request(add, {**comment, "reference_name": other["name"]}, task)[0] == 403
         listing = "/api/method/frappe.client.get_list"
@@ -969,7 +1017,7 @@ def main() -> None:
     with sample_edge() as base:
         api = ErpApi(base, admin_user, password)
         surface = verify_generic_surface(cli, args.repo.resolve(), api)
-        verify_scheduler_import(api)
+        verify_scheduler_import(api, company)
         flow = run_nine_step_business_flow(api, site, company, abbr)
         assigned = check_scopes(cli, api, site, company, flow, args.instance_url)
         with tempfile.TemporaryDirectory() as tmp:

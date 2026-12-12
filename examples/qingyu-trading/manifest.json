@@ -400,11 +400,11 @@
       "sha256": "68f991a12e1a21342b3a07a0c120b25cc9fd9efda62e5a0546f568becb2f15c7"
     },
     {
-      "bytes": 79,
+      "bytes": 145,
       "media_type": "text/csv",
       "path": "masters/employee.csv",
       "role": "master",
-      "sha256": "e27295654192f98b5ebd993571dd1212903b0bb4e267c4967449920c11e978cd"
+      "sha256": "e0048c58b8ab5559e0dea269a232a1a476c93a0c93fac7eb48705e6e34301a10"
     },
     {
       "bytes": 191,

@@ -538,6 +538,9 @@ try:
     if not frappe.db.exists("Company", payload["legal_name"]):
         from erpnext.accounts.doctype.account.chart_of_accounts.chart_of_accounts import get_charts_for_country
         from erpnext.setup.setup_wizard.setup_wizard import setup_complete
+        from frappe.desk.page.setup_wizard.install_fixtures import update_genders
+        # ERPNext's programmatic company setup skips Frappe's Gender fixtures.
+        update_genders()
         charts = get_charts_for_country(payload["country"]) or ["Standard"]
         chart_name = "Standard" if "Standard" in charts else charts[0]
         admin_email = f"{payload['admin_username']}@{site}" if "@" not in payload["admin_username"] else payload["admin_username"]
@@ -584,6 +587,8 @@ try:
         admin_email = admin_user if "@" in admin_user else f"{admin_user}@{site}"
         desired_roles = (
             "System Manager",
+            "HR Manager",
+            "HR User",
             "Item Manager",
             "Accounts Manager",
             "Accounts User",
@@ -628,15 +633,17 @@ try:
         admin_doc.save(ignore_permissions=True)
 
     frappe.db.set_single_value("System Settings", "enable_mcp", 1)
+    frappe.db.set_single_value("System Settings", "strip_exif_metadata_from_uploaded_images", 0)
     # Data Import checks the site setting even when bench schedule is running.
     if not frappe.conf.pause_scheduler:
         enable_scheduler()
     frappe.db.commit()
-    if not frappe.conf.pause_scheduler:
-        frappe.clear_document_cache("System Settings", "System Settings")
-        clear_system_settings_cache()
-        if is_scheduler_inactive():
-            raise RuntimeError("site scheduler is inactive after setup")
+    frappe.clear_document_cache("System Settings", "System Settings")
+    clear_system_settings_cache()
+    if frappe.db.get_single_value("System Settings", "strip_exif_metadata_from_uploaded_images", cache=False) != 0:
+        raise RuntimeError("uploaded image metadata stripping is not disabled after setup")
+    if not frappe.conf.pause_scheduler and is_scheduler_inactive():
+        raise RuntimeError("site scheduler is inactive after setup")
     print(json.dumps({
         "status": "ok",
         "site": site,

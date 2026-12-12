@@ -308,8 +308,31 @@ def test_sample_apply_requires_matching_hash_root_and_disposable_host(cli, tmp_p
     assert not (tmp_path / "sample").exists()
 
 
-def test_sample_apply_delegates_to_isolated_install_with_scrubbed_env(cli, tmp_path, monkeypatch):
-    planned = cli.sample_init(init_args(tmp_path))
+@pytest.mark.parametrize("prepare", [None, "update", "restore"])
+def test_sample_apply_delegates_to_isolated_install_with_scrubbed_env(cli, tmp_path, monkeypatch, prepare):
+    root = (tmp_path / "sample").resolve()
+    original = cli.sample_init(init_args(tmp_path))
+    project = original["plan"]["compose_project"]
+    marker_path = root / cli.SAMPLE_MARKER
+    instance = dict(compose_project=project, worker="off", cloud_duty="off", access="loopback",
+                    bind_address="127.0.0.1", port=18080)
+    profile = dict(profile_id="qingyu-sample", **original["plan"]["company"])
+    state = dict(mode="sample", status="installed", synthetic=True, plan_hash="a" * 64, instance=instance,
+                 company_profile=profile, images=cli.PINNED_IMAGES, deployment=cli.deployment_id(ROOT / "deploy"))
+    if prepare == "update":
+        (root / "var/lib/bizhub").mkdir(parents=True)
+        marker_path.write_text(json.dumps(dict(synthetic=True, compose_project=project, port=18080,
+            inner_plan_hash=state["plan_hash"], pack_manifest_sha256=original["plan"]["pack"]["manifest_sha256"])))
+        path = root / "var/lib/bizhub/install-state.json"
+        path.write_text(json.dumps(state))
+        with pytest.raises(RuntimeError, match="different program"):
+            cli.sample_init(init_args(tmp_path, prepare=prepare))
+        state["deployment"] = "0" * 64
+        path.write_text(json.dumps(state))
+    planned = cli.sample_init(init_args(tmp_path, prepare=prepare))
+    stat = Path.stat
+    monkeypatch.setattr(Path, "stat", lambda p, **kw: SimpleNamespace(st_uid=0, st_mode=stat(p).st_mode)
+                        if p in (root, marker_path) else stat(p, **kw))
     monkeypatch.setattr(cli.os, "geteuid", lambda: 0)
     monkeypatch.setattr(cli, "sample_host_collisions", lambda project: [])
     monkeypatch.setattr(cli, "write_secure", lambda path, content: path.write_bytes(content))
@@ -321,17 +344,35 @@ def test_sample_apply_delegates_to_isolated_install_with_scrubbed_env(cli, tmp_p
         calls.append((command, env))
         if command[2] == "plan":
             output = Path(command[command.index("--output") + 1])
-            inner = {"images": cli.PINNED_IMAGES, "company_profile": {"profile_id": "qingyu-sample"},
-                     "target": {"fingerprint": cli.target_fingerprint()},
-                     "instance": {"compose_project": planned["plan"]["compose_project"], "worker": "off",
-                                  "cloud_duty": "off", "access": "loopback", "bind_address": "127.0.0.1"}}
+            inner = {"images": cli.PINNED_IMAGES, "company_profile": profile,
+                     "target": {"fingerprint": cli.target_fingerprint()}, "instance": instance,
+                     "administrator": {"username": "sample-operator"}, "plan_hash": "f" * 64}
             output.write_text(json.dumps(inner))
             return SimpleNamespace(stdout=json.dumps({"plan": {"plan_hash": "f" * 64}}))
         assert kwargs.get("stdout") == subprocess.PIPE and "stdin" not in kwargs
         return SimpleNamespace(stdout=json.dumps({"status": "installed"}))
 
     monkeypatch.setattr(cli.subprocess, "run", fake_run)
-    result = cli.sample_init(init_args(tmp_path, approve=planned["plan_hash"]))
+    result = cli.sample_init(init_args(tmp_path, prepare=prepare, approve=planned["plan_hash"]))
+    if prepare:
+        assert len(calls) == 1 and calls[0][0][2] == "plan" and result["status"] == "sample_prepared"
+        inner = json.loads(Path(result["inner_plan"]).read_text())
+        monkeypatch.setattr(cli, "ROOT", root)
+        monkeypatch.setattr(cli, "installed", lambda: state)
+        assert cli.isolated_sample_identity(inner, operation=prepare)
+        for operation in ("install", "disaster"):
+            with pytest.raises(RuntimeError):
+                cli.isolated_sample_identity(inner, operation=operation)
+        with pytest.raises(RuntimeError):
+            cli.isolated_sample_identity({**inner, "plan_hash": "b" * 64}, operation=prepare)
+        if prepare == "update":
+            assert json.loads(marker_path.read_text())["inner_plan_hash"] == state["plan_hash"]
+            state["mode"] = "live"
+            with pytest.raises(RuntimeError, match="update source"):
+                cli.isolated_sample_identity(inner, operation=prepare)
+        else:
+            assert not (root / "var/lib/bizhub").exists()
+        return
     assert result["status"] == "sample_installed" and result["inner_plan_hash"] == "f" * 64
     assert result["inner_status"] == "installed"
     plan_command, plan_env = calls[0]
