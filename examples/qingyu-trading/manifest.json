@@ -36,11 +36,11 @@
   ],
   "files": [
     {
-      "bytes": 14040,
+      "bytes": 14146,
       "media_type": "application/jsonl",
       "path": "events/events.jsonl",
       "role": "events",
-      "sha256": "c1de827ac20cadf08217da756581847acf7301f1f6b693fd8d0dd31f923ac1ff"
+      "sha256": "fd188452e9c5a52445a84a4b8ee3af4f36927fe030a6bb0bb5ec77f0448fe0e6"
     },
     {
       "bytes": 11077,
@@ -96,18 +96,18 @@
       "sha256": "37619521e973a89e307e4ca7be4c92c190eb007e8d80a99b0fa3325a78d5a047"
     },
     {
-      "bytes": 1468,
+      "bytes": 1839,
       "media_type": "application/pdf",
       "path": "evidence/d06-invoice-in.pdf",
       "role": "evidence",
-      "sha256": "f4277c24a86b823cdde092dba6cfb473e6d8ed6bcb03d88f9dc38b9c2485ab10"
+      "sha256": "7da27c2a3af2724aae59b2fc8d7aeb2f888f77ec513da4125a71520a31aba586"
     },
     {
-      "bytes": 1162,
+      "bytes": 1156,
       "media_type": "application/xml",
       "path": "evidence/d06-invoice-in.xml",
       "role": "evidence",
-      "sha256": "e49092501ce0a5ce66a1be0aca7634b6b5b2532c164a8e9427a676290ba1e6ee"
+      "sha256": "bc1af745c936c736b373862bd44de479c6e702f83c56bee226559bf5f8cf447f"
     },
     {
       "bytes": 9429,
@@ -173,18 +173,18 @@
       "sha256": "e1bfa13a51398bf679f41aa8691850e5b868c6331d180596b072ef7dca1a74f6"
     },
     {
-      "bytes": 2496,
+      "bytes": 2600,
       "media_type": "application/ofd",
       "path": "evidence/d13-invoice-out.ofd",
       "role": "evidence",
-      "sha256": "a3593baeab1a34dabe82981d40f3e33e1ec24e27a3358f81a25147931dea9265"
+      "sha256": "bd18694ba25b2b588fdd27b7be65de5c39389ea31a7219ff1e66e2d47e912a31"
     },
     {
-      "bytes": 999,
+      "bytes": 992,
       "media_type": "application/xml",
       "path": "evidence/d13-invoice-out.xml",
       "role": "evidence",
-      "sha256": "b82936d9a1d01c57fcfd852bbb3518e8b7ceca7e1d49fe04e6ce15ed81eff421"
+      "sha256": "bd931207c07ac8586ad359dd70ef66ec8534eec897bd61cbcc00756e7955b48d"
     },
     {
       "bytes": 1496,
@@ -209,11 +209,11 @@
       "sha256": "49c8fa1052d10ae492de134d54fb05b71aa59421cc1a74e60f705e0becd4055e"
     },
     {
-      "bytes": 1055,
+      "bytes": 1061,
       "media_type": "application/xml",
       "path": "evidence/d15-red-invoice.xml",
       "role": "evidence",
-      "sha256": "6a5a50018b4b1930fb69043fde4660730f3511f4133e7a0ec5038d72d63a182f"
+      "sha256": "81cffc08181b246b1178513f91c6c6d261281e03628facb25ccf02c03cc5fa30"
     },
     {
       "bytes": 7576,
@@ -232,26 +232,26 @@
       "sha256": "aad3b9c8f77121020eb1c691532990685788ae9d88b3efd51a5cdd89adbf2eba"
     },
     {
-      "bytes": 9130,
+      "bytes": 9996,
       "media_type": "image/png",
       "path": "evidence/d18-wechat-receipt.png",
       "public_image": true,
       "role": "evidence",
-      "sha256": "917e3218c34be86268196eb4c4a964d779e3a12d7bd16fb3ece6f86cd5ef2a30"
+      "sha256": "069229033c999206b7aa152bf71ca0e99d674e68798657a7d54606ef3834aded"
     },
     {
-      "bytes": 100,
+      "bytes": 117,
       "media_type": "text/csv",
       "path": "evidence/d19-alipay-receipt.csv",
       "role": "evidence",
-      "sha256": "efd43206c6d519271be8d39cffc821a1bbbfa26f07a0c26688d0922a600a367c"
+      "sha256": "bec57406bad0930778f6e714aeae7a6ce828cdeb110acd0311493b74e7821eb7"
     },
     {
-      "bytes": 100,
+      "bytes": 117,
       "media_type": "text/csv",
       "path": "evidence/d20-alipay-statement.csv",
       "role": "evidence",
-      "sha256": "efd43206c6d519271be8d39cffc821a1bbbfa26f07a0c26688d0922a600a367c"
+      "sha256": "bec57406bad0930778f6e714aeae7a6ce828cdeb110acd0311493b74e7821eb7"
     },
     {
       "bytes": 6875,
@@ -262,18 +262,18 @@
       "sha256": "ab9bc8fcf05079e5ceecd7cefbace1adb3eb045d16192674db33349d9514605c"
     },
     {
-      "bytes": 167,
+      "bytes": 192,
       "media_type": "text/csv",
       "path": "evidence/d20-wechat-statement.csv",
       "role": "evidence",
-      "sha256": "059ede2919364359fc083d3e05479f445e2911cf1e2a7c41ba68ad9d02dba44a"
+      "sha256": "036e302858de206dfc939ab1eebdd9056e9e474d033200c0a585d06412b32e1e"
     },
     {
-      "bytes": 98,
+      "bytes": 115,
       "media_type": "text/csv",
       "path": "evidence/d21-wechat-fee.csv",
       "role": "evidence",
-      "sha256": "de0fc1cd8a61d24c96b136481fad5a2dc2bad76ac6e1f41c3d74d8dcdb2e5442"
+      "sha256": "c6b557b8248426a11e9208b1094f68f6f64b2866541ed62a05a697ea37884939"
     },
     {
       "bytes": 6924,
@@ -314,32 +314,32 @@
       "sha256": "1a432b6c12bc8b951f15dbb1d767a0935f7c5f8c0e8b840381294eb28a6279c2"
     },
     {
-      "bytes": 100,
+      "bytes": 117,
       "media_type": "text/csv",
       "path": "evidence/d26-alipay-statement.csv",
       "role": "evidence",
-      "sha256": "efd43206c6d519271be8d39cffc821a1bbbfa26f07a0c26688d0922a600a367c"
+      "sha256": "bec57406bad0930778f6e714aeae7a6ce828cdeb110acd0311493b74e7821eb7"
     },
     {
-      "bytes": 409,
+      "bytes": 469,
       "media_type": "text/csv",
       "path": "evidence/d26-bank-statement.csv",
       "role": "evidence",
-      "sha256": "b27d1487547d041af9dfa121d4425a4c4ddce60aa815380dbc08a690dadf26cd"
+      "sha256": "651cf298e01e96ebb27ac92a826294dcc9d2e213588bcd11036cb8b317439bf9"
     },
     {
-      "bytes": 1854,
+      "bytes": 1858,
       "media_type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
       "path": "evidence/d26-wechat-statement.xlsx",
       "role": "evidence",
-      "sha256": "bd19541498a44d353eb865046375862876525589e6e003354a5513817abfd2d8"
+      "sha256": "7e28b3f1b4e9eb0a85826460f222a708db373a7d13fc1e4c67355852f7fcd6bd"
     },
     {
-      "bytes": 409,
+      "bytes": 469,
       "media_type": "text/csv",
       "path": "evidence/d27-bank-statement-reordered.csv",
       "role": "evidence",
-      "sha256": "8c2b9fbe0d22e087609830ce83ff1d5466ced09de3087b05863fcb113ae96034"
+      "sha256": "32558f3850a442c1b4495bcddef0656f7213bd7a3b7971af9f73bf51cea75d02"
     },
     {
       "bytes": 6734,
@@ -386,18 +386,18 @@
       "sha256": "f751cd042cc20687a6153b741906e407360a4a5d4c0965df207ae16b680874d5"
     },
     {
-      "bytes": 335,
+      "bytes": 369,
       "media_type": "application/json",
       "path": "masters/company.json",
       "role": "master",
-      "sha256": "51132b7e6ff054c87177fd8dae2682bb44bfb0546c2d29ef86ae393b687edfed"
+      "sha256": "82f9e32671ed265cc0bd386698592d1d9b32dabff875a0ab7404e068d9f1ee99"
     },
     {
-      "bytes": 184,
+      "bytes": 225,
       "media_type": "text/csv",
       "path": "masters/customer.csv",
       "role": "master",
-      "sha256": "60ac1f8c20c397c02aee8d70dc2604efe54836883b1f457ebf296ae0f274c611"
+      "sha256": "6bb984c3a867a0c594a21ca7f836c76e5b6f805dfe4a06c541c8678f4494d535"
     },
     {
       "bytes": 79,
@@ -407,25 +407,25 @@
       "sha256": "e27295654192f98b5ebd993571dd1212903b0bb4e267c4967449920c11e978cd"
     },
     {
-      "bytes": 130,
+      "bytes": 131,
       "media_type": "text/csv",
       "path": "masters/item-price.csv",
       "role": "master",
-      "sha256": "abae63a699c7bfb00539ffc2480eae98c3e26ec44163c72ea107406a7ee17bc2"
+      "sha256": "e049698713689df9de43b2e28fc1126dfbdb47b20b3bdcef4b5696682519f84d"
     },
     {
-      "bytes": 177,
+      "bytes": 133,
       "media_type": "text/csv",
       "path": "masters/item.csv",
       "role": "master",
-      "sha256": "b6aa8081f35be92e568649f1637dc1016a1630f21a24b049ccb3b762fda451bb"
+      "sha256": "6291519ca696582f6f2ce915ed7e8061e2a5434b3181b7ac8df1428f317d7960"
     },
     {
-      "bytes": 104,
+      "bytes": 134,
       "media_type": "text/csv",
       "path": "masters/supplier.csv",
       "role": "master",
-      "sha256": "e8876bf49575f747ce461c058af219f627bc8770eb36387a8f103ac120a11e7e"
+      "sha256": "bf36d7f44d455379453d0a21904d245c36325862af615c50b67047b76dfba0e2"
     },
     {
       "bytes": 169,
@@ -439,49 +439,56 @@
       "media_type": "text/csv",
       "path": "masters/uom.csv",
       "role": "master",
-      "sha256": "37c60f36d8d6544cc0d59ad8e4543cad0a44ed729b89d28a04e6a6d8f9fae451"
+      "sha256": "3eda0d7a9e129a0e2bb580e96361cd447d1941129fcf3310463059e46fd108cf"
     },
     {
-      "bytes": 150,
+      "bytes": 92,
       "media_type": "text/csv",
       "path": "masters/warehouse.csv",
       "role": "master",
-      "sha256": "2932508760131b1b42a565651a9e3b26153a3e1016093de2978b0ebaac4d11b2"
+      "sha256": "f2c7174d2a1068aa9e459acb83e87060b7c42417d88e23e1be5f08c12c3e37c1"
     },
     {
-      "bytes": 179,
+      "bytes": 135,
       "media_type": "text/csv",
       "path": "opening/opening-balances.csv",
       "role": "opening",
-      "sha256": "d1c260f2187c8f6288d6c11ab5b895edba9188216148fa954725542fe9f0feac"
+      "sha256": "68580eb5af424ee8328bf969022e0d82369bdc68dd4e980d59b86fcd870056cb"
     },
     {
-      "bytes": 204,
+      "bytes": 177,
       "media_type": "text/csv",
       "path": "opening/opening-invoices-bad-row.csv",
       "role": "opening",
-      "sha256": "58743a567ed7fdb45ecaa024c305725506a217749d5fd4870949107c6bc39bf1"
+      "sha256": "a2e01f7132ea6fc4ab8ac51d7153a088c1d40fe3b9d36c172fc3936a82a97939"
     },
     {
-      "bytes": 189,
+      "bytes": 162,
       "media_type": "text/csv",
       "path": "opening/opening-invoices.csv",
       "role": "opening",
-      "sha256": "40b8bc6d730b4684c39d31f2a8e7a475e967e123b9295e7b0baa7800db023db6"
+      "sha256": "44ff3124915a9d16d630f5ed9bffae9d30f7415fb2f6c01379fda72b56e38b93"
     },
     {
-      "bytes": 116,
+      "bytes": 159,
+      "media_type": "text/csv",
+      "path": "opening/opening-sales-invoices.csv",
+      "role": "opening",
+      "sha256": "4b0e0df01ddd3babb14a45c3d5381fb663b7df53ed3be6ae46fe5860c07675a7"
+    },
+    {
+      "bytes": 90,
       "media_type": "text/csv",
       "path": "opening/stock-reconciliation.csv",
       "role": "opening",
-      "sha256": "a5b1ea5b0e89841131dc1236e6218f528c0ff92b6c1702501aa933bbf6c6aa90"
+      "sha256": "a4455dc4289d57c900901574edf89588522a42b1ff684b8f84bcc6cd8833a045"
     },
     {
-      "bytes": 188,
+      "bytes": 268,
       "media_type": "text/csv",
       "path": "opening/trial-balance.csv",
       "role": "opening",
-      "sha256": "2a6de485497457cfe66406a022823884f8cbb8201544e04e2d8d690fe211a823"
+      "sha256": "26b7288e81e1d077cf9831f2d1ba52683c6d0e9a6be1b927bed2fd2fa0bee9b6"
     },
     {
       "bytes": 1392,

@@ -25,6 +25,7 @@ import struct
 import subprocess
 import zipfile
 import zlib
+from datetime import date, timedelta
 from email.message import EmailMessage
 from email.policy import default as email_policy
 from pathlib import Path
@@ -37,6 +38,16 @@ CUSTOMER_A = "样板门店甲"
 CUSTOMER_B = "样板门店乙"
 SUPPLIER = "样板配件厂"
 EMPLOYEE = "样板经办甲"
+# Deliberately non-registrable identifiers, shared by masters and all carriers.
+TAX_IDS = {COMPANY: "QYSAMPLE0000000001", SUPPLIER: "SPSAMPLE0000000002", CUSTOMER_A: "CASAMPLE0000000003"}
+OPENING_DATE = date(2026, 3, 31)
+INVOICE_IN, INVOICE_OUT, INVOICE_RED = "000004060001", "000004130001", "000004150001"
+
+
+def day_date(day: int) -> str:
+    return (OPENING_DATE + timedelta(days=day)).isoformat()
+
+
 ZIP_TIME = (1980, 1, 1, 0, 0, 0)
 DEFAULT_FONT = Path.home() / "Library/Fonts/IBMPlexSansSC-Regular.ttf"
 
@@ -130,7 +141,7 @@ def document(glyphs: Glyphs, title: str, lines: list[str], *, width: int = 420) 
 
 
 # ------------------------------------------------------------------ encoders
-def png_bytes(canvas: Canvas, *, text_chunk: bool = True) -> bytes:
+def png_bytes(canvas: Canvas, *, text_chunk: bool = True, compression: int = 9) -> bytes:
     def chunk(kind: bytes, data: bytes) -> bytes:
         return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data) & 0xFFFFFFFF)
 
@@ -139,7 +150,7 @@ def png_bytes(canvas: Canvas, *, text_chunk: bool = True) -> bytes:
     if text_chunk:
         # Synthetic metadata the public exporter must strip.
         out += chunk(b"tEXt", b"Software\x00qingyu-sample-generator")
-    return out + chunk(b"IDAT", zlib.compress(raw, 9)) + chunk(b"IEND", b"")
+    return out + chunk(b"IDAT", zlib.compress(raw, compression)) + chunk(b"IEND", b"")
 
 
 ZIGZAG = [0, 1, 8, 16, 9, 2, 3, 10, 17, 24, 32, 25, 18, 11, 4, 5, 12, 19, 26, 33, 40, 48, 41, 34, 27, 20, 13, 6, 7, 14,
@@ -289,20 +300,20 @@ def esc(text: str) -> str:
     return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace('"', "&quot;")
 
 
-def tax_invoice_xml(number: str, kind: str, seller: str, buyer: str, items: list[tuple[str, int, str, str]],
+def tax_invoice_xml(day: int, number: str, kind: str, seller: str, buyer: str, items: list[tuple[str, int, str, str]],
                     net: str, tax: str, total: str, original: str = "") -> bytes:
     rows = "".join(
         f"<IssuItemInformation><ItemName>{esc(name)}</ItemName><Quantity>{qty}</Quantity><UnPrice>{price}</UnPrice>"
         f"<Amount>{amount}</Amount><TaxRate>0.13</TaxRate></IssuItemInformation>" for name, qty, price, amount in items)
-    red = f"<RedInvoiceFor>{esc(original)}</RedInvoiceFor>" if original else ""
-    xml = (f'<?xml version="1.0" encoding="UTF-8"?>\n<EInvoice><Header><EIid>{number}</EIid><Synthetic>true</Synthetic>'
+    red = f"<OriginalInvoiceNumber>{esc(original)}</OriginalInvoiceNumber>" if original else ""
+    xml = (f'<?xml version="1.0" encoding="UTF-8"?>\n<EInvoice><Header><InvoiceNumber>{number}</InvoiceNumber><Synthetic>true</Synthetic>'
            f"<Notice>{LABEL}</Notice></Header><EInvoiceData><BasicInformation><InvoiceType>{kind}</InvoiceType>"
-           f"<IssueDateLabel>示例财年 4 月</IssueDateLabel>{red}</BasicInformation><SellerInformation>"
-           f"<SellerName>{esc(seller)}</SellerName><SellerIdNum>样板税号-卖方</SellerIdNum></SellerInformation>"
-           f"<BuyerInformation><BuyerName>{esc(buyer)}</BuyerName><BuyerIdNum>样板税号-买方</BuyerIdNum>"
+           f"<IssueDate>{day_date(day)}</IssueDate>{red}</BasicInformation><SellerInformation>"
+           f"<SellerName>{esc(seller)}</SellerName><SellerIdNum>{TAX_IDS[seller]}</SellerIdNum></SellerInformation>"
+           f"<BuyerInformation><BuyerName>{esc(buyer)}</BuyerName><BuyerIdNum>{TAX_IDS[buyer]}</BuyerIdNum>"
            f"</BuyerInformation>{rows}<TotalAmWithoutTax>{net}</TotalAmWithoutTax><TotalTaxAm>{tax}</TotalTaxAm>"
-           f"<TotalTax-includedAmount>{total}</TotalTax-includedAmount></EInvoiceData>"
-           f'<SignatureInformation status="unverified">未验签：虚构样本无税务签章</SignatureInformation></EInvoice>\n')
+           f"<TotalTaxIncludedAmount>{total}</TotalTaxIncludedAmount></EInvoiceData>"
+           f'<SignatureInformation status="unverified">未验证：虚构样本无税务签章</SignatureInformation></EInvoice>\n')
     return xml.encode()
 
 
@@ -326,7 +337,7 @@ def ofd_bytes(title: str, lines: list[str], invoice_xml: bytes) -> bytes:
     head = '<?xml version="1.0" encoding="UTF-8"?>\n'
     return zip_bytes([
         ("OFD.xml", (head + f'<ofd:OFD {ns} Version="1.0" DocType="OFD"><ofd:DocBody><ofd:DocInfo>'
-                     f"<ofd:DocID>qy-sample-{hashlib.sha256(title.encode()).hexdigest()[:16]}</ofd:DocID>"
+                     f"<ofd:DocID>{hashlib.sha256(title.encode()).hexdigest()[:32]}</ofd:DocID>"
                      f"<ofd:Title>{esc(title)}</ofd:Title></ofd:DocInfo><ofd:DocRoot>Doc_0/Document.xml</ofd:DocRoot>"
                      "</ofd:DocBody></ofd:OFD>\n").encode()),
         ("Doc_0/Document.xml", (head + f"<ofd:Document {ns}><ofd:CommonData><ofd:MaxUnitID>99</ofd:MaxUnitID>"
@@ -420,21 +431,21 @@ def csv_bytes(rows: list[list[object]]) -> bytes:
 # ---------------------------------------------------------------- pack data
 MASTERS = {
     "masters/company.json": None,  # written separately
-    "masters/customer.csv": [["Customer Name", "Customer Type", "Customer Group", "Territory", "Default Currency"],
-                             [CUSTOMER_A, "Company", "样板客户组", "样板区域", "CNY"],
-                             [CUSTOMER_B, "Company", "样板客户组", "样板区域", "CNY"]],
-    "masters/supplier.csv": [["Supplier Name", "Supplier Type", "Supplier Group", "Default Currency"],
-                             [SUPPLIER, "Company", "样板供方组", "CNY"]],
-    "masters/uom.csv": [["UOM Name", "Must be Whole Number"], ["个", 1], ["套", 1]],
-    "masters/item.csv": [["Item Code", "Item Name", "Item Group", "Stock UOM", "Is Stock Item", "Valuation Rate"],
-                         ["A", "A 主件", "样板货品", "个", 1, "30.00"],
-                         ["B", "B 接头", "样板货品", "个", 1, "5.00"],
-                         ["C", "C 套件", "样板货品", "套", 1, "40.00"]],
-    "masters/item-price.csv": [["Item Code", "Price List", "Price List Rate", "Currency"],
-                               ["A", "样板采购价", "30.00", "CNY"], ["B", "样板采购价", "5.00", "CNY"],
-                               ["C", "样板销售价", "100.00", "CNY"]],
-    "masters/warehouse.csv": [["Warehouse Name", "Parent Warehouse", "Company"],
-                              ["原料仓", "全部仓库 - QY", COMPANY], ["成品仓", "全部仓库 - QY", COMPANY]],
+    "masters/customer.csv": [["customer_name", "customer_type", "customer_group", "territory", "default_currency", "tax_id"],
+                             [CUSTOMER_A, "Company", "All Customer Groups", "All Territories", "CNY", TAX_IDS[CUSTOMER_A]],
+                             [CUSTOMER_B, "Company", "All Customer Groups", "All Territories", "CNY", ""]],
+    "masters/supplier.csv": [["supplier_name", "supplier_type", "supplier_group", "default_currency", "tax_id"],
+                             [SUPPLIER, "Company", "All Supplier Groups", "CNY", TAX_IDS[SUPPLIER]]],
+    "masters/uom.csv": [["uom_name", "must_be_whole_number"], ["个", 1], ["套", 1]],
+    "masters/item.csv": [["item_code", "item_name", "item_group", "stock_uom", "is_stock_item"],
+                         ["A", "A 主件", "Products", "个", 1],
+                         ["B", "B 接头", "Products", "个", 1],
+                         ["C", "C 套件", "Products", "套", 1]],
+    "masters/item-price.csv": [["item_code", "price_list", "price_list_rate", "currency"],
+                               ["A", "Standard Buying", "30.00", "CNY"], ["B", "Standard Buying", "5.00", "CNY"],
+                               ["C", "Standard Selling", "100.00", "CNY"]],
+    "masters/warehouse.csv": [["warehouse_name", "parent_warehouse"],
+                              ["原料仓", "All Warehouses - QY"], ["成品仓", "All Warehouses - QY"]],
     "masters/bom.csv": [["Item", "Quantity", "Component", "Component Qty", "Operating Cost"],
                         ["C", 1, "A", 1, "0.00"], ["C", 1, "B", 2, "0.00"]],
     "masters/employee.csv": [["Employee Name", "Company", "Status"], [EMPLOYEE, COMPANY, "Active"]],
@@ -460,32 +471,29 @@ MASTERS = {
                         ["样板销项 13%", "output_tax", "13", "样板假设税率，不作税务建议"]],
 }
 COMPANY_SETTINGS = {
-    "company_name": COMPANY, "abbr": "QY", "country": "China", "default_currency": "CNY",
+    "company_name": COMPANY, "tax_id": TAX_IDS[COMPANY], "abbr": "QY", "country": "China", "default_currency": "CNY",
     "timezone": "Asia/Shanghai", "chart_of_accounts": "Standard", "perpetual_inventory": True,
     "valuation_method": "Moving Average", "preset": "trading_light_assembly", "label": LABEL,
 }
+ACCOUNTS = {row[0]: row[1] for row in MASTERS["masters/accounts.csv"][1:]}
+SALES_OPENING = "opening/opening-sales-invoices.csv"
+INVOICE_COLUMNS = ["invoice_type", "party_type", "party", "invoice_number", "outstanding_amount", "posting_date", "due_date"]
 OPENING = {
-    "opening/stock-reconciliation.csv": [["Purpose", "Item Code", "Warehouse", "Qty", "Valuation Rate"],
-                                         ["Opening Stock", "A", "原料仓", 10, "30.00"],
-                                         ["Opening Stock", "B", "原料仓", 20, "5.00"]],
-    "opening/opening-invoices.csv": [["Invoice Type", "Party Type", "Party", "Invoice Number", "Outstanding Amount",
-                                      "Due Day Offset"],
-                                     ["Sales", "Customer", CUSTOMER_B, "OPEN-AR-0001", "500.00", -5],
-                                     ["Purchase", "Supplier", SUPPLIER, "OPEN-AP-0001", "300.00", 5]],
-    "opening/opening-invoices-bad-row.csv": [["Invoice Type", "Party Type", "Party", "Invoice Number",
-                                              "Outstanding Amount", "Due Day Offset"],
-                                             ["Sales", "Customer", CUSTOMER_B, "OPEN-AR-0001", "500.00", -5],
-                                             ["Purchase", "Supplier", "样板配件厂（未建档）", "OPEN-AP-0001", "300.00", 5]],
-    "opening/opening-balances.csv": [["Account Key", "Debit", "Credit", "Against"],
-                                     ["bank", "10000.00", "0.00", "temporary_opening"],
-                                     ["wechat", "0.00", "0.00", "temporary_opening"],
-                                     ["alipay", "0.00", "0.00", "temporary_opening"],
-                                     ["equity", "0.00", "10600.00", "temporary_opening"]],
-    "opening/trial-balance.csv": [["Account Key", "Debit", "Credit"],
-                                  ["bank", "10000.00", "0.00"], ["wechat", "0.00", "0.00"],
-                                  ["alipay", "0.00", "0.00"], ["stock", "400.00", "0.00"],
-                                  ["receivable", "500.00", "0.00"], ["payable", "0.00", "300.00"],
-                                  ["equity", "0.00", "10600.00"], ["temporary_opening", "0.00", "0.00"]],
+    "opening/stock-reconciliation.csv": [["item_code", "warehouse", "qty", "valuation_rate"],
+                                         ["A", "原料仓 - QY", 10, "30.00"], ["B", "原料仓 - QY", 20, "5.00"]],
+    SALES_OPENING: [INVOICE_COLUMNS, ["Sales", "Customer", CUSTOMER_B, "OPEN-AR-0001", "500.00", day_date(-10), day_date(-5)]],
+    "opening/opening-invoices.csv": [
+        INVOICE_COLUMNS, ["Purchase", "Supplier", SUPPLIER, "OPEN-AP-0001", "300.00", day_date(0), day_date(5)]],
+    "opening/opening-invoices-bad-row.csv": [
+        INVOICE_COLUMNS, ["Purchase", "Supplier", "样板配件厂（未建档）", "OPEN-AP-0001", "300.00", day_date(0), day_date(5)]],
+    "opening/opening-balances.csv": [["account", "debit", "credit", "against"],
+                                     [ACCOUNTS["bank"], "10000.00", "0.00", ACCOUNTS["temporary_opening"]],
+                                     [ACCOUNTS["equity"], "0.00", "10600.00", ACCOUNTS["temporary_opening"]]],
+    "opening/trial-balance.csv": [["account", "debit", "credit"],
+                                  [ACCOUNTS["bank"], "10000.00", "0.00"], [ACCOUNTS["wechat"], "0.00", "0.00"],
+                                  [ACCOUNTS["alipay"], "0.00", "0.00"], [ACCOUNTS["stock"], "400.00", "0.00"],
+                                  [ACCOUNTS["receivable"], "500.00", "0.00"], [ACCOUNTS["payable"], "0.00", "300.00"],
+                                  [ACCOUNTS["equity"], "0.00", "10600.00"], [ACCOUNTS["temporary_opening"], "0.00", "0.00"]],
 }
 
 BANK_ROWS = [  # account statement rows: (txn id, day, signed amount, balance, counterparty, memo)
@@ -503,13 +511,17 @@ WECHAT_PENDING = ("WX-0420-09", 20, "88.00", "处理中", CUSTOMER_A, "商户收
 ALIPAY_ROWS = [("ZFB-0419-01", 19, "113.00", "成功", CUSTOMER_A, "商户收款")]
 
 
-def statement_csv(rows, *, header=("交易号", "日", "金额", "状态", "对方", "摘要")) -> bytes:
-    return csv_bytes([list(header), *[list(row) for row in rows]])
+def statement_rows(rows, header=("流水号", "日期", "金额", "状态", "对方户名", "摘要")):
+    return [list(header), *[[ref, day_date(day), *values] for ref, day, *values in rows]]
+
+
+def statement_csv(rows) -> bytes:
+    return csv_bytes(statement_rows(rows))
 
 
 def bank_csv(order: tuple[int, ...]) -> bytes:
-    header = ["交易号", "日", "金额", "余额", "对方", "摘要"]
-    return csv_bytes([[header[i] for i in order], *[[row[i] for i in order] for row in BANK_ROWS]])
+    rows = statement_rows(BANK_ROWS, ["流水号", "日期", "金额", "余额", "对方户名", "摘要"])
+    return csv_bytes([[row[i] for i in order] for row in rows])
 
 
 def build_evidence(glyphs: Glyphs) -> dict[str, bytes]:
@@ -552,7 +564,7 @@ def build_evidence(glyphs: Glyphs) -> dict[str, bytes]:
         "evidence/d17-bank-receipt.png": ("png", "银行到账回单（样板）", [
             f"付款方：{CUSTOMER_A}", "金额 300.00  交易号 BK-0417-01", "用途：SI-QY-0001 货款"], {}),
         "evidence/d18-wechat-receipt.png": ("png", "微信商户收款成功（样板）", [
-            f"付款方：{CUSTOMER_A}", "金额 226.00  交易号 WX-0418-01", "状态：成功", "无有效收款码"], {}),
+            f"付款方：{CUSTOMER_A}", "金额 226.00  交易号 WX-0418-01", "状态：成功", "无有效收款码"], {"compression": 5}),
         "evidence/d20-pending-order.png": ("png", "微信订单处理中（样板）", [
             "交易号 WX-0420-09  金额 88.00", "状态：处理中，不入账"], {}),
         "evidence/d22-withdraw.png": ("png", "微信提现回执（样板）", [
@@ -586,7 +598,7 @@ def build_evidence(glyphs: Glyphs) -> dict[str, bytes]:
             canvas.blur(2)
         if options.get("rotate"):
             canvas = canvas.rotated90()
-        out[path] = png_bytes(canvas) if fmt == "png" else jpeg_bytes(canvas)
+        out[path] = png_bytes(canvas, compression=options.get("compression", 9)) if fmt == "png" else jpeg_bytes(canvas)
 
     delivery_lines = [f"供方：{SUPPLIER}", "对应订单 PO-QY-0001", "A 主件 实送 20 个", "B 接头 实送 40 个"]
     out["evidence/d04-delivery.pdf"] = pdf_bytes("送货单（邮件 PDF 副本）", delivery_lines)
@@ -595,26 +607,32 @@ def build_evidence(glyphs: Glyphs) -> dict[str, bytes]:
     out["evidence/d04-delivery-wrong.pdf"] = pdf_bytes("送货单（错数副本）", [
         f"供方：{SUPPLIER}", "对应订单 PO-QY-0001", "A 主件 实送 20 个", "B 接头 实送 45 个（与原件不符）"])
     out["evidence/d06-invoice-in.xml"] = tax_invoice_xml(
-        "SAMPLE-IN-0001", "数电票（样板）", SUPPLIER, COMPANY,
+        6, INVOICE_IN, "数电票（样板）", SUPPLIER, COMPANY,
         [("A 主件", 20, "30.00", "600.00"), ("B 接头", 40, "5.00", "200.00")], "800.00", "104.00", "904.00")
-    out["evidence/d06-invoice-in.pdf"] = pdf_bytes("进项数电票（样板）SAMPLE-IN-0001", [
-        f"销方：{SUPPLIER}", f"购方：{COMPANY}", "未税 800.00  税额 104.00  价税合计 904.00", "未验签"])
+    out["evidence/d06-invoice-in.pdf"] = pdf_bytes("进项数电票（样板）", [
+        f"发票号码：{INVOICE_IN}", f"开票日期：{day_date(6)}",
+        f"购买方名称：{COMPANY}", f"纳税人识别号：{TAX_IDS[COMPANY]}",
+        f"销售方名称：{SUPPLIER}", f"纳税人识别号：{TAX_IDS[SUPPLIER]}",
+        "合计 ￥800.00 ￥104.00", "价税合计（小写）￥904.00", "未验证"])
     out["evidence/d11-customer-order.xlsx"] = xlsx_bytes([
         ["客户", "货品", "数量", "单价", "备注"], [CUSTOMER_A, "C 套件", 8, 100, LABEL]])
     out["evidence/d13-settlement.pdf"] = pdf_bytes("销售结算单 SI-QY-0001", [
         f"客户：{CUSTOMER_A}", "C 套件 8 套  单价 100.00", "未税 800.00  税额 104.00  合计 904.00",
         "示例到期：4 月 20 日"])
-    invoice_out = tax_invoice_xml("SAMPLE-OUT-0001", "数电票（样板）", COMPANY, CUSTOMER_A,
+    invoice_out = tax_invoice_xml(13, INVOICE_OUT, "数电票（样板）", COMPANY, CUSTOMER_A,
                                   [("C 套件", 8, "100.00", "800.00")], "800.00", "104.00", "904.00")
     out["evidence/d13-invoice-out.xml"] = invoice_out
-    out["evidence/d13-invoice-out.ofd"] = ofd_bytes("销项数电票（样板）SAMPLE-OUT-0001", [
-        f"销方：{COMPANY}", f"购方：{CUSTOMER_A}", "未税 800.00 税额 104.00 合计 904.00", "未验签"], invoice_out)
+    out["evidence/d13-invoice-out.ofd"] = ofd_bytes("销项数电票（样板）", [
+        f"发票号码：{INVOICE_OUT}", f"开票日期：{day_date(13)}",
+        f"购买方名称：{CUSTOMER_A}", f"纳税人识别号：{TAX_IDS[CUSTOMER_A]}",
+        f"销售方名称：{COMPANY}", f"纳税人识别号：{TAX_IDS[COMPANY]}",
+        "合计 ￥800.00 ￥104.00", "价税合计（小写）￥904.00", "未验证"], invoice_out)
     out["evidence/d15-credit-note.pdf"] = pdf_bytes("销售贷项 SI-QY-0002", [
         f"客户：{CUSTOMER_A}", "退货 C 套件 2 套  冲减未税 200.00", "冲减税额 26.00  合计 226.00",
         "冲原发票 SI-QY-0001"])
     out["evidence/d15-red-invoice.xml"] = tax_invoice_xml(
-        "SAMPLE-RED-0001", "红字数电票（样板）", COMPANY, CUSTOMER_A, [("C 套件", -2, "100.00", "-200.00")],
-        "-200.00", "-26.00", "-226.00", original="SAMPLE-OUT-0001")
+        15, INVOICE_RED, "红字数电票（样板）", COMPANY, CUSTOMER_A, [("C 套件", -2, "100.00", "-200.00")],
+        "-200.00", "-26.00", "-226.00", original=INVOICE_OUT)
     out["evidence/d19-alipay-receipt.csv"] = statement_csv(ALIPAY_ROWS)
     out["evidence/d20-wechat-statement.csv"] = statement_csv([WECHAT_ROWS[0], WECHAT_PENDING])
     out["evidence/d20-alipay-statement.csv"] = statement_csv(ALIPAY_ROWS)
@@ -622,8 +640,7 @@ def build_evidence(glyphs: Glyphs) -> dict[str, bytes]:
     out["evidence/d23-voice.wav"] = wav_bytes(23)
     out["evidence/d25-daily-report.txt"] = ("工作日报（样板）\n今天整理了样板仓库货架，无金额事项。\n" + LABEL + "\n").encode()
     out["evidence/d26-bank-statement.csv"] = bank_csv((0, 1, 2, 3, 4, 5))
-    out["evidence/d26-wechat-statement.xlsx"] = xlsx_bytes(
-        [["交易号", "日", "金额", "状态", "对方", "摘要"], *[list(r) for r in WECHAT_ROWS]])
+    out["evidence/d26-wechat-statement.xlsx"] = xlsx_bytes(statement_rows(WECHAT_ROWS))
     out["evidence/d26-alipay-statement.csv"] = statement_csv(ALIPAY_ROWS)
     out["evidence/d27-bank-statement-reordered.csv"] = bank_csv((2, 0, 5, 1, 4, 3))
     return out
@@ -640,7 +657,7 @@ def ev(day, eid, source, kind, parts=(), facts=None, expect=None, replay_of=None
 MASTER_FILES = ["masters/company.json", "masters/customer.csv", "masters/supplier.csv", "masters/uom.csv",
                 "masters/item.csv", "masters/item-price.csv", "masters/warehouse.csv", "masters/bom.csv",
                 "masters/employee.csv", "masters/accounts.csv", "masters/tax.csv"]
-OPENING_BASE = ["opening/stock-reconciliation.csv", "opening/opening-balances.csv", "opening/trial-balance.csv"]
+OPENING_BASE = [SALES_OPENING, "opening/stock-reconciliation.csv", "opening/opening-balances.csv", "opening/trial-balance.csv"]
 
 
 def events() -> list[dict]:
@@ -650,7 +667,7 @@ def events() -> list[dict]:
         ev(1, "e02", "web", "opening_import", [*OPENING_BASE, "opening/opening-invoices-bad-row.csv"],
            {"invoices": "opening/opening-invoices-bad-row.csv"},
            {"doctype": "Opening Invoice Creation Tool", "rows_ok": 1, "rows_failed": 1}),
-        ev(1, "e03", "web", "opening_resume", ["opening/opening-invoices.csv"],
+        ev(1, "e03", "web", "opening_resume", [SALES_OPENING, "opening/opening-invoices.csv"],
            {"invoices": "opening/opening-invoices.csv"}, {"rows_new": 1, "rows_skipped_existing": 1}),
         ev(1, "e04", "web", "opening_resubmit", [*MASTER_FILES, *OPENING_BASE, "opening/opening-invoices.csv"], {},
            {"new_documents": 0}),
@@ -673,7 +690,7 @@ def events() -> list[dict]:
            {"doc": "PI-QY-0001", "against": "PR-QY-0001", "party": SUPPLIER, "net": "800.00", "tax": "104.00"},
            {"doctype": "Purchase Invoice", "payable": "1204.00", "update_stock": 0}, links=["e06"]),
         ev(6, "e11", "email", "tax_invoice", [e + "d06-invoice-in.xml", e + "d06-invoice-in.pdf"],
-           {"number": "SAMPLE-IN-0001", "direction": "in", "allocate_to": "PI-QY-0001", "net": "800.00",
+           {"number": INVOICE_IN, "direction": "in", "allocate_to": "PI-QY-0001", "net": "800.00",
             "tax": "104.00"}, {"unallocated": "0.00", "signature": "unverified"}, links=["e10"]),
         ev(7, "e12", "mobile", "payment",
            [e + "d07-bank-payment.png"], {"doc": "PE-QY-0001", "direction": "pay", "account": "bank",
@@ -706,7 +723,7 @@ def events() -> list[dict]:
            {"doc": "SI-QY-0001", "against": "DN-QY-0001", "party": CUSTOMER_A, "net": "800.00", "tax": "104.00",
             "due_day": 20}, {"doctype": "Sales Invoice", "receivable": "904.00", "update_stock": 0}, links=["e17"]),
         ev(13, "e19", "email", "tax_invoice", [e + "d13-invoice-out.ofd", e + "d13-invoice-out.xml"],
-           {"number": "SAMPLE-OUT-0001", "direction": "out", "allocate_to": "SI-QY-0001", "net": "800.00",
+           {"number": INVOICE_OUT, "direction": "out", "allocate_to": "SI-QY-0001", "net": "800.00",
             "tax": "104.00"}, {"unallocated": "0.00", "signature": "unverified"}, links=["e18"]),
         ev(14, "e20", "mobile", "delivery_return", [e + "d14-return.jpg"],
            {"doc": "DN-QY-0002", "return_against": "DN-QY-0001", "item": "C", "qty": 2, "warehouse": "成品仓"},
@@ -716,7 +733,7 @@ def events() -> list[dict]:
            {"doc": "SI-QY-0002", "return_against": "SI-QY-0001", "net": "200.00", "tax": "26.00"},
            {"doctype": "Sales Invoice", "is_return": 1, "receivable": "678.00"}, links=["e18", "e20"]),
         ev(15, "e22", "email", "tax_invoice", [e + "d15-red-invoice.xml"],
-           {"number": "SAMPLE-RED-0001", "direction": "out", "allocate_to": "SI-QY-0002", "net": "-200.00",
+           {"number": INVOICE_RED, "direction": "out", "allocate_to": "SI-QY-0002", "net": "-200.00",
             "tax": "-26.00"}, {"sales_tax_invoices_net": "678.00"}, links=["e21"]),
         ev(16, "e23", "mobile", "replay", [e + "d12-signoff.jpg"], {}, {"stock_delta": "0"}, replay_of="e17"),
         ev(16, "e24", "mobile", "return_blocked", [e + "d16-return-request.png"],
@@ -831,7 +848,7 @@ def manifest(files: dict[str, bytes]) -> dict:
                                       "purchase_receipt_partial", "stock_entry_repack", "delivery_note_return",
                                       "sales_invoice_return", "payment_entry_internal_transfer",
                                       "bank_statement_import", "journal_entry"]},
-        "anchors": {"opening_date": "2026-03-31", "period_start": "2026-04-01", "period_end": "2026-04-30",
+        "anchors": {"opening_date": day_date(0), "period_start": day_date(1), "period_end": day_date(30),
                     "timezone": "Asia/Shanghai", "currency": "CNY", "money_decimals": 2,
                     "shift": "whole_month_to_target_fiscal_year; opening and ageing shift together; "
                              "printed evidence dates are illustrative"},
