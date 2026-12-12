@@ -1,7 +1,9 @@
 """Scope machine credentials at the two HTTP entry points of the generic stack."""
 from html import unescape
+from datetime import datetime
 import hashlib
 import json
+import math
 import os
 import re
 import time
@@ -68,13 +70,36 @@ def service_list(frappe, request, kind, scope):
     return Response(frappe.as_json({key: rows}), mimetype="application/json")
 
 
-def has_access(*, synthetic_read=False, direct=False):
+def has_access(*, synthetic_read=False, direct=False, expected_expiry=None):
     try:
         lease = json.loads(Path("/run/bizhub/access.json").read_text())
-        return time.time() < lease["expires"] or (lease.get("synthetic") is True and (
+        expires = lease["expires"]
+        if type(expires) not in (float, int) or not math.isfinite(expires):
+            return False
+        if expected_expiry is not None:
+            return expires == expected_expiry and time.time() < expires
+        return time.time() < expires or (lease.get("synthetic") is True and (
             synthetic_read or (direct and lease.get("sample_direct") is True)))
-    except (OSError, ValueError, KeyError, TypeError):
+    except (OSError, ValueError, KeyError, TypeError, OverflowError):
         return False
+
+
+def public_backup_status():
+    """Never expose a receipt or a cached positive result after expiry, freeze or restore."""
+    try:
+        record = json.loads(Path("/run/bizhub/backup.json").read_bytes())
+        status = record["status"]
+        point = record["recovery_point"]
+        expiry = datetime.fromisoformat(point).timestamp() + 86400 if point else None
+        if status in ("ok", "failed", "unverified", "recovered_paused"):
+            verified = (status == "ok" and record.get("offsite_verified") is True and record.get("rehearsal") is False
+                        and expiry is not None and has_access(expected_expiry=expiry))
+            return {"status": status, "gap": "since recovery_point" if status == "ok" else "unknown",
+                    "recovery_point": point, "rehearsal": record.get("rehearsal") is True,
+                    "offsite_verified": verified}
+    except (OSError, ValueError, KeyError, TypeError, OverflowError):
+        pass
+    return {"status": "unverified", "gap": "unknown", "recovery_point": None, "offsite_verified": False}
 
 
 def task_request(frappe, request, user):
@@ -403,6 +428,8 @@ def gateway():
     async def guarded(scope, receive, send):
         if scope["type"] == "http":
             path = scope["path"].rstrip("/")
+            if path == "/_backup_status" and scope["method"] in ("GET", "HEAD"):
+                return await Response(json.dumps(public_backup_status()), media_type="application/json")(scope, receive, send)
             if path in ("/_access", "/_read_access"):
                 active = has_access(synthetic_read=path == "/_read_access")
                 return await Response(status_code=204 if active else 403)(scope, receive, send)

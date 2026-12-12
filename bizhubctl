@@ -2240,15 +2240,32 @@ def restore_instance(args):
             raise RuntimeError("post-restart persistent volume state differs")
         publish("backup", {"status": "recovered_paused", "gap": "unknown", "recovery_point": meta["created_at"]})
         state.update(recovery_point=meta["created_at"], recovery_origin=meta["origin"],
-                     repository=remote_id(env), rehearsal=args.rehearsal)
-        write_state(state)
+                     recovery_plan_hash=meta["plan_hash"], repository=remote_id(env), rehearsal=args.rehearsal)
         receipt = {"origin": meta["origin"], "target": target_fingerprint(), "snapshot": args.snapshot,
-                   "site": meta["ledger"]["site"], "plan_hash": meta["plan_hash"], "repository": remote_id(env),
+                   "site": meta["ledger"]["site"], "plan_hash": meta["plan_hash"], "repository": state["repository"],
                    "rehearsal": args.rehearsal}
         with tempfile.TemporaryDirectory(dir=BACKUPS) as proof:
             write_secure(Path(proof) / "receipt.json", canonical(receipt))
             proof_id = upload(env, proof, "bizhub-restore-drill")
+        state["recovery_proof"] = proof_id
+        write_state(state)
     return {"status": "recovered_paused", "gap": "unknown", "receipt": proof_id}
+
+
+def verify_drill(env, proof_id, state, snapshot_id, source_plan, origin, *, target=None):
+    with tempfile.TemporaryDirectory(dir=BACKUPS) as tmp:
+        fetch(env, proof_id, tmp)
+        path = Path(tmp) / "receipt.json"
+        if path.is_symlink() or not path.is_file():
+            raise RuntimeError("missing restore receipt")
+        receipt = json.loads(path.read_bytes())
+    destination = receipt.get("target")
+    if (not isinstance(destination, str) or not re.fullmatch("[0-9a-f]{64}", destination)
+            or destination == origin or (target is not None and destination != target)
+            or receipt["origin"] != origin or receipt["rehearsal"] is not False
+            or receipt["snapshot"] != snapshot_id or receipt["repository"] != remote_id(env)
+            or receipt["site"] != state["instance"]["erpnext_site"] or receipt["plan_hash"] != source_plan):
+        raise RuntimeError("no matching independent restore drill")
 
 
 def accept_drill(state, proof_id):
@@ -2258,13 +2275,7 @@ def accept_drill(state, proof_id):
     point = state["backup"]
     if point["rehearsal"] or point["repository"] != remote_id(env):
         raise RuntimeError("no verified offsite backup")
-    with tempfile.TemporaryDirectory(dir=BACKUPS) as tmp:
-        fetch(env, proof_id, tmp)
-        receipt = json.loads((Path(tmp) / "receipt.json").read_bytes())
-    if (receipt["origin"] != target_fingerprint() or receipt["target"] == receipt["origin"] or receipt["rehearsal"]
-            or receipt["snapshot"] != point["snapshot"] or receipt["repository"] != point["repository"]
-            or receipt["site"] != state["instance"]["erpnext_site"] or receipt["plan_hash"] != state["plan_hash"]):
-        raise RuntimeError("no matching independent restore drill")
+    verify_drill(env, proof_id, state, point["snapshot"], state["plan_hash"], target_fingerprint())
     expires = datetime.fromisoformat(point["recovery_point"]).timestamp() + 86400
     if expires <= time.time():
         raise RuntimeError("backup expired")
@@ -2279,8 +2290,13 @@ def promote_recovery(args):
             or state["source"].get("rehearsal_only") or state["company_profile"]["profile_id"] == "qingyu-sample"):
         raise RuntimeError("only verified independent disaster recovery can be promoted")
     expected = f"promote-fenced-reconciled:{state['plan_hash']}:{state['restored_from']}"
-    if args.approve != expected or remote_id(restic_env(False)) != state["repository"]:
+    env = restic_env(False)
+    if args.approve != expected or remote_id(env) != state["repository"]:
         raise RuntimeError("explicit source fencing and gap reconciliation approval required")
+    proof = state.get("recovery_proof")
+    if proof:
+        verify_drill(env, proof, state, state["restored_from"], state["recovery_plan_hash"],
+                     state["recovery_origin"], target=target_fingerprint())
     run(["systemctl", "is-active", "--quiet", "bizhub-backup.timer"])
     run(["systemctl", "is-enabled", "--quiet", "bizhub-backup.timer"])
     expires = datetime.fromisoformat(state["recovery_point"]).timestamp() + 86400
@@ -2291,6 +2307,9 @@ def promote_recovery(args):
     if not credentials.get("ERPNEXT_INGRESS_API_TOKEN") or not credentials.get("ERPNEXT_DIRECT_API_TOKEN"):
         provision(state)
     state.update(status="installed", mode="live", expires=expires, gap="operator reconciled")
+    if proof:  # Older recoveries have no saved receipt and stay unverified.
+        state.update(receipt=proof, backup={"snapshot": state["restored_from"], "repository": state["repository"],
+                     "status": "ok", "rehearsal": False, "recovery_point": state["recovery_point"]})
     company = state["company_profile"]
     company["authority_epoch"] += 1
     company["writer_instance_id"] = "deployment-writer:" + hashlib.sha256(
@@ -2300,6 +2319,8 @@ def promote_recovery(args):
     check_running_ids(state["image_ids"])
     wait_healthy(state)
     write_state(state)
+    if proof:
+        publish_backup(state)
     publish("access", {"expires": expires})
     return {"status": "promoted", "mode": "live", "outbound_connectors": "paused"}
 
