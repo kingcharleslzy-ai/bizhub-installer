@@ -171,7 +171,8 @@ def direct_request(frappe, request):
 
     def source_of(doc):
         try:
-            source = json.loads(doc.bizhub_read_result)["source"]
+            result = json.loads(doc.bizhub_read_result)
+            source = result["source"]
             identity = dict(channel="direct", tenant=company, connection=frappe.local.site, trust="evidence_only",
                             conversation=doc.sender_full_name, sender=doc.sender_full_name, external_id=source["external_id"])
             external = "bizhub:direct:" + hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
@@ -179,7 +180,8 @@ def direct_request(frappe, request):
                     or any(source[k] != v for k, v in identity.items()) or doc.message_id != external
                     or any(doc.get(k) != v for k, v in fixed.items())
                     or not re.fullmatch(r"opening:wechat_messages:[0-9]+", doc.bizhub_source_key)
-                    or not isinstance(source["media"], list) or len(source["media"]) > 10):
+                    or result.get("msg_type") != "submission" or not isinstance(source["media"], list)
+                    or source["media_status"] not in {"pending", "ready", "recalled"} or len(source["media"]) > 10):
                 raise frappe.PermissionError
             return source
         except (ValueError, KeyError, TypeError):
@@ -225,10 +227,14 @@ def direct_request(frappe, request):
             raise frappe.PermissionError
         doc, source = parent(args.docname, write=True)
         original = request.files["file"]
-        raw = original.read()
-        if (source["media_status"] != "pending" or not raw or not any(
-                item["filename"] == original.filename and item["bytes"] == len(raw)
-                and item["sha256"] == hashlib.sha256(raw).hexdigest() for item in source["media"])):
+        raw = original.read(10 * 1024 * 1024 + 1)
+        digest = hashlib.sha256(raw).hexdigest()
+        if (source["media_status"] != "pending" or not 0 < len(raw) <= 10 * 1024 * 1024
+                or len(original.filename or "") > 140
+                or not re.fullmatch(r"[^/\\\x00-\x1f]+\.(?:bmp|gif|heic|jpe?g|png|tiff?|webp|pdf|xml|ofd|xlsx?|csv|wav)",
+                                    original.filename or "", re.I)
+                or not any(item["filename"] == original.filename and item["bytes"] == len(raw)
+                           and item["sha256"] == digest for item in source["media"])):
             raise frappe.PermissionError
         file = frappe.get_doc(dict(doctype="File", attached_to_doctype="Communication", attached_to_name=doc.name,
                                    is_private=1, file_name=original.filename, content=raw)).insert()
@@ -251,20 +257,33 @@ def direct_request(frappe, request):
             "sender_full_name", "content", "communication_date", "message_id", "bizhub_source_key"}:
         doc = frappe.get_doc({"doctype": "Communication", **args})
         source = source_of(doc)
-        if (source["media_status"] not in ("pending", "recalled")
-                or any("file" in item for item in source["media"])):
+        result = json.loads(doc.bizhub_read_result)
+        if (result.get("parsed_data_json") or result.get("parsed_type")
+                or source["media_status"] not in ("pending", "recalled") or doc.bizhub_read_state != source["media_status"]
+                or bool(source["media"]) != (source["media_status"] == "pending")
+                or any(not isinstance(item, dict) or set(item) != {"index", "bytes", "filename", "sha256"}
+                       for item in source["media"])):
             raise frappe.PermissionError
         doc.insert()
     elif request.method == "PUT" and (match := re.fullmatch(path + r"/([^/]+)", request.path)) and set(args) <= updates:
         doc, before = parent(match[1], write=True)
+        prior = json.loads(doc.bizhub_read_result)
         doc.update(args)
         after = source_of(doc)
+        changed = json.loads(doc.bizhub_read_result)
+        if (changed.get("parsed_data_json") != prior.get("parsed_data_json")
+                or changed.get("parsed_type") not in (prior.get("parsed_type"), "generic_reader")):
+            raise frappe.PermissionError
+        if after["media_status"] == "recalled" and doc.bizhub_read_state not in {"recalled", "recalled_review"}:
+            raise frappe.PermissionError
         if before != after and after != {**before, "media_status": "recalled"}:
-            if (before["media_status"] != "pending" or not before["media"]
+            if (before["media_status"] != "pending" or doc.bizhub_read_state != "agent_pending" or not before["media"]
                     or after != {**before, "media_status": "ready", "media": after["media"]}
                     or len(before["media"]) != len(after["media"])):
                 raise frappe.PermissionError
             for item, saved in zip(before["media"], after["media"]):
+                if not isinstance(saved, dict):
+                    raise frappe.PermissionError
                 file = attachment(saved.get("file"), doc.name)
                 if (saved != {**item, "file": file.name}
                         or hashlib.sha256(file.get_content(encodings=[])).hexdigest() != item["sha256"]):

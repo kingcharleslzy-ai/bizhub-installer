@@ -432,18 +432,19 @@ def csv_bytes(rows: list[list[object]]) -> bytes:
 MASTERS = {
     "masters/company.json": None,  # written separately
     "masters/customer.csv": [["customer_name", "customer_type", "customer_group", "territory", "default_currency", "tax_id"],
-                             [CUSTOMER_A, "Company", "All Customer Groups", "All Territories", "CNY", TAX_IDS[CUSTOMER_A]],
-                             [CUSTOMER_B, "Company", "All Customer Groups", "All Territories", "CNY", ""]],
+                             [CUSTOMER_A, "Company", "Commercial", "China", "CNY", TAX_IDS[CUSTOMER_A]],
+                             [CUSTOMER_B, "Company", "Commercial", "China", "CNY", ""]],
     "masters/supplier.csv": [["supplier_name", "supplier_type", "supplier_group", "default_currency", "tax_id"],
-                             [SUPPLIER, "Company", "All Supplier Groups", "CNY", TAX_IDS[SUPPLIER]]],
+                             [SUPPLIER, "Company", "Local", "CNY", TAX_IDS[SUPPLIER]]],
     "masters/uom.csv": [["uom_name", "must_be_whole_number"], ["个", 1], ["套", 1]],
     "masters/item.csv": [["item_code", "item_name", "item_group", "stock_uom", "is_stock_item"],
                          ["A", "A 主件", "Products", "个", 1],
                          ["B", "B 接头", "Products", "个", 1],
                          ["C", "C 套件", "Products", "套", 1]],
-    "masters/item-price.csv": [["item_code", "price_list", "price_list_rate", "currency"],
-                               ["A", "Standard Buying", "30.00", "CNY"], ["B", "Standard Buying", "5.00", "CNY"],
-                               ["C", "Standard Selling", "100.00", "CNY"]],
+    "masters/item-price.csv": [["item_code", "price_list", "price_list_rate", "currency", "uom", "valid_from"],
+                               ["A", "Standard Buying", "30.00", "CNY", "个", day_date(1)],
+                               ["B", "Standard Buying", "5.00", "CNY", "个", day_date(1)],
+                               ["C", "Standard Selling", "100.00", "CNY", "套", day_date(1)]],
     "masters/warehouse.csv": [["warehouse_name", "parent_warehouse"],
                               ["原料仓", "All Warehouses - QY"], ["成品仓", "All Warehouses - QY"]],
     "masters/bom.csv": [["Item", "Quantity", "Component", "Component Qty", "Operating Cost"],
@@ -453,18 +454,18 @@ MASTERS = {
                              ["bank", "样板银行存款 - QY", "Bank", "Asset"],
                              ["wechat", "微信钱包 - QY", "Bank", "Asset"],
                              ["alipay", "支付宝钱包 - QY", "Bank", "Asset"],
-                             ["receivable", "应收账款 - QY", "Receivable", "Asset"],
-                             ["payable", "应付账款 - QY", "Payable", "Liability"],
-                             ["stock", "库存商品 - QY", "Stock", "Asset"],
-                             ["received_not_billed", "收货暂估 - QY", "Stock Received But Not Billed", "Liability"],
+                             ["receivable", "Debtors - QY", "Receivable", "Asset"],
+                             ["payable", "Creditors - QY", "Payable", "Liability"],
+                             ["stock", "Stock In Hand - QY", "Stock", "Asset"],
+                             ["received_not_billed", "Stock Received But Not Billed - QY", "Stock Received But Not Billed", "Liability"],
                              ["input_tax", "进项税额 - QY", "Tax", "Asset"],
                              ["output_tax", "销项税额 - QY", "Tax", "Liability"],
-                             ["equity", "期初权益 - QY", "Equity", "Equity"],
-                             ["temporary_opening", "期初暂记 - QY", "Temporary", "Asset"],
-                             ["sales", "主营业务收入 - QY", "Income Account", "Income"],
-                             ["cost_of_sales", "主营业务成本 - QY", "Cost of Goods Sold", "Expense"],
+                             ["equity", "Capital Stock - QY", "Equity", "Equity"],
+                             ["temporary_opening", "Temporary Opening - QY", "Temporary", "Asset"],
+                             ["sales", "Sales - QY", "Income Account", "Income"],
+                             ["cost_of_sales", "Cost of Goods Sold - QY", "Cost of Goods Sold", "Expense"],
                              ["office_expense", "办公费 - QY", "Expense Account", "Expense"],
-                             ["bank_charges", "手续费 - QY", "Expense Account", "Expense"],
+                             ["bank_charges", "Bank Charges - QY", "Expense Account", "Expense"],
                              ["employee_payable", "员工往来 - QY", "Payable", "Liability"]],
     "masters/tax.csv": [["Title", "Account Key", "Rate", "Note"],
                         ["样板进项 13%", "input_tax", "13", "样板假设税率，不作税务建议"],
@@ -486,14 +487,11 @@ OPENING = {
         INVOICE_COLUMNS, ["Purchase", "Supplier", SUPPLIER, "OPEN-AP-0001", "300.00", day_date(0), day_date(5)]],
     "opening/opening-invoices-bad-row.csv": [
         INVOICE_COLUMNS, ["Purchase", "Supplier", "样板配件厂（未建档）", "OPEN-AP-0001", "300.00", day_date(0), day_date(5)]],
-    "opening/opening-balances.csv": [["account", "debit", "credit", "against"],
-                                     [ACCOUNTS["bank"], "10000.00", "0.00", ACCOUNTS["temporary_opening"]],
-                                     [ACCOUNTS["equity"], "0.00", "10600.00", ACCOUNTS["temporary_opening"]]],
     "opening/trial-balance.csv": [["account", "debit", "credit"],
                                   [ACCOUNTS["bank"], "10000.00", "0.00"], [ACCOUNTS["wechat"], "0.00", "0.00"],
                                   [ACCOUNTS["alipay"], "0.00", "0.00"], [ACCOUNTS["stock"], "400.00", "0.00"],
                                   [ACCOUNTS["receivable"], "500.00", "0.00"], [ACCOUNTS["payable"], "0.00", "300.00"],
-                                  [ACCOUNTS["equity"], "0.00", "10600.00"], [ACCOUNTS["temporary_opening"], "0.00", "0.00"]],
+                                  [ACCOUNTS["equity"], "0.00", "10600.00"]],
 }
 
 BANK_ROWS = [  # account statement rows: (txn id, day, signed amount, balance, counterparty, memo)
@@ -657,7 +655,7 @@ def ev(day, eid, source, kind, parts=(), facts=None, expect=None, replay_of=None
 MASTER_FILES = ["masters/company.json", "masters/customer.csv", "masters/supplier.csv", "masters/uom.csv",
                 "masters/item.csv", "masters/item-price.csv", "masters/warehouse.csv", "masters/bom.csv",
                 "masters/employee.csv", "masters/accounts.csv", "masters/tax.csv"]
-OPENING_BASE = [SALES_OPENING, "opening/stock-reconciliation.csv", "opening/opening-balances.csv", "opening/trial-balance.csv"]
+OPENING_BASE = [SALES_OPENING, "opening/stock-reconciliation.csv", "opening/trial-balance.csv"]
 
 
 def events() -> list[dict]:

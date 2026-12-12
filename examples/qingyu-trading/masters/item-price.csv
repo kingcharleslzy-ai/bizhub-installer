@@ -1,4 +1,4 @@
-item_code,price_list,price_list_rate,currency
-A,Standard Buying,30.00,CNY
-B,Standard Buying,5.00,CNY
-C,Standard Selling,100.00,CNY
+item_code,price_list,price_list_rate,currency,uom,valid_from
+A,Standard Buying,30.00,CNY,个,2026-04-01
+B,Standard Buying,5.00,CNY,个,2026-04-01
+C,Standard Selling,100.00,CNY,套,2026-04-01

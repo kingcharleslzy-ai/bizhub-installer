@@ -422,6 +422,8 @@ def cloud_duty_track(instance: dict[str, Any]) -> str:
 def worker_role(instance):
     duty = cloud_duty_track(instance)
     role = instance.get("worker", "cloud_duty_desk" if duty == "agno_api" else "off")
+    if role == "duty_board_service":
+        raise ValueError("duty_board_service requires a dedicated host, unavailable in this stack")
     if role not in ("off", *STARTABLE_WORKERS) or (role == "cloud_duty_desk") != (duty == "agno_api"):
         raise ValueError("select one registered worker with matching duty settings")
     return role
@@ -3048,13 +3050,18 @@ class SampleLedger:
             self.new_doc(key, kind="opening_stock")
             self.stock_in(row["item_code"], qty, rate * qty)
             self.post([("stock", rate * qty), ("temporary_opening", -rate * qty)])
-        for index, row in enumerate(sample_csv(self.files["opening/opening-balances.csv"], "balances")):
-            key = f"opening-balance:{row['account']}"
-            if key in self.docs:
+        # Stock and parties have their own native opening tools. Only the
+        # remaining balances pass through the temporary opening account.
+        for row in sample_csv(self.files["opening/trial-balance.csv"], "trial"):
+            account = self.account_keys[row["account"]]
+            if account == "temporary_opening":
+                raise ValueError("the trial balance cannot contain the temporary opening account")
+            key = "opening-balance:" + account
+            amount = sample_money(row["debit"]) - sample_money(row["credit"])
+            if account in {"stock", "receivable", "payable"} or key in self.docs or not amount:
                 continue
             self.new_doc(key, kind="opening_balance")
-            amount = sample_money(row["debit"]) - sample_money(row["credit"])
-            self.post([(self.account_keys[row["account"]], amount), (self.account_keys[row["against"]], -amount)])
+            self.post([(account, amount), ("temporary_opening", -amount)])
 
     def import_opening_invoices(self, path: str) -> tuple[int, int, int]:
         ok = failed = skipped = 0
@@ -3726,7 +3733,7 @@ def sample_child_env(sample_root: Path) -> dict[str, str]:
            "BIZHUBCTL_ROOT": str(sample_root)}
     if os.environ.get("BIZHUB_ALLOW_UNRELEASED_COMMIT") == "1":
         env["BIZHUB_ALLOW_UNRELEASED_COMMIT"] = "1"
-        if REVIEWED_MANIFEST_SHA256 and hosted_rehearsal(source_identity()):
+        if os.getenv("GITHUB_ACTIONS") == "true" and hosted_rehearsal(source_identity()):
             for key in ("GITHUB_ACTIONS", "RUNNER_ENVIRONMENT", "GITHUB_REPOSITORY", "GITHUB_WORKFLOW_REF",
                         "GITHUB_REF", "BIZHUB_E2E_COMMIT", "GITHUB_SHA"):
                 env[key] = os.environ[key]

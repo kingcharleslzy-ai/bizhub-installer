@@ -1,3 +1,3 @@
 customer_name,customer_type,customer_group,territory,default_currency,tax_id
-样板门店甲,Company,All Customer Groups,All Territories,CNY,CASAMPLE0000000003
-样板门店乙,Company,All Customer Groups,All Territories,CNY,
+样板门店甲,Company,Commercial,China,CNY,CASAMPLE0000000003
+样板门店乙,Company,Commercial,China,CNY,
