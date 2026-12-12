@@ -1,0 +1,12 @@
+{
+  "abbr": "QY",
+  "chart_of_accounts": "Standard",
+  "company_name": "青屿样板商贸（QY）",
+  "country": "China",
+  "default_currency": "CNY",
+  "label": "虚构样本，不可报销",
+  "perpetual_inventory": true,
+  "preset": "trading_light_assembly",
+  "timezone": "Asia/Shanghai",
+  "valuation_method": "Moving Average"
+}

@@ -2,6 +2,15 @@
 from __future__ import annotations
 
 import argparse
+import csv
+import email
+import email.policy
+import io
+import struct
+import zipfile
+import zlib
+from decimal import Decimal
+from xml.etree import ElementTree
 import getpass
 import hashlib
 import ipaddress
@@ -2427,6 +2436,1516 @@ def uninstall(args: argparse.Namespace) -> dict[str, Any]:
     }
 
 
+# ----------------------------------------------------------------- samples
+# Fictional sample packs (examples/qingyu-trading) are pure data: verified by
+# exact SHA-256 manifest, scanned for executable payloads, URLs and private
+# markers, then replayed through an independent double-entry model against
+# hand-written expected controls. A sample project is only ever a disposable,
+# isolated install from the pinned public images; it never touches a running
+# site, customer volume, private module, host secret or real channel.
+SAMPLE_PACK_SCHEMA = "bizhub.sample-pack.v1"
+SAMPLE_PLAN_CONTRACT = "bizhub.sample-plan.v1"
+TRY_BUNDLE_SCHEMA = "bizhub.try-bundle.v1"
+SAMPLE_MARKER = ".bizhub-sample.json"
+SAMPLE_MAX_FILES = 256
+SAMPLE_MAX_FILE_BYTES = 2 * 1024 * 1024
+SAMPLE_MAX_PACK_BYTES = 16 * 1024 * 1024
+TRY_DATA_GZIP_LIMIT = 250 * 1024
+TRY_FIRST_SCREEN_GZIP_LIMIT = 350 * 1024
+TRY_IMAGES_LIMIT = 1024 * 1024
+SAMPLE_ROLES = {"master": "masters/", "opening": "opening/", "events": "events/", "evidence": "evidence/",
+                "expected": "expected/", "variant": "variants/"}
+SAMPLE_MEDIA = {".csv": "text/csv", ".json": "application/json", ".jsonl": "application/jsonl",
+                ".png": "image/png", ".jpg": "image/jpeg", ".pdf": "application/pdf", ".xml": "application/xml",
+                ".ofd": "application/ofd", ".wav": "audio/wav", ".eml": "message/rfc822", ".txt": "text/plain",
+                ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"}
+SAMPLE_MANIFEST_KEYS = {
+    "schema", "pack_id", "pack_version", "synthetic", "label", "company", "content_seed",
+    "offline_decision_version", "requires", "anchors", "config", "expected_enabled", "expected_disabled",
+    "budgets", "forbidden_egress", "files",
+}
+SAMPLE_FILE_KEYS = {"path", "sha256", "bytes", "role", "media_type", "public_image"}
+SAMPLE_REAL_CHANNELS = {"wecom", "feishu", "dingtalk", "email", "imap", "smtp", "wechat", "telegram", "slack"}
+SAMPLE_EVENT_KEYS = {"day", "id", "source", "kind", "parts", "links", "facts", "expect", "replay_of"}
+SAMPLE_SOURCES = {"web", "mobile", "email", "chat", "system", "desktop"}
+SAMPLE_EVENT_KINDS = {
+    "masters_import", "opening_import", "opening_resume", "opening_resubmit", "purchase_order", "purchase_receipt",
+    "over_receipt_blocked", "duplicate_evidence", "conflict_review", "review_close", "purchase_invoice",
+    "tax_invoice", "payment", "repack", "sales_order", "delivery_note", "sales_invoice", "delivery_return",
+    "credit_note", "replay", "return_blocked", "statement_import", "bank_charge", "internal_transfer",
+    "expense_submitted", "expense_approved", "work_note", "chat_recalled", "receipt_mismatch", "overdue_check",
+    "ambiguous_purchase", "month_resend", "readback",
+}
+SAMPLE_ALLOWED_XML_URIS = re.compile(r'"(?:http://schemas\.openxmlformats\.org/[A-Za-z0-9/._-]*|'
+                                     r'http://www\.ofdspec\.org/2016)"')
+SAMPLE_FORBIDDEN_TEXT = (
+    (re.compile(r"(?i)\b[a-z][a-z0-9+.-]{1,15}://"), "external URL"),
+    (re.compile(r"(?i)\b(?:javascript|vbscript|data|file):"), "script or local URI"),
+    (re.compile(r"(?i)<\s*(?:script|iframe|object|embed)|\bon[a-z]+\s*=|<!doctype|<!entity|<\?php"),
+     "markup script or XML entity"),
+    (re.compile(r"\{\{|\$\{|__import__|\beval\s*\(|\bexec\s*\(|\bos\.system|\bsubprocess\b|\blambda\b"),
+     "executable expression"),
+    (re.compile(r"(?<!\d)1[3-9]\d{9}(?!\d)"), "mobile phone number"),
+    (re.compile(r"(?<![0-9A-Z])[0-9A-HJ-NP-RTUWXY]{2}\d{6}[0-9A-HJ-NP-RTUWXY]{10}(?![0-9A-Z])"),
+     "tax identification number"),
+    (re.compile(r"[A-Za-z0-9._%+-]+@(?![A-Za-z0-9.-]*\.invalid\b)[A-Za-z0-9.-]+\.[A-Za-z]{2,}"),
+     "deliverable email address"),
+)
+CENT = Decimal("0.01")
+# Static cell values only: no formulas, defined names, validation or conditional formats.
+XLSX_STATIC_ELEMENTS = {"Types", "Default", "Override", "Relationships", "Relationship", "workbook", "sheets", "sheet",
+                        "worksheet", "sheetData", "row", "c", "v", "is", "t"}
+
+
+def sample_money(value: Any) -> Decimal:
+    if isinstance(value, bool) or not isinstance(value, (str, int)):
+        raise ValueError(f"sample amount must be a decimal string: {value!r}")
+    text = str(value)
+    if not re.fullmatch(r"-?\d{1,9}(?:\.\d{2})?", text):
+        raise ValueError(f"sample amount is not a two-decimal number: {text}")
+    return Decimal(text).quantize(CENT)
+
+
+def sample_qty(value: Any) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or not -100000 <= value <= 100000:
+        raise ValueError(f"sample quantity must be a bounded integer: {value!r}")
+    return value
+
+
+def private_markers() -> dict[str, dict[str, Any]]:
+    path = repository_root() / "desktop/test/support/private-markers.json"
+    return json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+
+
+def sample_scan_text(text: str, where: str, *, xml: bool = False, markers: bool = True) -> None:
+    if xml:
+        text = SAMPLE_ALLOWED_XML_URIS.sub('""', text)
+    if any(ord(ch) < 32 and ch not in "\n\r\t" for ch in text):
+        raise ValueError(f"sample content has control characters: {where}")
+    for pattern, reason in SAMPLE_FORBIDDEN_TEXT:
+        if pattern.search(text):
+            raise ValueError(f"sample content rejected ({reason}): {where}")
+    if markers:
+        sample_scan_markers(text, where)
+
+
+def sample_scan_markers(text: str, where: str) -> None:
+    folded = text.casefold()
+    for key, marker in private_markers().items():
+        offset = folded.find(marker["prefix"])
+        while offset >= 0:
+            candidate = folded[offset:offset + marker["length"]]
+            if hashlib.sha256(candidate.encode()).hexdigest() == marker["sha256"]:
+                raise ValueError(f"sample content contains a private marker ({key}): {where}")
+            offset = folded.find(marker["prefix"], offset + 1)
+
+
+def sample_scan_value(value: Any, where: str) -> None:
+    if isinstance(value, dict):
+        for key, item in value.items():
+            sample_scan_text(str(key), where)
+            sample_scan_value(item, f"{where}.{key}")
+    elif isinstance(value, list):
+        for index, item in enumerate(value):
+            sample_scan_value(item, f"{where}[{index}]")
+    elif isinstance(value, str):
+        sample_scan_text(value, where)
+    elif value is not None and not isinstance(value, (bool, int)):
+        raise ValueError(f"sample data must be JSON strings, integers, booleans, lists or objects: {where}")
+
+
+def reject_json_constant(name: str) -> None:
+    raise ValueError(f"sample JSON allows only strings, integers, booleans, lists and objects, not {name}")
+
+
+def sample_json(raw: bytes, where: str) -> Any:
+    value = json.loads(raw.decode("utf-8"), parse_constant=reject_json_constant, parse_float=reject_json_constant)
+    sample_scan_value(value, where)
+    return value
+
+
+def sample_csv(raw: bytes, where: str) -> list[dict[str, str]]:
+    text = raw.decode("utf-8")
+    sample_scan_text(text, where)
+    rows = list(csv.reader(io.StringIO(text)))
+    if not rows or len(set(rows[0])) != len(rows[0]):
+        raise ValueError(f"sample CSV needs one unique header row: {where}")
+    for row in rows:
+        if len(row) != len(rows[0]):
+            raise ValueError(f"sample CSV row width differs from header: {where}")
+        for cell in row:
+            if cell[:1] in ("=", "+", "@", "\t", "\r") or re.match(r"-[^0-9]", cell):
+                raise ValueError(f"sample CSV cell looks like a formula: {where}")
+    return [dict(zip(rows[0], row)) for row in rows[1:]]
+
+
+def sample_check_xml(raw: bytes, where: str) -> ElementTree.Element:
+    text = raw.decode("utf-8")
+    if 'TargetMode="External"' in text:
+        raise ValueError(f"sample XML has an external relationship: {where}")
+    # Standard element names (for example OFD page boxes) are not content; private
+    # markers are checked on text nodes and attribute values only.
+    sample_scan_text(text, where, xml=True, markers=False)
+    root = ElementTree.fromstring(text)
+    sample_scan_markers("\n".join([*root.itertext(), *(v for node in root.iter() for v in node.attrib.values())]), where)
+    return root
+
+
+def sample_check_zip(raw: bytes, where: str) -> dict[str, bytes]:
+    members: dict[str, bytes] = {}
+    with zipfile.ZipFile(io.BytesIO(raw)) as archive:
+        infos = archive.infolist()
+        if len(infos) > 32:
+            raise ValueError(f"sample archive has too many members: {where}")
+        for info in infos:
+            name = info.filename
+            if (name.startswith("/") or "\\" in name or ".." in name.split("/") or info.file_size > SAMPLE_MAX_FILE_BYTES
+                    or not name.endswith((".xml", ".rels")) or "vbaproject" in name.lower()):
+                raise ValueError(f"sample archive member rejected: {where}:{name}")
+            if any(part in name.lower() for part in ("externallink", "connections", "embeddings", "querytable")):
+                raise ValueError(f"sample archive has an external or embedded part: {where}:{name}")
+            members[name] = archive.read(info)
+            root = sample_check_xml(members[name], f"{where}:{name}")
+            if where.endswith(".xlsx"):
+                extra = {node.tag.rsplit("}", 1)[-1] for node in root.iter()} - XLSX_STATIC_ELEMENTS
+                if extra:
+                    raise ValueError(f"sample spreadsheet has non-static structures {sorted(extra)}: {where}:{name}")
+            for node in root.iter():
+                if node.tag.rsplit("}", 1)[-1] in ("f", "ddeLink", "oleObject") or node.attrib.get("TargetMode") == "External":
+                    raise ValueError(f"sample spreadsheet or package has a formula or external link: {where}:{name}")
+    return members
+
+
+def sample_pdf_text(raw: bytes, where: str) -> str:
+    if not raw.startswith(b"%PDF-1.") or not raw.rstrip().endswith(b"%%EOF"):
+        raise ValueError(f"sample PDF is malformed: {where}")
+    for token in (b"/JavaScript", b"/JS", b"/OpenAction", b"/Launch", b"/URI", b"/EmbeddedFile", b"/AA",
+                  b"/XFA", b"/RichMedia", b"/Filter", b"/SubmitForm"):
+        if re.search(re.escape(token) + rb"(?![A-Za-z])", raw):
+            raise ValueError(f"sample PDF has an active or opaque element: {where}")
+    parts = [bytes.fromhex(item.decode()).decode("utf-16-be") for item in re.findall(rb"<([0-9A-F]+)>\s*Tj", raw)]
+    text = "\n".join(parts)
+    sample_scan_text(re.sub(rb"<[0-9A-F]+>", b"<>", raw).decode("latin-1"), where)
+    sample_scan_text(text, where)
+    return text
+
+
+def png_chunks(raw: bytes) -> list[tuple[bytes, bytes]]:
+    if not raw.startswith(b"\x89PNG\r\n\x1a\n"):
+        raise ValueError("not a PNG image")
+    chunks, offset = [], 8
+    while offset < len(raw):
+        if offset + 12 > len(raw):
+            raise ValueError("truncated PNG chunk")
+        length = struct.unpack(">I", raw[offset:offset + 4])[0]
+        kind = raw[offset + 4:offset + 8]
+        data = raw[offset + 8:offset + 8 + length]
+        crc = struct.unpack(">I", raw[offset + 8 + length:offset + 12 + length])[0]
+        if len(data) != length or zlib.crc32(kind + data) & 0xFFFFFFFF != crc:
+            raise ValueError("corrupt PNG chunk")
+        chunks.append((kind, data))
+        offset += 12 + length
+        if kind == b"IEND":
+            break
+    if offset != len(raw) or not chunks or chunks[0][0] != b"IHDR" or chunks[-1][0] != b"IEND":
+        raise ValueError("PNG must start with IHDR and end with IEND")
+    return chunks
+
+
+def jpeg_segments(raw: bytes) -> list[tuple[int, bytes]]:
+    """Walk every marker up to EOI, including entropy-coded scans and any later segments."""
+    if not raw.startswith(b"\xff\xd8"):
+        raise ValueError("not a JPEG image")
+    segments, offset, scanned = [], 2, False
+    while True:
+        if offset + 2 > len(raw) or raw[offset] != 0xFF:
+            raise ValueError("corrupt JPEG marker")
+        while offset + 2 < len(raw) and raw[offset + 1] == 0xFF:
+            offset += 1  # fill bytes before a marker
+        marker = raw[offset + 1]
+        if not (marker in (0xD9, 0xDA, 0xDB, 0xDD, 0xFE) or 0xE0 <= marker <= 0xEF
+                or (0xC0 <= marker <= 0xCF and marker != 0xC8)):
+            raise ValueError(f"unsupported JPEG marker {marker:#x}")
+        if marker == 0xD9:
+            segments.append((marker, raw[offset:offset + 2]))
+            offset += 2
+            break
+        length = struct.unpack(">H", raw[offset + 2:offset + 4])[0]
+        if length < 2 or offset + 2 + length > len(raw):
+            raise ValueError("invalid JPEG segment length")
+        segment = raw[offset:offset + 2 + length]
+        offset += 2 + length
+        if marker == 0xDA:
+            scanned = True
+            end = offset
+            while True:
+                end = raw.index(b"\xff", end)
+                if raw[end + 1] == 0x00 or 0xD0 <= raw[end + 1] <= 0xD7:
+                    end += 2
+                    continue
+                break
+            segment += raw[offset:end]
+            offset = end
+        segments.append((marker, segment))
+    if offset != len(raw) or not scanned:
+        raise ValueError("JPEG has trailing data or no image scan")
+    return segments
+
+
+def image_size(raw: bytes) -> tuple[int, int]:
+    if raw.startswith(b"\x89PNG"):
+        return struct.unpack(">II", png_chunks(raw)[0][1][:8])
+    for marker, segment in jpeg_segments(raw):
+        if marker in (0xC0, 0xC2):
+            height, width = struct.unpack(">HH", segment[5:9])
+            return width, height
+    raise ValueError("JPEG has no frame header")
+
+
+def strip_image_metadata(raw: bytes) -> bytes:
+    """Drop every ancillary PNG chunk and every JPEG APPn/COM segment."""
+    if raw.startswith(b"\x89PNG"):
+        out = b"\x89PNG\r\n\x1a\n"
+        for kind, data in png_chunks(raw):
+            if kind in (b"IHDR", b"PLTE", b"IDAT", b"IEND"):
+                out += struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data) & 0xFFFFFFFF)
+        return out
+    return b"\xff\xd8" + b"".join(seg for marker, seg in jpeg_segments(raw)
+                                  if not (0xE0 <= marker <= 0xEF or marker == 0xFE))
+
+
+def image_metadata_free(raw: bytes) -> bool:
+    if raw.startswith(b"\x89PNG"):
+        return {kind for kind, _ in png_chunks(raw)} <= {b"IHDR", b"PLTE", b"IDAT", b"IEND"}
+    return not any(0xE0 <= marker <= 0xEF or marker == 0xFE for marker, _ in jpeg_segments(raw))
+
+
+def sample_check_image(raw: bytes, where: str) -> None:
+    try:
+        width, height = image_size(raw)
+        if raw.startswith(b"\x89PNG"):
+            for kind, data in png_chunks(raw):
+                if kind not in (b"IHDR", b"PLTE", b"IDAT", b"IEND", b"tEXt", b"tRNS"):
+                    raise ValueError(f"unexpected PNG chunk {kind!r}")
+                if kind == b"tEXt":
+                    sample_scan_text(re.sub(r"[\x00-\x1f]", " ", data.decode("latin-1")), where)
+        else:
+            for marker, segment in jpeg_segments(raw):
+                if marker in (0xE1, 0xFE):
+                    sample_scan_text(re.sub(r"[\x00-\x1f\x7f-\xff]", " ", segment[4:].decode("latin-1")), where)
+    except (struct.error, IndexError, ValueError) as exc:
+        raise ValueError(f"sample image is malformed: {where}: {exc}") from exc
+    if not (1 <= width <= 4096 and 1 <= height <= 4096):
+        raise ValueError(f"sample image dimensions out of range: {where}")
+
+
+def sample_check_content(path: str, raw: bytes) -> None:
+    suffix = Path(path).suffix
+    if suffix in (".json", ".jsonl"):
+        lines = raw.decode("utf-8").splitlines() if suffix == ".jsonl" else [raw.decode("utf-8")]
+        for number, line in enumerate(lines, 1):
+            sample_json(line.encode(), f"{path}:{number}")
+    elif suffix == ".csv":
+        sample_csv(raw, path)
+    elif suffix == ".txt":
+        sample_scan_text(raw.decode("utf-8"), path)
+    elif suffix == ".xml":
+        sample_check_xml(raw, path)
+    elif suffix in (".xlsx", ".ofd"):
+        sample_check_zip(raw, path)
+    elif suffix == ".pdf":
+        sample_pdf_text(raw, path)
+    elif suffix in (".png", ".jpg"):
+        sample_check_image(raw, path)
+    elif suffix == ".wav":
+        if raw[:4] != b"RIFF" or raw[8:16] != b"WAVEfmt ":
+            raise ValueError(f"sample audio is not PCM WAV: {path}")
+        fmt, channels, rate, byte_rate = struct.unpack("<HHII", raw[20:32])
+        if fmt != 1 or channels not in (1, 2) or not 8000 <= rate <= 48000 or len(raw) > byte_rate * 30 + 64:
+            raise ValueError(f"sample audio must be short PCM: {path}")
+    elif suffix == ".eml":
+        message = email.message_from_bytes(raw, policy=email.policy.default)
+        for header in ("From", "To", "Cc", "Reply-To"):
+            for address in message.get_all(header, []):
+                if "@" in str(address) and not re.search(r"@[A-Za-z0-9.-]+\.invalid>?$", str(address).strip()):
+                    raise ValueError(f"sample mail must use non-deliverable addresses: {path}")
+        sample_scan_text(str(message.get("Subject", "")), path)
+        for part in message.walk():
+            if part.is_multipart():
+                continue
+            kind = part.get_content_type()
+            if kind == "text/plain":
+                sample_scan_text(part.get_content(), path)
+            elif kind == "application/pdf":
+                sample_pdf_text(part.get_content(), f"{path}:attachment")
+            else:
+                raise ValueError(f"sample mail part type {kind} is not allowed: {path}")
+    else:
+        raise ValueError(f"sample file type is not allowed: {path}")
+
+
+def load_sample_pack(pack: Path) -> dict[str, Any]:
+    pack = Path(pack)
+    if pack.is_symlink() or not pack.is_dir():
+        raise ValueError("sample pack must be a real directory")
+    pack = pack.resolve()
+    manifest_path = pack / "manifest.json"
+    if manifest_path.is_symlink() or not manifest_path.is_file() or manifest_path.stat().st_size > 256 * 1024:
+        raise ValueError("sample pack manifest.json is missing or too large")
+    manifest_raw = manifest_path.read_bytes()
+    manifest = json.loads(manifest_raw.decode("utf-8"), parse_constant=reject_json_constant,
+                          parse_float=reject_json_constant)
+    if not isinstance(manifest, dict) or set(manifest) != SAMPLE_MANIFEST_KEYS:
+        raise ValueError("sample manifest fields differ from the allowed schema")
+    if (manifest["schema"] != SAMPLE_PACK_SCHEMA or manifest["synthetic"] is not True
+            or not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", str(manifest["pack_id"]))
+            or not re.fullmatch(r"\d+\.\d+\.\d+", str(manifest["pack_version"]))
+            or manifest["label"] != "虚构样本，不可报销"):
+        raise ValueError("sample manifest identity is invalid or not marked synthetic")
+    anchors = manifest["anchors"]
+    if (not isinstance(anchors, dict) or anchors.get("timezone") != "Asia/Shanghai" or anchors.get("currency") != "CNY"
+            or anchors.get("money_decimals") != 2):
+        raise ValueError("sample manifest anchors must be Asia/Shanghai, CNY and two decimals")
+    datetime.strptime(str(anchors.get("opening_date")), "%Y-%m-%d")
+    datetime.strptime(str(anchors.get("period_start")), "%Y-%m-%d")
+    files = manifest["files"]
+    if not isinstance(files, list) or not 1 <= len(files) <= SAMPLE_MAX_FILES:
+        raise ValueError("sample manifest file list is invalid")
+    scan = {key: value for key, value in manifest.items() if key != "files"}
+    sample_scan_value(scan, "manifest")
+    expected: dict[str, dict[str, Any]] = {}
+    for entry in files:
+        if not isinstance(entry, dict) or not {"path", "sha256", "bytes", "role", "media_type"} <= set(entry) <= SAMPLE_FILE_KEYS:
+            raise ValueError("sample manifest file entry fields are invalid")
+        path = entry["path"]
+        if (not isinstance(path, str) or not re.fullmatch(r"[a-z0-9][a-z0-9._/-]{0,159}", path) or ".." in path.split("/")
+                or path.endswith("/") or "//" in path or path in expected or path == "manifest.json"):
+            raise ValueError(f"sample manifest path is invalid: {path!r}")
+        suffix = Path(path).suffix
+        if (SAMPLE_MEDIA.get(suffix) != entry["media_type"] or entry["role"] not in SAMPLE_ROLES
+                or not path.startswith(SAMPLE_ROLES[entry["role"]])
+                or not re.fullmatch(r"[0-9a-f]{64}", str(entry["sha256"]))
+                or not isinstance(entry["bytes"], int) or not 0 < entry["bytes"] <= SAMPLE_MAX_FILE_BYTES
+                or ("public_image" in entry and (not isinstance(entry["public_image"], bool)
+                                                 or suffix not in (".png", ".jpg") or entry["role"] != "evidence"))):
+            raise ValueError(f"sample manifest entry is invalid: {path}")
+        sample_scan_text(path, "manifest.files")
+        expected[path] = entry
+    actual = set()
+    for item in pack.rglob("*"):
+        relative = item.relative_to(pack).as_posix()
+        if item.is_symlink():
+            raise ValueError(f"sample pack contains a symlink: {relative}")
+        if item.is_file() and relative != "manifest.json" and item.name != ".DS_Store":
+            actual.add(relative)
+    if actual != set(expected):
+        extra, missing = sorted(actual - set(expected)), sorted(set(expected) - actual)
+        raise ValueError(f"sample pack files differ from manifest: extra={extra[:5]} missing={missing[:5]}")
+    contents: dict[str, bytes] = {}
+    total = 0
+    for path, entry in sorted(expected.items()):
+        raw = (pack / path).read_bytes()
+        total += len(raw)
+        if len(raw) != entry["bytes"] or hashlib.sha256(raw).hexdigest() != entry["sha256"]:
+            raise ValueError(f"sample file does not match its SHA-256 manifest entry: {path}")
+        try:
+            sample_check_content(path, raw)
+        except (UnicodeDecodeError, zipfile.BadZipFile, ElementTree.ParseError, csv.Error, struct.error) as exc:
+            raise ValueError(f"sample file is malformed: {path}") from exc
+        contents[path] = raw
+    if total > SAMPLE_MAX_PACK_BYTES:
+        raise ValueError("sample pack exceeds its size budget")
+    return {"root": pack, "manifest": manifest, "manifest_sha256": hashlib.sha256(manifest_raw).hexdigest(),
+            "files": contents, "entries": expected, "bytes": total}
+
+
+def sample_events(pack: dict[str, Any], path: str) -> list[dict[str, Any]]:
+    rows, seen, last_day = [], set(), 0
+    for number, line in enumerate(pack["files"][path].decode("utf-8").splitlines(), 1):
+        event = json.loads(line)
+        where = f"{path}:{number}"
+        if not isinstance(event, dict) or not {"day", "id", "source", "kind", "parts", "links", "facts", "expect"} <= set(event) <= SAMPLE_EVENT_KEYS:
+            raise ValueError(f"sample event fields are invalid: {where}")
+        if (not isinstance(event["day"], int) or not 1 <= event["day"] <= 31 or event["day"] < last_day
+                or not re.fullmatch(r"[a-z0-9-]{2,24}", str(event["id"])) or event["id"] in seen
+                or event["source"] not in SAMPLE_SOURCES or event["kind"] not in SAMPLE_EVENT_KINDS
+                or not isinstance(event["facts"], dict) or not isinstance(event["expect"], dict)):
+            raise ValueError(f"sample event is invalid: {where}")
+        for part in event["parts"]:
+            if part not in pack["files"] or pack["entries"][part]["role"] in ("events", "expected"):
+                raise ValueError(f"sample event references an unknown source file: {where}:{part}")
+        for link in [*event["links"], *([event["replay_of"]] if "replay_of" in event else [])]:
+            if link not in seen:
+                raise ValueError(f"sample event links to a later or unknown event: {where}:{link}")
+        if (event["kind"] == "replay") != ("replay_of" in event):
+            raise ValueError(f"sample replay events need exactly one replay_of: {where}")
+        seen.add(event["id"])
+        last_day = event["day"]
+        rows.append(event)
+    return rows
+
+
+class SampleLedger:
+    """Independent double-entry and perpetual-stock model for sample packs."""
+
+    def __init__(self, pack: dict[str, Any]):
+        self.pack = pack
+        self.files = pack["files"]
+        self.gl: dict[str, Decimal] = {}
+        self.stock: dict[str, list[Any]] = {}
+        self.docs: dict[str, dict[str, Any]] = {}
+        self.masters: dict[str, set[str]] = {}
+        self.applied: dict[str, str] = {}
+        self.history: list[dict[str, Any]] = []
+        self.reviews: dict[str, bool] = {}
+        self.attention: set[tuple[str, str]] = set()
+        self.transactions: dict[tuple[str, str], Decimal] = {}
+        self.references: dict[tuple[str, str], Decimal] = {}
+        self.tax_invoices: dict[str, dict[str, Any]] = {}
+        self.blocked = 0
+        self.accounts = {row["Key"] for row in sample_csv(self.files["masters/accounts.csv"], "accounts")}
+        bom = sample_csv(self.files["masters/bom.csv"], "bom")
+        self.bom = {row["Component"]: int(row["Component Qty"]) for row in bom}
+
+    # -- primitives
+    def post(self, lines: list[tuple[str, Decimal]]) -> None:
+        if sum((amount for _, amount in lines), Decimal("0")) != 0:
+            raise ValueError(f"sample posting does not balance: {lines}")
+        for account, amount in lines:
+            if account not in self.accounts:
+                raise ValueError(f"sample posting uses an unknown account: {account}")
+            self.gl[account] = self.gl.get(account, Decimal("0")) + amount
+
+    def bal(self, account: str) -> Decimal:
+        return self.gl.get(account, Decimal("0"))
+
+    def stock_in(self, item: str, qty: int, value: Decimal) -> None:
+        current = self.stock.setdefault(item, [0, Decimal("0")])
+        current[0] += qty
+        current[1] += value
+
+    def stock_out(self, item: str, qty: int) -> Decimal:
+        current = self.stock.get(item, [0, Decimal("0")])
+        if qty <= 0 or current[0] < qty:
+            raise ValueError(f"sample stock would go negative for {item}")
+        value = (current[1] / current[0] * qty).quantize(CENT)
+        current[0] -= qty
+        current[1] -= value
+        return value
+
+    def require(self, kind: str, name: str) -> None:
+        if name not in self.masters.get(kind, set()):
+            raise ValueError(f"sample references unknown {kind}: {name}")
+
+    def doc(self, name: str, kind: str) -> dict[str, Any]:
+        found = self.docs.get(name)
+        if not found or found["kind"] != kind:
+            raise ValueError(f"sample references missing {kind}: {name}")
+        return found
+
+    def new_doc(self, name: str, **values: Any) -> dict[str, Any]:
+        if name in self.docs:
+            raise ValueError(f"sample document number reused: {name}")
+        self.docs[name] = values
+        return values
+
+    def open_review(self, review: str) -> None:
+        if review in self.reviews:
+            raise ValueError(f"sample review id reused: {review}")
+        self.reviews[review] = True
+
+    def reference(self, account: str, ref: str, amount: Decimal) -> None:
+        if (account, ref) in self.references:
+            raise ValueError(f"sample account reference reused: {ref}")
+        self.references[(account, ref)] = amount
+
+    # -- events
+    def apply(self, event: dict[str, Any]) -> None:
+        digest = hashlib.sha256(canonical({k: v for k, v in event.items() if k != "day"})).hexdigest()
+        if event["id"] in self.applied:
+            if self.applied[event["id"]] != digest:
+                raise ValueError(f"sample event {event['id']} resent with different content")
+            return
+        handler = getattr(self, "on_" + event["kind"])
+        handler(event, event["facts"])
+        self.applied[event["id"]] = digest
+        self.history.append(event)
+
+    def import_masters(self) -> int:
+        tables = {"customer": ("masters/customer.csv", "Customer Name"), "supplier": ("masters/supplier.csv", "Supplier Name"),
+                  "uom": ("masters/uom.csv", "UOM Name"), "item": ("masters/item.csv", "Item Code"),
+                  "price": ("masters/item-price.csv", "Item Code"), "warehouse": ("masters/warehouse.csv", "Warehouse Name"),
+                  "employee": ("masters/employee.csv", "Employee Name"), "bom": ("masters/bom.csv", "Item")}
+        created = 0
+        for kind, (path, column) in tables.items():
+            for row in sample_csv(self.files[path], path):
+                key = row[column] + ("@" + row["Price List"] if kind == "price" else "")
+                if key not in self.masters.setdefault(kind, set()):
+                    self.masters[kind].add(key)
+                    created += 1
+        return created
+
+    def on_masters_import(self, event: dict[str, Any], facts: dict[str, Any]) -> None:
+        created = self.import_masters()
+        if created != event["expect"].get("new_masters", created):
+            raise ValueError(f"sample masters created {created}, expected {event['expect']['new_masters']}")
+
+    def import_opening_base(self) -> None:
+        for row in sample_csv(self.files["opening/stock-reconciliation.csv"], "stock"):
+            key = "opening-stock:" + row["Item Code"] + "@" + row["Warehouse"]
+            if key in self.docs:
+                continue
+            self.require("item", row["Item Code"])
+            self.require("warehouse", row["Warehouse"])
+            qty, rate = sample_qty(int(row["Qty"])), sample_money(row["Valuation Rate"])
+            self.new_doc(key, kind="opening_stock")
+            self.stock_in(row["Item Code"], qty, rate * qty)
+            self.post([("stock", rate * qty), ("temporary_opening", -rate * qty)])
+        for index, row in enumerate(sample_csv(self.files["opening/opening-balances.csv"], "balances")):
+            key = f"opening-balance:{row['Account Key']}"
+            if key in self.docs:
+                continue
+            self.new_doc(key, kind="opening_balance")
+            amount = sample_money(row["Debit"]) - sample_money(row["Credit"])
+            self.post([(row["Account Key"], amount), (row["Against"], -amount)])
+
+    def import_opening_invoices(self, path: str) -> tuple[int, int, int]:
+        ok = failed = skipped = 0
+        for row in sample_csv(self.files[path], path):
+            number = row["Invoice Number"]
+            party_kind = {"Sales": "customer", "Purchase": "supplier"}[row["Invoice Type"]]
+            if number in self.docs:
+                skipped += 1
+                continue
+            if row["Party"] not in self.masters.get(party_kind, set()):
+                failed += 1
+                continue
+            amount = sample_money(row["Outstanding Amount"])
+            side = "receivable" if party_kind == "customer" else "payable"
+            self.new_doc(number, kind="opening_invoice", side=side, party=row["Party"], outstanding=amount,
+                         due_day=int(row["Due Day Offset"]))
+            sign = 1 if side == "receivable" else -1
+            self.post([(side, sign * amount), ("temporary_opening", -sign * amount)])
+            ok += 1
+        return ok, failed, skipped
+
+    def on_opening_import(self, event: dict[str, Any], facts: dict[str, Any]) -> None:
+        self.import_opening_base()
+        ok, failed, _ = self.import_opening_invoices(facts["invoices"])
+        if (ok, failed) != (event["expect"]["rows_ok"], event["expect"]["rows_failed"]):
+            raise ValueError("sample opening import row outcome differs from the bad-row drill")
+
+    def on_opening_resume(self, event: dict[str, Any], facts: dict[str, Any]) -> None:
+        ok, failed, skipped = self.import_opening_invoices(facts["invoices"])
+        if failed or (ok, skipped) != (event["expect"]["rows_new"], event["expect"]["rows_skipped_existing"]):
+            raise ValueError("sample opening resume duplicated or lost rows")
+
+    def on_opening_resubmit(self, event: dict[str, Any], facts: dict[str, Any]) -> None:
+        before = self.snapshot()
+        created = self.import_masters()
+        self.import_opening_base()
+        ok, failed, _ = self.import_opening_invoices("opening/opening-invoices.csv")
+        if created or ok or failed or self.snapshot() != before:
+            raise ValueError("sample opening resubmission created new records")
+        trial = sample_csv(self.files["opening/trial-balance.csv"], "trial")
+        if sum(sample_money(r["Debit"]) for r in trial) != sum(sample_money(r["Credit"]) for r in trial):
+            raise ValueError("sample opening trial balance does not balance")
+        for row in trial:
+            if self.bal(row["Account Key"]) != sample_money(row["Debit"]) - sample_money(row["Credit"]):
+                raise ValueError(f"sample opening differs from trial balance: {row['Account Key']}")
+
+    def on_purchase_order(self, event: dict[str, Any], facts: dict[str, Any]) -> None:
+        self.require("supplier", facts["party"])
+        lines = {}
+        for line in facts["lines"]:
+            self.require("item", line["item"])
+            lines[line["item"]] = {"qty": sample_qty(line["qty"]), "rate": sample_money(line["rate"]), "received": 0}
+        self.new_doc(facts["doc"], kind="purchase_order", party=facts["party"], lines=lines)
+
+    def on_purchase_receipt(self, event: dict[str, Any], facts: dict[str, Any]) -> None:
+        order = self.doc(facts["against"], "purchase_order")
+        self.require("warehouse", facts["warehouse"])
+        net, totals = Decimal("0"), {}
+        for line in facts["lines"]:
+            ordered = order["lines"][line["item"]]
+            qty = sample_qty(line["qty"])
+            totals[line["item"]] = totals.get(line["item"], 0) + qty
+            if (qty <= 0 or ordered["received"] + totals[line["item"]] > ordered["qty"]
+                    or sample_money(line["rate"]) != ordered["rate"]):
+                raise ValueError(f"sample receipt exceeds the order or changes its rate: {facts['doc']}")
+        for line in facts["lines"]:
+            ordered = order["lines"][line["item"]]
+            ordered["received"] += line["qty"]
+            value = ordered["rate"] * line["qty"]
+            net += value
+            self.stock_in(line["item"], line["qty"], value)
+        self.new_doc(facts["doc"], kind="purchase_receipt", against=facts["against"], net=net, billed=False)
+        self.post([("stock", net), ("received_not_billed", -net)])
+
+    def on_over_receipt_blocked(self, event: dict[str, Any], facts: dict[str, Any]) -> None:
+        line = self.doc(facts["against"], "purchase_order")["lines"][facts["item"]]
+        if line["received"] + sample_qty(facts["qty"]) <= line["qty"]:
+            raise ValueError("sample over-receipt drill would actually fit the order")
+        self.blocked += 1
+
+    def on_duplicate_evidence(self, event: dict[str, Any], facts: dict[str, Any]) -> None:
+        if facts["duplicate_of"] not in self.applied:
+            raise ValueError("sample duplicate points to an unknown event")
+
+    def on_conflict_review(self, event: dict[str, Any], facts: dict[str, Any]) -> None:
+        if facts["about"] not in self.applied or facts["claimed"] == facts["recorded"]:
+            raise ValueError("sample conflict review has no real conflict")
+        self.open_review(facts["review"])
+
+    def on_review_close(self, event: dict[str, Any], facts: dict[str, Any]) -> None:
+        if not self.reviews.get(facts["review"]):
+            raise ValueError(f"sample closes a review that is not open: {facts['review']}")
+        self.reviews[facts["review"]] = False
+
+    def on_purchase_invoice(self, event: dict[str, Any], facts: dict[str, Any]) -> None:
+        receipt = self.doc(facts["against"], "purchase_receipt")
+        net, tax = sample_money(facts["net"]), sample_money(facts["tax"])
+        if receipt["billed"] or net != receipt["net"] or tax != (net * Decimal("0.13")).quantize(CENT):
+            raise ValueError("sample purchase invoice does not match its receipt or sample tax rate")
+        receipt["billed"] = True
+        self.new_doc(facts["doc"], kind="purchase_invoice", side="payable", party=facts["party"], net=net, tax=tax,
+                     outstanding=net + tax)
+        self.post([("received_not_billed", net), ("input_tax", tax), ("payable", -(net + tax))])
+
+    def on_tax_invoice(self, event: dict[str, Any], facts: dict[str, Any]) -> None:
+        net, tax = sample_money(facts["net"]), sample_money(facts["tax"])
+        target = self.docs.get(facts["allocate_to"]) or {}
+        expected_kind = {"in": ("purchase_invoice",), "out": ("sales_invoice", "credit_note")}[facts["direction"]]
+        sign = -1 if target.get("kind") == "credit_note" else 1
+        if (target.get("kind") not in expected_kind or facts["number"] in self.tax_invoices
+                or net != sign * target["net"] or tax != sign * target["tax"]):
+            raise ValueError(f"sample tax invoice cannot be allocated: {facts['number']}")
+        self.tax_invoices[facts["number"]] = {"direction": facts["direction"], "total": net + tax,
+                                              "allocated_to": facts["allocate_to"]}
+
+    def on_payment(self, event: dict[str, Any], facts: dict[str, Any]) -> None:
+        target = self.docs.get(facts["against"]) or {}
+        amount = sample_money(facts["amount"])
+        side = "payable" if facts["direction"] == "pay" else "receivable"
+        if (target.get("side") != side or target["party"] != facts["party"] or amount <= 0
+                or amount > target["outstanding"] or facts["account"] not in ("bank", "wechat", "alipay")):
+            raise ValueError(f"sample payment cannot be allocated: {facts['doc']}")
+        target["outstanding"] -= amount
+        signed = -amount if side == "payable" else amount
+        self.new_doc(facts["doc"], kind="payment", party=facts["party"], account=facts["account"], amount=amount,
+                     against=facts["against"], day=event["day"], reference=facts["reference"])
+        self.reference(facts["account"], facts["reference"], signed)
+        if side == "payable":
+            self.post([("payable", amount), (facts["account"], -amount)])
+        else:
+            self.post([(facts["account"], amount), ("receivable", -amount)])
+
+    def on_repack(self, event: dict[str, Any], facts: dict[str, Any]) -> None:
+        produce = facts["produce"]
+        made = sample_qty(produce["qty"])
+        consumed = {line["item"]: sample_qty(line["qty"]) for line in facts["consume"]}
+        if consumed != {item: per * made for item, per in self.bom.items()}:
+            raise ValueError("sample repack does not follow the bill of materials")
+        value = sum((self.stock_out(item, qty) for item, qty in consumed.items()), Decimal("0"))
+        self.stock_in(produce["item"], made, value)
+        self.new_doc(facts["doc"], kind="repack", unit_cost=value / made)
+        self.post([("stock", value), ("stock", -value)])
+
+    def on_sales_order(self, event: dict[str, Any], facts: dict[str, Any]) -> None:
+        self.require("customer", facts["party"])
+        lines = {line["item"]: {"qty": sample_qty(line["qty"]), "rate": sample_money(line["rate"]), "delivered": 0}
+                 for line in facts["lines"]}
+        self.new_doc(facts["doc"], kind="sales_order", party=facts["party"], lines=lines)
+
+    def on_delivery_note(self, event: dict[str, Any], facts: dict[str, Any]) -> None:
+        order = self.doc(facts["against"], "sales_order")
+        cost, lines = Decimal("0"), {}
+        for line in facts["lines"]:
+            ordered = order["lines"][line["item"]]
+            qty = sample_qty(line["qty"])
+            if qty <= 0 or ordered["delivered"] + qty > ordered["qty"]:
+                raise ValueError("sample delivery exceeds its order")
+            ordered["delivered"] += qty
+            value = self.stock_out(line["item"], qty)
+            cost += value
+            lines[line["item"]] = {"qty": qty, "rate": value / qty, "returned": 0, "price": ordered["rate"]}
+        self.new_doc(facts["doc"], kind="delivery_note", against=facts["against"], lines=lines, billed=False)
+        self.post([("cost_of_sales", cost), ("stock", -cost)])
+
+    def on_sales_invoice(self, event: dict[str, Any], facts: dict[str, Any]) -> None:
+        note = self.doc(facts["against"], "delivery_note")
+        net, tax = sample_money(facts["net"]), sample_money(facts["tax"])
+        billable = sum((line["qty"] * line["price"] for line in note["lines"].values()), Decimal("0"))
+        if note["billed"] or net != billable or tax != (net * Decimal("0.13")).quantize(CENT):
+            raise ValueError("sample sales invoice does not match its delivery or sample tax rate")
+        note["billed"] = True
+        self.new_doc(facts["doc"], kind="sales_invoice", side="receivable", party=facts["party"], net=net, tax=tax,
+                     outstanding=net + tax, due_day=facts["due_day"], day=event["day"], delivery=facts["against"])
+        self.post([("receivable", net + tax), ("sales", -net), ("output_tax", -tax)])
+
+    def on_delivery_return(self, event: dict[str, Any], facts: dict[str, Any]) -> None:
+        line = self.doc(facts["return_against"], "delivery_note")["lines"][facts["item"]]
+        qty = sample_qty(facts["qty"])
+        if qty <= 0 or line["returned"] + qty > line["qty"]:
+            raise ValueError("sample return exceeds the original delivery")
+        line["returned"] += qty
+        value = (line["rate"] * qty).quantize(CENT)
+        self.stock_in(facts["item"], qty, value)
+        self.new_doc(facts["doc"], kind="delivery_return", against=facts["return_against"], qty=qty,
+                     price=line["price"], credited=False)
+        self.post([("stock", value), ("cost_of_sales", -value)])
+
+    def on_credit_note(self, event: dict[str, Any], facts: dict[str, Any]) -> None:
+        invoice = self.doc(facts["return_against"], "sales_invoice")
+        net, tax = sample_money(facts["net"]), sample_money(facts["tax"])
+        returns = [doc for doc in self.docs.values() if doc["kind"] == "delivery_return"
+                   and doc["against"] == invoice["delivery"] and not doc["credited"]]
+        if net != sum((doc["qty"] * doc["price"] for doc in returns), Decimal("0")) or not returns \
+                or tax != (net * Decimal("0.13")).quantize(CENT) or net + tax > invoice["outstanding"]:
+            raise ValueError("sample credit note does not match the physical return")
+        for doc in returns:
+            doc["credited"] = True
+        invoice["outstanding"] -= net + tax
+        self.new_doc(facts["doc"], kind="credit_note", party=invoice["party"], net=net, tax=tax,
+                     against=facts["return_against"], day=event["day"])
+        self.post([("sales", net), ("output_tax", tax), ("receivable", -(net + tax))])
+
+    def on_replay(self, event: dict[str, Any], facts: dict[str, Any]) -> None:
+        original = next(item for item in self.history if item["id"] == event["replay_of"])
+        if not set(event["parts"]) <= set(original["parts"]):
+            raise ValueError("sample replay carries sources that the original did not have")
+
+    def on_return_blocked(self, event: dict[str, Any], facts: dict[str, Any]) -> None:
+        line = self.doc(facts["return_against"], "delivery_note")["lines"][facts["item"]]
+        if line["returned"] + sample_qty(facts["qty"]) <= line["qty"]:
+            raise ValueError("sample over-return drill would actually fit the delivery")
+        self.open_review(facts["review"])
+
+    def statement_rows(self, path: str) -> list[dict[str, str]]:
+        if path.endswith(".xlsx"):
+            members = sample_check_zip(self.files[path], path)
+            ns = {"m": "http://schemas.openxmlformats.org/spreadsheetml/2006/main"}
+            sheet = ElementTree.fromstring(members["xl/worksheets/sheet1.xml"])
+            table = [["".join(cell.itertext()) for cell in row.findall("m:c", ns)]
+                     for row in sheet.findall(".//m:row", ns)]
+            return [dict(zip(table[0], row)) for row in table[1:]]
+        return sample_csv(self.files[path], path)
+
+    def on_statement_import(self, event: dict[str, Any], facts: dict[str, Any]) -> None:
+        account, new, pending = facts["account"], 0, 0
+        rows = self.statement_rows(facts["file"])
+        if account == "bank":
+            running = Decimal("10000.00")
+            for row in sorted(rows, key=lambda item: (int(item["日"]), item["交易号"])):
+                running += sample_money(row["金额"])
+                if running != sample_money(row["余额"]):
+                    raise ValueError("sample bank statement running balance is inconsistent")
+        for row in rows:
+            if row.get("状态", "成功") != "成功":
+                pending += 1
+                continue
+            key, amount = (account, row["交易号"]), sample_money(row["金额"])
+            if key in self.transactions:
+                if self.transactions[key] != amount:
+                    raise ValueError(f"sample statement row changed amount: {row['交易号']}")
+                continue
+            if self.references.get(key) != amount:
+                raise ValueError(f"sample statement row has no matching formal entry: {row['交易号']}")
+            self.transactions[key] = amount
+            new += 1
+        expected = event["expect"]
+        if new != expected.get("new_transactions", new) or pending != expected.get("pending_skipped", pending):
+            raise ValueError(f"sample statement import added {new} rows (pending {pending})")
+
+    def on_bank_charge(self, event: dict[str, Any], facts: dict[str, Any]) -> None:
+        amount = sample_money(facts["amount"])
+        self.new_doc(facts["doc"], kind="bank_charge")
+        self.reference(facts["account"], facts["reference"], -amount)
+        self.post([("bank_charges", amount), (facts["account"], -amount)])
+
+    def on_internal_transfer(self, event: dict[str, Any], facts: dict[str, Any]) -> None:
+        amount = sample_money(facts["amount"])
+        if self.bal(facts["from"]) < amount:
+            raise ValueError("sample internal transfer exceeds the source balance")
+        self.new_doc(facts["doc"], kind="internal_transfer")
+        self.reference(facts["from"], facts["references"][0], -amount)
+        self.reference(facts["to"], facts["references"][1], amount)
+        self.post([(facts["to"], amount), (facts["from"], -amount)])
+
+    def on_expense_submitted(self, event: dict[str, Any], facts: dict[str, Any]) -> None:
+        self.require("employee", facts["employee"])
+        self.open_review(facts["review"])
+        self.docs["claim:" + facts["review"]] = {"kind": "claim", "amount": sample_money(facts["amount"]),
+                                                  "account": facts["category"], "paid": False}
+
+    def on_expense_approved(self, event: dict[str, Any], facts: dict[str, Any]) -> None:
+        claim = self.doc("claim:" + facts["review"], "claim")
+        amount = sample_money(facts["amount"])
+        if claim["paid"] or amount != claim["amount"]:
+            raise ValueError("sample expense would be paid twice or with another amount")
+        self.on_review_close(event, facts)
+        claim["paid"] = True
+        self.new_doc(facts["journal"], kind="journal")
+        self.post([(claim["account"], amount), ("employee_payable", -amount)])
+        self.new_doc(facts["payment"], kind="employee_payment")
+        self.reference(facts["account"], facts["reference"], -amount)
+        self.post([("employee_payable", amount), (facts["account"], -amount)])
+
+    def on_work_note(self, event: dict[str, Any], facts: dict[str, Any]) -> None:
+        if re.search(r"\d+\.\d{2}", self.files[event["parts"][0]].decode("utf-8")):
+            raise ValueError("sample work note must carry no amounts")
+
+    def on_chat_recalled(self, event: dict[str, Any], facts: dict[str, Any]) -> None:
+        return None
+
+    def on_receipt_mismatch(self, event: dict[str, Any], facts: dict[str, Any]) -> None:
+        payment = self.doc(facts["claims"], "payment")
+        if sample_money(facts["claimed"]) == payment["amount"]:
+            raise ValueError("sample mismatch drill has no difference")
+        self.open_review(facts["review"])
+
+    def on_overdue_check(self, event: dict[str, Any], facts: dict[str, Any]) -> None:
+        for name, doc in self.docs.items():
+            if (doc["kind"] == "sales_invoice" and doc["party"] == facts["party"] and doc["outstanding"] > 0
+                    and event["day"] - doc["due_day"] > facts["threshold_days"]):
+                self.attention.add((facts["party"], name))
+
+    def on_ambiguous_purchase(self, event: dict[str, Any], facts: dict[str, Any]) -> None:
+        if len(set(facts["candidates"])) < 2:
+            raise ValueError("sample ambiguous purchase needs at least two candidates")
+        self.open_review(facts["review"])
+
+    def on_month_resend(self, event: dict[str, Any], facts: dict[str, Any]) -> None:
+        before = self.snapshot()
+        for previous in list(self.history):
+            self.apply(previous)
+        if self.snapshot() != before:
+            raise ValueError("sample month resend changed formal records")
+
+    def on_readback(self, event: dict[str, Any], facts: dict[str, Any]) -> None:
+        snap = self.snapshot()
+        if (snap["open_reviews"], snap["open_attention"]) != (event["expect"]["open_reviews"],
+                                                              event["expect"]["open_attention"]):
+            raise ValueError("sample readback counts differ")
+
+    # -- views
+    def snapshot(self) -> dict[str, Any]:
+        stock_value = sum((value for _, value in self.stock.values()), Decimal("0"))
+        purchase = sum((t["total"] for t in self.tax_invoices.values() if t["direction"] == "in"), Decimal("0"))
+        sales_tax = sum((t["total"] for t in self.tax_invoices.values() if t["direction"] == "out"), Decimal("0"))
+        txn = lambda name: str(self.bal(name).quantize(CENT))  # noqa: E731
+        neg = lambda name: str((-self.bal(name)).quantize(CENT))  # noqa: E731
+        return {
+            "bank": txn("bank"), "wechat": txn("wechat"), "alipay": txn("alipay"), "receivable": txn("receivable"),
+            "payable": neg("payable"), "stock_value": str(stock_value.quantize(CENT)),
+            "qty_a": self.stock.get("A", [0])[0], "qty_b": self.stock.get("B", [0])[0],
+            "qty_c": self.stock.get("C", [0])[0], "received_not_billed": neg("received_not_billed"),
+            "input_tax": txn("input_tax"), "output_tax": neg("output_tax"), "sales": neg("sales"),
+            "cost_of_sales": txn("cost_of_sales"), "office_expense": txn("office_expense"),
+            "bank_charges": txn("bank_charges"), "employee_payable": neg("employee_payable"),
+            "open_reviews": sum(self.reviews.values()), "open_attention": len(self.attention),
+            "account_transactions": len(self.transactions), "purchase_tax_invoices": str(purchase.quantize(CENT)),
+            "sales_tax_invoices_net": str(sales_tax.quantize(CENT)), "unallocated_tax_invoices": "0.00",
+        }
+
+    def day_end_checks(self, day: int) -> None:
+        if sum(self.gl.values(), Decimal("0")) != 0:
+            raise ValueError(f"sample day {day}: debits and credits differ")
+        stock_value = sum((value for _, value in self.stock.values()), Decimal("0"))
+        if stock_value != self.bal("stock") or any(qty < 0 for qty, _ in self.stock.values()):
+            raise ValueError(f"sample day {day}: stock ledger and general ledger differ")
+        if self.bal("temporary_opening") != 0:
+            raise ValueError(f"sample day {day}: temporary opening account is not cleared")
+        profit = -sum((self.bal(a) for a in ("sales", "cost_of_sales", "office_expense", "bank_charges")), Decimal("0"))
+        assets = sum((self.bal(a) for a in ("bank", "wechat", "alipay", "receivable", "stock", "input_tax")), Decimal("0"))
+        claims = -sum((self.bal(a) for a in ("payable", "output_tax", "received_not_billed", "employee_payable",
+                                             "equity")), Decimal("0")) + profit
+        if assets != claims:
+            raise ValueError(f"sample day {day}: assets {assets} differ from liabilities and equity {claims}")
+
+
+def sample_terms(control: dict[str, Any], name: str) -> Decimal:
+    total = sum((sample_money(term) for term in control["terms"]), Decimal("0"))
+    if total != sample_money(control["value"]):
+        raise ValueError(f"sample expected formula {name} does not add up")
+    return total
+
+
+def verify_sample_month(pack: dict[str, Any]) -> dict[str, Any]:
+    files = pack["files"]
+    daily = json.loads(files["expected/daily.json"])
+    columns = daily["columns"]
+    expected_rows = {row[0]: dict(zip(columns, row)) for row in daily["rows"]}
+    if sorted(expected_rows) != list(range(1, 31)):
+        raise ValueError("sample expected controls must cover days 1 to 30")
+    events = sample_events(pack, "events/events.jsonl")
+    if sorted({event["day"] for event in events}) != list(range(1, 31)):
+        raise ValueError("sample events must cover every day from 1 to 30")
+    ledger = SampleLedger(pack)
+    opening_cash = None
+    checked = []
+    for day in range(1, 31):
+        for event in (item for item in events if item["day"] == day):
+            ledger.apply(event)
+        ledger.day_end_checks(day)
+        snap = ledger.snapshot()
+        if opening_cash is None:
+            opening = dict(snap)
+            opening_cash = sum((sample_money(snap[k]) for k in ("bank", "wechat", "alipay")), Decimal("0"))
+        want = {key: value for key, value in expected_rows[day].items() if key != "day"}
+        if snap != want:
+            diff = {key: (snap[key], want[key]) for key in want if snap.get(key) != want[key]}
+            raise ValueError(f"sample day {day} differs from hand-calculated controls: {diff}")
+        checked.append(day)
+    final = ledger.snapshot()
+    before_second_pass = (final, len(ledger.docs), len(ledger.transactions), dict(ledger.reviews), set(ledger.attention))
+    for event in events:
+        ledger.apply(event)
+    after = (ledger.snapshot(), len(ledger.docs), len(ledger.transactions), dict(ledger.reviews), set(ledger.attention))
+    if after != before_second_pass:
+        raise ValueError("sample second full resend changed formal records")
+
+    period = json.loads(files["expected/period-end.json"])
+    controls = period["controls"]
+    for name, control in controls.items():
+        sample_terms(control, name)
+    m = lambda key: sample_money(final[key])  # noqa: E731
+    funds = m("bank") + m("wechat") + m("alipay")
+    profit = m("sales") - m("cost_of_sales") - m("office_expense") - m("bank_charges")
+    bridge = (profit + (sample_money(opening["receivable"]) - m("receivable"))
+              - (m("stock_value") - sample_money(opening["stock_value"])) + (m("payable") - sample_money(opening["payable"]))
+              - (m("input_tax") - m("output_tax")))
+    actual = {
+        "bank": m("bank"), "wechat": m("wechat"), "alipay": m("alipay"), "funds_total": funds,
+        "funds_increase": funds - opening_cash, "receivable": m("receivable"), "payable": m("payable"),
+        "sales_tax_invoices_net": m("sales_tax_invoices_net"), "purchase_tax_invoices": m("purchase_tax_invoices"),
+        "unallocated_tax_invoices": m("unallocated_tax_invoices"), "stock_value": m("stock_value"),
+        "sales_net": m("sales"), "cost_of_sales": m("cost_of_sales"), "gross_profit": m("sales") - m("cost_of_sales"),
+        "office_expense": m("office_expense"), "bank_charges": m("bank_charges"), "net_result": profit,
+        "input_tax": m("input_tax"), "output_tax": m("output_tax"),
+        "assets_side": funds + m("receivable") + m("stock_value") + m("input_tax"),
+        "liabilities_equity_side": m("payable") + m("output_tax") - ledger.bal("equity") + profit,
+        "cash_bridge": bridge,
+    }
+    if set(actual) != set(controls):
+        raise ValueError("sample period-end control names differ from the replay model")
+    for name, value in actual.items():
+        if value != sample_money(controls[name]["value"]):
+            raise ValueError(f"sample period-end {name}: replay {value} != expected {controls[name]['value']}")
+    if actual["assets_side"] != actual["liabilities_equity_side"] or actual["cash_bridge"] != actual["funds_increase"]:
+        raise ValueError("sample period-end identities do not hold")
+    for row in period["stock_detail"]:
+        qty, value = ledger.stock[row["item"]]
+        if qty != row["qty"] or value != sample_money(row["value"]) or sample_money(row["rate"]) * qty != value:
+            raise ValueError(f"sample stock detail differs for {row['item']}")
+    trace = customer_trace(ledger, period["customer_a_trace"]["party"])
+    want_trace = period["customer_a_trace"]
+    if ([(s["day"], s["kind"], s["amount"]) for s in trace["steps"]]
+            != [(s["day"], s["kind"], s["amount"]) for s in want_trace["steps"]] or trace["value"] != want_trace["value"]):
+        raise ValueError("sample customer trace differs from the hand-calculated 39 chain")
+    counts = period["counts"]
+    by_account = {name: sum(1 for account, _ in ledger.transactions if account == name) for name in ("bank", "wechat", "alipay")}
+    if ({"total": len(ledger.transactions), **by_account} != counts["account_transactions"]
+            or sum(ledger.reviews.values()) != counts["open_reviews"]["total"]
+            or len(ledger.attention) != counts["open_attention"]["total"]):
+        raise ValueError("sample period-end counts differ")
+    return {"ledger": ledger, "final": final, "days_checked": checked, "trace": trace,
+            "controls": {name: str(value) for name, value in actual.items()}, "events": len(events)}
+
+
+def customer_trace(ledger: SampleLedger, party: str) -> dict[str, Any]:
+    labels = {"bank": "bank_receipt", "wechat": "wechat_receipt", "alipay": "alipay_receipt"}
+    steps = []
+    for name, doc in ledger.docs.items():
+        if doc.get("party") != party:
+            continue
+        if doc["kind"] == "sales_invoice":
+            steps.append({"day": doc["day"], "kind": "sales_invoice", "amount": str(doc["net"] + doc["tax"]), "doc": name})
+        elif doc["kind"] == "credit_note":
+            steps.append({"day": doc["day"], "kind": "return_credit_note", "amount": str(-(doc["net"] + doc["tax"])),
+                          "doc": name})
+        elif doc["kind"] == "payment":
+            steps.append({"day": doc["day"], "kind": labels[doc["account"]], "amount": str(-doc["amount"]),
+                          "doc": name, "reference": doc["reference"]})
+    value = sum((sample_money(step["amount"]) for step in steps), Decimal("0"))
+    outstanding = sum((doc["outstanding"] for doc in ledger.docs.values()
+                       if doc.get("party") == party and doc["kind"] == "sales_invoice"), Decimal("0"))
+    if value != outstanding:
+        raise ValueError("sample customer trace does not equal the open receivable")
+    return {"party": party, "steps": steps, "value": str(value)}
+
+
+def verify_sample_variant(pack: dict[str, Any]) -> dict[str, Any]:
+    base = "variants/partial-receipt-25/"
+    expected = json.loads(pack["files"][base + "expected.json"])
+    events = sample_events(pack, base + "events.jsonl")
+    ledger = SampleLedger(pack)
+    ledger.import_masters()
+    steps = {step["event"]: step for step in expected["steps"]}
+    if [event["id"] for event in events] != [step["event"] for step in expected["steps"]]:
+        raise ValueError("sample partial-receipt variant events differ from its expected step list")
+    for event in events:
+        ledger.apply(event)
+        order = ledger.doc("PO-QYV-0001", "purchase_order")["lines"]["A"]
+        receipts = sum(1 for doc in ledger.docs.values() if doc["kind"] == "purchase_receipt")
+        got = {"event": event["id"], "ordered": order["qty"], "received": order["received"],
+               "remaining": order["qty"] - order["received"], "receipts": receipts, "blocked": ledger.blocked}
+        if got != steps[event["id"]]:
+            raise ValueError(f"sample partial-receipt variant differs at {event['id']}: {got}")
+    qty, value = ledger.stock["A"]
+    first = ledger.doc("PR-QYV-0001", "purchase_receipt")
+    if (qty != expected["final"]["qty_a"] or value != sample_money(expected["final"]["stock_value"])
+            or ledger.blocked != expected["steps"][-1]["blocked"] or first["net"] != Decimal("600.00")
+            or not expected["final"]["first_receipt_still_submitted"]):
+        raise ValueError("sample partial-receipt variant stock differs")
+    if ledger.bal("temporary_opening") or sum(ledger.gl.values(), Decimal("0")):
+        raise ValueError("sample partial-receipt variant does not balance")
+    return {"events": len(events), "final_qty_a": qty, "blocked": ledger.blocked}
+
+
+def sample_pack_pinned(pack: dict[str, Any]) -> bool:
+    """True when every pack file is the reviewed copy listed in install/CHECKSUMS.sha256."""
+    root = repository_root()
+    if not pack["root"].is_relative_to(root):
+        return False
+    prefix = pack["root"].relative_to(root).as_posix() + "/"
+    listed = {}
+    for line in (root / "install/CHECKSUMS.sha256").read_text(encoding="utf-8").splitlines():
+        digest, _, name = line.partition("  ")
+        if name.startswith(prefix):
+            listed[name[len(prefix):]] = digest
+    actual = {path: entry["sha256"] for path, entry in pack["entries"].items()}
+    actual["manifest.json"] = pack["manifest_sha256"]
+    return listed == actual
+
+
+def verify_sample_pack(pack_dir: Path, *, require_pinned: bool = False) -> dict[str, Any]:
+    pack = load_sample_pack(pack_dir)
+    pinned = sample_pack_pinned(pack)
+    if require_pinned and not pinned:
+        raise ValueError("only the reviewed sample pack pinned in install/CHECKSUMS.sha256 can be installed or exported")
+    month = verify_sample_month(pack)
+    variant = verify_sample_variant(pack)
+    return {
+        "status": "verified",
+        "pack_id": pack["manifest"]["pack_id"],
+        "pack_version": pack["manifest"]["pack_version"],
+        "manifest_sha256": pack["manifest_sha256"],
+        "files": len(pack["files"]),
+        "bytes": pack["bytes"],
+        "days_checked": len(month["days_checked"]),
+        "events": month["events"],
+        "controls": month["controls"],
+        "customer_trace": month["trace"],
+        "second_pass": "zero_change",
+        "variant_partial_receipt": variant,
+        "pinned_by_release_checksums": pinned,
+    }, pack, month
+
+
+# ------------------------------------------------------- isolated sample run
+def sample_project_name(sample_root: Path) -> str:
+    return "bizhub-" + hashlib.sha256(str(sample_root).encode()).hexdigest()[:12]
+
+
+def sample_guard(args: argparse.Namespace) -> tuple[Path, dict[str, Any] | None]:
+    """Fail closed before anything is written. Returns the sample root and any prior marker."""
+    if getattr(args, "volume", None):
+        raise RuntimeError("sample projects never mount customer or existing data volumes")
+    if getattr(args, "module", None):
+        raise RuntimeError("sample projects never load customer or private modules")
+    if getattr(args, "merge_company", None):
+        raise RuntimeError("sample projects never merge into an existing company")
+    if getattr(args, "secrets_from", None):
+        raise RuntimeError("sample projects never copy host or production secrets")
+    channels = [item.lower() for item in (getattr(args, "channel", None) or [])]
+    if any(item != "none" for item in channels):
+        raise RuntimeError("sample projects never connect real channels: " + ", ".join(sorted(set(channels) - {"none"})))
+    raw = Path(args.sample_root)
+    if not raw.is_absolute():
+        raise RuntimeError("sample root must be an absolute path")
+    sample_root = raw.resolve()
+    if sample_root == Path("/") or sample_root == ROOT or sample_root in ROOT.parents:
+        raise RuntimeError("sample root cannot be the active installation root")
+    for base in (ETC, DATA, BACKUPS, Path("/etc"), Path("/var"), Path("/usr"), Path("/root"), Path.home()):
+        for forbidden in {base, base.resolve()}:
+            if sample_root == forbidden or sample_root in forbidden.parents:
+                raise RuntimeError("sample root cannot contain or equal a system or installation directory")
+    if any(base in sample_root.parents or base.resolve() in sample_root.parents for base in (ETC, DATA, BACKUPS)):
+        raise RuntimeError("sample root cannot live inside an installation's config, data or backups")
+    if sample_root.is_symlink() or (sample_root.exists() and not sample_root.is_dir()):
+        raise RuntimeError("sample root must be a real directory")
+    marker = None
+    if sample_root.exists() and any(sample_root.iterdir()):
+        # A marker alone is forgeable; only a completed sample install of this
+        # project is recognized. Anything else (pre-seeded config or secrets,
+        # half-finished runs, other projects) needs a new empty directory.
+        marker_path = sample_root / SAMPLE_MARKER
+        state = sample_root / "var/lib/bizhub/install-state.json"
+        if not marker_path.is_file() or marker_path.is_symlink():
+            raise RuntimeError("sample root already holds a non-sample project; choose a new empty directory")
+        marker = json.loads(marker_path.read_text(encoding="utf-8"))
+        if marker.get("compose_project") != sample_project_name(sample_root) or marker.get("synthetic") is not True:
+            raise RuntimeError("sample root marker does not belong to this disposable sample project")
+        data = json.loads(state.read_text(encoding="utf-8")) if state.is_file() and not state.is_symlink() else {}
+        if (data.get("mode") != "sample" or data.get("status") != "installed"
+                or data.get("company_profile", {}).get("profile_id") != "qingyu-sample"
+                or data.get("instance", {}).get("compose_project") != marker["compose_project"]
+                or data.get("plan_hash") != marker.get("inner_plan_hash")):
+            raise RuntimeError("sample root points at an existing non-sample or unfinished site; use a new empty directory")
+    return sample_root, marker
+
+
+def sample_host_collisions(project: str) -> list[str]:
+    """Container names are fixed; any existing BizHub stack or leftover volume collides with a sample project."""
+    found = []
+    if Path("/var/lib/bizhub/install-state.json").exists():
+        found.append("/var/lib/bizhub/install-state.json")
+    containers = run(["docker", "ps", "-a", "--format", "{{.Names}}"], check=False)
+    volumes = run(["docker", "volume", "ls", "--format", "{{.Name}}"], check=False)
+    if containers.returncode != 0 or volumes.returncode != 0:
+        raise RuntimeError("cannot list Docker containers and volumes; refusing to start a sample project")
+    found.extend(name for name in containers.stdout.split() if name.startswith("bizhub-"))
+    found.extend(name for name in volumes.stdout.split() if name.startswith(("bizhub_", f"{project}_")))
+    return found
+
+
+def sample_company(pack: dict[str, Any]) -> dict[str, Any]:
+    company = json.loads(pack["files"]["masters/company.json"])
+    return {"legal_name": company["company_name"], "display_name": "青屿样板商贸", "brand_mark": company["abbr"],
+            "timezone": company["timezone"], "currency": company["default_currency"]}
+
+
+def make_sample_plan(args: argparse.Namespace) -> dict[str, Any]:
+    sample_root, marker = sample_guard(args)
+    report, pack, _ = verify_sample_pack(args.pack, require_pinned=True)
+    if marker and marker.get("pack_manifest_sha256") != report["manifest_sha256"]:
+        raise RuntimeError("sample root was created for a different sample pack")
+    project = sample_project_name(sample_root)
+    plan = {
+        "contract": SAMPLE_PLAN_CONTRACT,
+        "operation": "sample_init",
+        "installer_version": VERSION,
+        "application_sha256": application_digest(),
+        "target_fingerprint": target_fingerprint(),
+        "pack": {"id": report["pack_id"], "version": report["pack_version"],
+                 "manifest_sha256": report["manifest_sha256"], "path": str(pack["root"])},
+        "sample_root": str(sample_root),
+        "compose_project": project,
+        "images": dict(PINNED_IMAGES),
+        "image_bundles": {key: dict(value) for key, value in IMAGE_BUNDLES.items()},
+        "volumes": f"new empty Docker volumes named {project}_* only",
+        "company": sample_company(pack),
+        "access": {"mode": "loopback", "bind_address": "127.0.0.1", "port": args.port},
+        "worker": "off",
+        "cloud_duty": "off",
+        "channels": [],
+        "modules": [],
+        "secrets": "generated fresh inside the sample root; nothing copied from the host",
+        "data": "synthetic sample pack only; the ledger starts empty and is filled through the normal intake path",
+        "next_steps": [
+            "installer completes the five onboarding steps and opening checks on the empty sample site",
+            "sample operator feeds events day by day through the same intake, preview, confirm and readback path",
+            "compare each day with expected/daily.json and the period end with expected/period-end.json",
+        ],
+    }
+    plan["plan_hash"] = plan_hash(plan)
+    return plan
+
+
+def sample_child_env(sample_root: Path) -> dict[str, str]:
+    env = {"PATH": os.environ.get("PATH", "/usr/sbin:/usr/bin:/sbin:/bin"), "LANG": "C.UTF-8",
+           "BIZHUBCTL_ROOT": str(sample_root)}
+    if os.environ.get("BIZHUB_ALLOW_UNRELEASED_COMMIT") == "1":
+        env["BIZHUB_ALLOW_UNRELEASED_COMMIT"] = "1"
+    return env
+
+
+def sample_init(args: argparse.Namespace) -> dict[str, Any]:
+    plan = make_sample_plan(args)
+    if not args.approve:
+        if args.output:
+            args.output.write_bytes(canonical(plan) + b"\n")
+        return {"status": "planned", "plan_hash": plan["plan_hash"], "plan": plan,
+                "approve": "rerun with --approve <plan_hash> on a disposable host as root"}
+    if not secrets.compare_digest(args.approve, plan["plan_hash"]):
+        raise RuntimeError("sample plan approval did not match")
+    if os.geteuid() != 0:
+        raise RuntimeError("root required")
+    if any(os.environ.get(key) for key in ("DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CONFIG")):
+        raise RuntimeError("sample projects use only the local default Docker daemon; unset DOCKER_HOST/CONTEXT/CONFIG")
+    sample_root = Path(plan["sample_root"])
+    if sample_root.exists() and any(sample_root.iterdir()):
+        marker = json.loads((sample_root / SAMPLE_MARKER).read_text(encoding="utf-8"))
+        if marker.get("plan_hash") != plan["plan_hash"]:
+            raise RuntimeError("sample root was installed from a different approved plan; use a new empty directory")
+        return {"status": "sample_already_installed", "plan_hash": plan["plan_hash"],
+                "compose_project": plan["compose_project"], "sample_root": str(sample_root),
+                "next_step": "run bizhubctl status with BIZHUBCTL_ROOT set to the sample root to check its containers"}
+    if sample_root.exists():
+        info = sample_root.lstat()
+        if sample_root.is_symlink() or info.st_uid != 0 or info.st_mode & 0o022:
+            raise RuntimeError("existing empty sample root must be root-owned and not group or world writable")
+    collisions = sample_host_collisions(plan["compose_project"])
+    if collisions:
+        raise RuntimeError("host already has BizHub state or containers; sample projects need a disposable host: "
+                           + ", ".join(collisions[:5]))
+    if not sample_root.exists():
+        sample_root.parent.mkdir(mode=0o750, parents=True, exist_ok=True)
+        sample_root.mkdir(mode=0o750)
+    marker = {"synthetic": True, "compose_project": plan["compose_project"], "plan_hash": plan["plan_hash"],
+              "pack_manifest_sha256": plan["pack"]["manifest_sha256"], "created_at": now()}
+    write_secure(sample_root / SAMPLE_MARKER, canonical(marker) + b"\n")
+    company = plan["company"]
+    inner_plan = sample_root / "sample-install-plan.json"
+    command = [sys.executable, str(repository_root() / "bizhubctl")]
+    env = sample_child_env(sample_root)
+    planned = subprocess.run([*command, "plan", "--access", "loopback", "--bind-address", "127.0.0.1",
+                              "--port", str(plan["access"]["port"]), "--profile-id", "qingyu-sample",
+                              "--legal-name", company["legal_name"], "--display-name", company["display_name"],
+                              "--brand-mark", company["brand_mark"], "--timezone", company["timezone"],
+                              "--currency", company["currency"], "--admin-username", "sample-operator",
+                              "--worker", "off", "--output", str(inner_plan)],
+                             env=env, text=True, capture_output=True, check=True)
+    inner_hash = json.loads(planned.stdout)["plan"]["plan_hash"]
+    loaded = json.loads(inner_plan.read_text(encoding="utf-8"))
+    instance = loaded["instance"]
+    if (loaded["images"] != plan["images"] or instance["compose_project"] != plan["compose_project"]
+            or instance["worker"] != "off" or instance["cloud_duty"] != "off"
+            or instance.get("access") != "loopback" or instance.get("bind_address") != "127.0.0.1"
+            or loaded.get("company_profile", {}).get("profile_id") != "qingyu-sample"
+            or loaded.get("target", {}).get("fingerprint") != plan["target_fingerprint"]):
+        raise RuntimeError("inner sample install plan escaped the approved isolation")
+    marker["inner_plan_hash"] = inner_hash
+    write_secure(sample_root / SAMPLE_MARKER, canonical(marker) + b"\n")
+    # stdin stays interactive for the TTY password prompt (getpass uses the terminal); stdout is
+    # captured so this command still prints exactly one JSON result.
+    installed = subprocess.run([*command, "install", "--plan", str(inner_plan), "--approve", inner_hash], env=env,
+                               check=True, stdout=subprocess.PIPE, text=True)
+    inner = json.loads(installed.stdout or "{}")
+    return {"status": "sample_installed", "plan_hash": plan["plan_hash"], "compose_project": plan["compose_project"],
+            "sample_root": str(sample_root), "inner_plan_hash": inner_hash, "inner_status": inner.get("status"),
+            "next_steps": plan["next_steps"]}
+
+
+# --------------------------------------------------- public try bundle export
+TRY_FORBIDDEN_KEYS = {"tool_calls", "tool_trace", "tools", "session", "sessions", "secret", "secrets", "token",
+                      "password", "api_key", "apikey", "prompt", "prompts", "log", "logs", "backup", "cookie",
+                      "transcript", "html", "script", "url", "href", "src"}
+TRY_SCHEMA: dict[str, Any] = {
+    "schema": str, "badge": str, "notice": str, "company": str, "period": str, "currency": str,
+    "numbers": [{"key": str, "label": str, "value": "money", "detail": [{"label": str, "value": "money"}]}],
+    "trace": {"title": str, "party": str, "result": "money",
+              "steps": [{"id": str, "day": int, "label": str, "amount": "money", "effect": str, "note": str,
+                         "image": "image_or_null", "missing_image_reason": "str_or_null"}]},
+    "distinguish": [{"step": str, "label": str}],
+    "review_sample": {"id": str, "title": str, "image": "image_or_null", "effect": str,
+                      "options": [{"id": str, "label": str}]},
+    "replies": [{"id": str, "text": str}],
+    "images": [{"id": str, "file": str, "sha256": str, "bytes": int, "width": int, "height": int, "alt": str}],
+}
+
+
+def try_check_value(value: Any, schema: Any, where: str) -> None:
+    if isinstance(schema, dict):
+        if not isinstance(value, dict):
+            raise ValueError(f"try bundle field must be an object: {where}")
+        for key in value:
+            if key.lower() in TRY_FORBIDDEN_KEYS:
+                raise ValueError(f"try bundle carries a forbidden field: {where}.{key}")
+        if set(value) != set(schema):
+            raise ValueError(f"try bundle has unknown or missing fields at {where}: "
+                             f"{sorted(set(value) ^ set(schema))}")
+        for key, item in schema.items():
+            try_check_value(value[key], item, f"{where}.{key}")
+    elif isinstance(schema, list):
+        if not isinstance(value, list) or len(value) > 64:
+            raise ValueError(f"try bundle list is invalid: {where}")
+        for index, item in enumerate(value):
+            try_check_value(item, schema[0], f"{where}[{index}]")
+    elif schema is int:
+        if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= 10_000_000:
+            raise ValueError(f"try bundle integer is invalid: {where}")
+    elif schema == "money":
+        if not isinstance(value, str) or not re.fullmatch(r"-?\d{1,9}\.\d{2}", value):
+            raise ValueError(f"try bundle amount is invalid: {where}")
+    elif schema in ("image_or_null", "str_or_null") and value is None:
+        return
+    else:
+        if not isinstance(value, str) or not 1 <= len(value) <= 200:
+            raise ValueError(f"try bundle text is invalid: {where}")
+        if re.search(r"[<>]|&#|&[a-z]+;|\\u00", value) or any(ord(ch) < 32 for ch in value):
+            raise ValueError(f"try bundle text contains markup or control characters: {where}")
+        sample_scan_text(value, where)
+
+
+def validate_try_bundle(data: Any) -> None:
+    try_check_value(data, TRY_SCHEMA, "try")
+    if data["schema"] != TRY_BUNDLE_SCHEMA:
+        raise ValueError("try bundle schema is not supported")
+    images = {item["id"] for item in data["images"]}
+    for item in data["images"]:
+        if not re.fullmatch(r"images/[a-z0-9-]{1,48}\.(?:png|jpg)", item["file"]) or not re.fullmatch(r"[0-9a-f]{64}", item["sha256"]):
+            raise ValueError("try bundle image entry is invalid")
+    for ref in [*(step["image"] for step in data["trace"]["steps"]), data["review_sample"]["image"]]:
+        if ref is not None and ref not in images:
+            raise ValueError(f"try bundle references an unknown image: {ref}")
+    total = sum((sample_money(step["amount"]) for step in data["trace"]["steps"]), Decimal("0"))
+    if total != sample_money(data["trace"]["result"]):
+        raise ValueError("try bundle trace does not add up")
+
+
+def gzip_size(raw: bytes) -> int:
+    return len(gzip.compress(raw, compresslevel=9, mtime=0))
+
+
+def build_try_bundle(report: dict[str, Any], pack: dict[str, Any], month: dict[str, Any]) -> tuple[dict[str, Any], dict[str, bytes]]:
+    final, ledger = month["final"], month["ledger"]
+    public = {path for path, entry in pack["entries"].items() if entry.get("public_image")}
+    image_for = {"PE-QY-0004": "evidence/d17-bank-receipt.png", "PE-QY-0005": "evidence/d18-wechat-receipt.png",
+                 "SI-QY-0001": "evidence/d12-signoff.jpg", "SI-QY-0002": "evidence/d14-return.jpg"}
+    images: dict[str, bytes] = {}
+    image_rows = []
+
+    def add_image(path: str, alt: str) -> str:
+        if path not in public:
+            raise ValueError(f"try bundle image is not a public synthetic sample image: {path}")
+        stripped = strip_image_metadata(pack["files"][path])
+        name = Path(path).stem
+        ident = "img-" + name
+        if ident not in {row["id"] for row in image_rows}:
+            width, height = image_size(stripped)
+            images[f"images/{name}{Path(path).suffix}"] = stripped
+            image_rows.append({"id": ident, "file": f"images/{name}{Path(path).suffix}",
+                               "sha256": hashlib.sha256(stripped).hexdigest(), "bytes": len(stripped),
+                               "width": width, "height": height, "alt": alt})
+        return ident
+
+    labels = {"sales_invoice": ("销售发票", "应收增加，货已发出"),
+              "return_credit_note": ("退货冲减 226", "贷项冲原发票：退回 2 套入库，应收和销项同时减少，没有收钱"),
+              "bank_receipt": ("银行收款", "银行到账，冲减应收"),
+              "wechat_receipt": ("微信收款 226", "微信钱包到账，冲减应收，库存不动"),
+              "alipay_receipt": ("支付宝收款", "支付宝钱包到账，冲减应收")}
+    steps = []
+    for index, step in enumerate(month["trace"]["steps"], 1):
+        title, note = labels[step["kind"]]
+        path = image_for.get(step["doc"])
+        steps.append({"id": f"s{index}", "day": step["day"], "label": f"{title}（{step['doc']}）",
+                      "amount": step["amount"], "effect": "add" if step["amount"][0] != "-" else "subtract",
+                      "note": note, "image": add_image(path, f"{title}合成原件") if path else None,
+                      "missing_image_reason": None if path else "原件是资金明细表格，没有图片"})
+    review_image = add_image("evidence/d29-blurry-purchase.jpg", "模糊零件采购合成原件")
+    stock = ledger.stock
+    data = {
+        "schema": TRY_BUNDLE_SCHEMA,
+        "badge": "样板回放",
+        "notice": pack["manifest"]["label"],
+        "company": pack["manifest"]["company"],
+        "period": "示例财年 4 月 · 第 30 日",
+        "currency": pack["manifest"]["anchors"]["currency"],
+        "numbers": [
+            {"key": "funds", "label": "账上资金", "value": month["controls"]["funds_total"],
+             "detail": [{"label": "银行", "value": final["bank"]}, {"label": "微信钱包", "value": final["wechat"]},
+                        {"label": "支付宝钱包", "value": final["alipay"]}]},
+            {"key": "receivable", "label": "客户还欠", "value": final["receivable"],
+             "detail": [{"label": "未分配税票", "value": final["unallocated_tax_invoices"]}]},
+            {"key": "payable", "label": "还欠供方", "value": final["payable"], "detail": []},
+            {"key": "stock", "label": "库存占款", "value": final["stock_value"],
+             "detail": [{"label": f"{item} 在库 {stock[item][0]}", "value": str(stock[item][1].quantize(CENT))}
+                        for item in sorted(stock)]},
+            {"key": "sales", "label": "本月净销售", "value": final["sales"],
+             "detail": [{"label": "销售成本", "value": final["cost_of_sales"]},
+                        {"label": "毛利", "value": month["controls"]["gross_profit"]}]},
+        ],
+        "trace": {"title": "看这 39 元怎么来的", "party": month["trace"]["party"], "result": month["trace"]["value"],
+                  "steps": steps},
+        "distinguish": [
+            {"step": "s2", "label": "这笔 226 是退货冲减：退回货物、冲减发票，没有收到钱"},
+            {"step": "s4", "label": "这笔 226 是微信收款：钱到了微信钱包，货物不动"},
+        ],
+        "review_sample": {"id": "R-05", "title": "这张模糊的采购图对应哪一个？", "image": review_image,
+                          "effect": "你的选择只影响本页，不写入任何账本",
+                          "options": [{"id": "c1", "label": "B 接头（PO-QY-0001 第 2 行）"},
+                                      {"id": "c2", "label": "B 接头（新建采购候选）"}]},
+        "replies": [
+            {"id": "r1", "text": "这是虚构的样板企业回放，数字都能点进原单和合成原件。"},
+            {"id": "r2", "text": "两件待审：301 元错回单和模糊采购；一件关注：客户甲 39 元逾期。"},
+        ],
+        "images": image_rows,
+    }
+    validate_try_bundle(data)
+    return data, images
+
+
+def validate_try_bundle_dir(output: Path) -> dict[str, Any]:
+    allowed = {"try-data.json", "bundle-manifest.json"}
+    data = json.loads((output / "try-data.json").read_bytes())
+    validate_try_bundle(data)
+    images = {item["file"]: item for item in data["images"]}
+    found = set()
+    for item in output.rglob("*"):
+        relative = item.relative_to(output).as_posix()
+        if item.is_symlink():
+            raise ValueError(f"try bundle contains a symlink: {relative}")
+        if item.is_file():
+            found.add(relative)
+            if relative not in allowed and relative not in images:
+                raise ValueError(f"try bundle contains an unlisted file: {relative}")
+    if found != allowed | set(images):
+        raise ValueError("try bundle files differ from its data")
+    image_bytes = 0
+    for name, entry in images.items():
+        raw = (output / name).read_bytes()
+        image_bytes += len(raw)
+        if hashlib.sha256(raw).hexdigest() != entry["sha256"] or not image_metadata_free(raw):
+            raise ValueError(f"try bundle image is altered or still carries metadata: {name}")
+    raw = (output / "try-data.json").read_bytes()
+    data_gzip = gzip_size(raw)
+    first_screen = data_gzip  # first screen loads data only; images are fetched on demand
+    if data_gzip > TRY_DATA_GZIP_LIMIT or first_screen > TRY_FIRST_SCREEN_GZIP_LIMIT or image_bytes > TRY_IMAGES_LIMIT:
+        raise ValueError("try bundle exceeds its transfer budget")
+    manifest = json.loads((output / "bundle-manifest.json").read_bytes())
+    listed = {row["path"]: row["sha256"] for row in manifest["files"]}
+    actual = {name: hashlib.sha256((output / name).read_bytes()).hexdigest() for name in found - {"bundle-manifest.json"}}
+    if listed != actual:
+        raise ValueError("try bundle manifest differs from its files")
+    return {"data_gzip_bytes": data_gzip, "first_screen_gzip_bytes": first_screen, "image_bytes": image_bytes,
+            "files": len(found)}
+
+
+def export_try_bundle(args: argparse.Namespace) -> dict[str, Any]:
+    output = Path(args.output)
+    if output.is_symlink() or (output.exists() and (not output.is_dir() or any(output.iterdir()))):
+        raise RuntimeError("try bundle output must be a new or empty directory")
+    report, pack, month = verify_sample_pack(args.pack, require_pinned=True)
+    data, images = build_try_bundle(report, pack, month)
+    raw = json.dumps(data, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode() + b"\n"
+    if gzip_size(raw) > TRY_DATA_GZIP_LIMIT:
+        raise RuntimeError("try bundle data exceeds 250 KiB gzip")
+    output.mkdir(parents=True, exist_ok=True)
+    (output / "images").mkdir(exist_ok=True)
+    (output / "try-data.json").write_bytes(raw)
+    for name, content in images.items():
+        (output / name).write_bytes(content)
+    files = [{"path": name, "sha256": hashlib.sha256((output / name).read_bytes()).hexdigest()}
+             for name in sorted(["try-data.json", *images])]
+    manifest = {"schema": "bizhub.try-bundle-manifest.v1", "source_pack": {
+        "id": report["pack_id"], "version": report["pack_version"], "manifest_sha256": report["manifest_sha256"]},
+        "files": files}
+    (output / "bundle-manifest.json").write_bytes(canonical(manifest) + b"\n")
+    sizes = validate_try_bundle_dir(output)
+    return {"status": "exported", "output": str(output.resolve()), **sizes,
+            "data_gzip_kib": round(sizes["data_gzip_bytes"] / 1024, 2), "source_pack": manifest["source_pack"]}
+
+
+def sample_command(args: argparse.Namespace) -> dict[str, Any]:
+    if args.sample_command == "verify-pack":
+        return verify_sample_pack(args.pack)[0]
+    if args.sample_command == "init":
+        return sample_init(args)
+    return export_try_bundle(args)
+
+
 def parser() -> argparse.ArgumentParser:
     root = argparse.ArgumentParser(prog="bizhubctl", description="BizHub single-instance ERPNext + Generic BOS installer")
     root.add_argument("--version", action="version", version=VERSION)
@@ -2486,6 +4005,24 @@ def parser() -> argparse.ArgumentParser:
     uninstall_parser = commands.add_parser("uninstall")
     uninstall_parser.add_argument("--retain-data", action="store_true", default=True)
     uninstall_parser.add_argument("--approve")
+    sample = commands.add_parser("sample", help="fictional sample packs: verify, isolated init, public try bundle")
+    sample_commands = sample.add_subparsers(dest="sample_command", required=True)
+    verify_pack = sample_commands.add_parser("verify-pack")
+    verify_pack.add_argument("--pack", type=Path, required=True)
+    sample_init_parser = sample_commands.add_parser("init")
+    sample_init_parser.add_argument("--pack", type=Path, required=True)
+    sample_init_parser.add_argument("--sample-root", required=True)
+    sample_init_parser.add_argument("--port", type=int, default=8080, choices=range(1024, 65536), metavar="PORT")
+    sample_init_parser.add_argument("--output", type=Path)
+    sample_init_parser.add_argument("--approve")
+    # Always refused: accepted only so an attempt fails loudly instead of being ignored.
+    for refused in ("--volume", "--module", "--channel"):
+        sample_init_parser.add_argument(refused, action="append", help=argparse.SUPPRESS)
+    sample_init_parser.add_argument("--merge-company", help=argparse.SUPPRESS)
+    sample_init_parser.add_argument("--secrets-from", help=argparse.SUPPRESS)
+    export = sample_commands.add_parser("export-try-bundle")
+    export.add_argument("--pack", type=Path, required=True)
+    export.add_argument("--output", type=Path, required=True)
     return root
 
 
@@ -2533,6 +4070,8 @@ def main() -> None:
             result = update_instance(args)
         elif args.command == "rollback":
             result = rollback_instance(args)
+        elif args.command == "sample":
+            result = sample_command(args)
         else:
             result = uninstall(args)
         emit(result)
