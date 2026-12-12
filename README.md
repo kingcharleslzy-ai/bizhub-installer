@@ -245,6 +245,12 @@ purge command.
 See [operations](docs/operations.md) for update, rollback, restore, private
 derived-image, and uninstall procedures.
 
+### Optional cloud duty (off by default, requires a newer runtime than preview.2)
+
+1. **Model API** — Stop any local duty schedule. Set a model key such as `DEEPSEEK_API_KEY` in the target's root-only `/etc/bizhub/secrets.env` and add `--cloud-duty` to `bizhubctl plan` (defaults to `agno_api`).
+2. **External CLI** — Use `--cloud-duty acp_cli` with a trusted, authenticated executable in the pinned image. Set `BIZHUB_CLOUD_DUTY_ACP_COMMAND` (default `codex-acp`) and optional non-secret `BIZHUB_CLOUD_DUTY_ACP_ARGS` in the same file before planning. Changes require a new plan.
+3. **Apply and check** — Approve the exact plan hash for `install` or `update`, then check `bizhubctl status` and `verify`. Use `restart --approve CURRENT_PLAN_HASH` after rotating credentials. Updates preserve the track unless you plan and apply `--cloud-duty off`.
+
 ## Data and adapters
 
 The current common-artifact preview accepts typed master-data, inventory,

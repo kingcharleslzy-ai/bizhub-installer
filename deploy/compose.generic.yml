@@ -228,6 +228,9 @@ services:
       BIZHUB_LEGACY_SQLITE_ENABLED: "0"
       BIZHUB_RUN_BACKGROUND_LOOPS: "0"
       BIZHUB_DEPLOY_ROOT: /var/lib/bizhub-runtime
+      BIZHUB_CLOUD_DUTY_DESK_ENABLED: ${BIZHUB_CLOUD_DUTY_DESK_ENABLED:-0}
+      BIZHUB_DUTY_DESK_TRACK: ${BIZHUB_DUTY_DESK_TRACK:-agno_api}
+      BIZHUB_CLOUD_DUTY_STATUS_PATH: /run/cloud-duty/cloud_duty_worker_status.json
       BIZHUB_APP_TITLE: ${BIZHUB_APP_TITLE:-BizHub BOS}
       SECRET_KEY: ${SECRET_KEY:?}
       ERPNEXT_BASE_URL: http://erp-frontend:8080
@@ -241,6 +244,86 @@ services:
       - erp-frontend
     volumes:
       - runtime-data:/var/lib/bizhub-runtime
+      - type: volume
+        source: cloud-duty-state
+        target: /run/cloud-duty
+        read_only: true
+        volume:
+          nocopy: true
+
+  cloud-duty:
+    profiles: ["cloud-duty"]
+    image: ${BIZHUB_RUNTIME_IMAGE}
+    container_name: bizhub-cloud-duty
+    entrypoint: ["sh", "-ec", 'rm -f "$${BIZHUB_CLOUD_DUTY_STATUS_PATH}" && exec "$$@"', "--"]
+    command: ["python", "-m", "backend.worker_main", "--role", "cloud_duty_desk"]
+    networks: [bizhub_net]
+    depends_on: [erp-frontend, bizhub-runtime]
+    restart: unless-stopped
+    user: "10001:10001"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 768m
+    cpus: 1
+    pids_limit: 128
+    environment:
+      BIZHUB_RUNTIME_PROFILE_ID: generic
+      APP_MODE: live
+      BIZHUB_LEGACY_SQLITE_ENABLED: "0"
+      BIZHUB_RUN_BACKGROUND_LOOPS: "0"
+      BIZHUB_DEPLOY_ROOT: /var/lib/bizhub-runtime
+      HOME: /var/lib/bizhub-runtime/runtime
+      SECRET_KEY: ${BIZHUB_DUTY_SECRET_KEY:-}
+      ERPNEXT_BASE_URL: http://erp-frontend:8080
+      ERPNEXT_SITE: ${ERPNEXT_SITE:?}
+      ERPNEXT_COMPANY: ${ERPNEXT_COMPANY:?}
+      ERPNEXT_API_TOKEN: ${ERPNEXT_READER_AGENT_API_TOKEN:-}
+      ERPNEXT_READER_AGENT_API_TOKEN: ${ERPNEXT_READER_AGENT_API_TOKEN:-}
+      ERPNEXT_DIRECTOR_AGENT_API_TOKEN: ${ERPNEXT_READER_AGENT_API_TOKEN:-}
+      ERPNEXT_READONLY_DB_URL: ${ERPNEXT_READONLY_DB_URL:-}
+      BIZHUB_CLOUD_DUTY_DESK_ENABLED: ${BIZHUB_CLOUD_DUTY_DESK_ENABLED:-0}
+      BIZHUB_DUTY_DESK_TRACK: ${BIZHUB_DUTY_DESK_TRACK:-agno_api}
+      BIZHUB_CLOUD_DUTY_INTERVAL_SECONDS: ${BIZHUB_CLOUD_DUTY_INTERVAL_SECONDS:-120}
+      BIZHUB_CLOUD_DUTY_IDLE_PATROL_SECONDS: ${BIZHUB_CLOUD_DUTY_IDLE_PATROL_SECONDS:-1800}
+      BIZHUB_CLOUD_DUTY_WORKSPACE_DIR: /tmp/bizhub-cloud-duty-sandbox
+      BIZHUB_CLOUD_DUTY_STATUS_PATH: /var/lib/bizhub-runtime/state/cloud_duty_worker_status.json
+      BIZHUB_CLOUD_DUTY_TIMEOUT_SECONDS: ${BIZHUB_CLOUD_DUTY_TIMEOUT_SECONDS:-600}
+      BIZHUB_CLOUD_DUTY_ACP_COMMAND: ${BIZHUB_CLOUD_DUTY_ACP_COMMAND:-codex-acp}
+      BIZHUB_CLOUD_DUTY_ACP_ARGS: ${BIZHUB_CLOUD_DUTY_ACP_ARGS:-}
+      BIZHUB_CLOUD_DUTY_ACP_TIMEOUT_SECONDS: ${BIZHUB_CLOUD_DUTY_ACP_TIMEOUT_SECONDS:-600}
+      BIZHUB_CLOUD_DUTY_LEVEL2_AUTO_FIX_ENABLED: "0"
+      DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
+      KIMI_CODE_API_KEY: ${KIMI_CODE_API_KEY:-}
+      DASHSCOPE_API_KEY: ${DASHSCOPE_API_KEY:-}
+      SUPERVISOR_CLIPROXY_BASE_URL: ${SUPERVISOR_CLIPROXY_BASE_URL:-}
+      SUPERVISOR_CLIPROXY_API_KEY: ${SUPERVISOR_CLIPROXY_API_KEY:-}
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,noexec,size=128m,mode=1777
+    volumes:
+      - cloud-duty-sandbox:/var/lib/bizhub-runtime
+      - cloud-duty-state:/var/lib/bizhub-runtime/state
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - |
+          import datetime, json, os, sys, time
+          with open(os.environ["BIZHUB_CLOUD_DUTY_STATUS_PATH"]) as f:
+              d = json.load(f)
+          probe = datetime.datetime.fromisoformat(d["last_probe_at"]).timestamp()
+          failures = int(d["consecutive_failures"])
+          expired = bool(d["auth_expired"])
+          print(json.dumps(dict(probe=probe, failures=failures, expired=expired, track=os.environ["BIZHUB_DUTY_DESK_TRACK"])))
+          ok = (d["enabled"] is True and d["track"] == os.environ["BIZHUB_DUTY_DESK_TRACK"]
+                and d["status"] in ("ok", "idle", "idle_patrol_checked")
+                and not expired and failures == 0 and 0 <= time.time() - probe < 900)
+          sys.exit(0 if ok else 1)
+      interval: 30s
+      timeout: 5s
+      start_period: 30s
+      retries: 2
 
   bizhub-edge:
     image: ${BIZHUB_EDGE_IMAGE}
@@ -267,6 +350,8 @@ volumes:
   sites:
   logs:
   runtime-data:
+  cloud-duty-sandbox:
+  cloud-duty-state:
 
 networks:
   bizhub_net:
