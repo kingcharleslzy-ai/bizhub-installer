@@ -520,7 +520,9 @@ def bootstrap_site(spec: dict[str, str]) -> dict[str, object]:
     inner_script = r"""
 import json, os, sys
 import frappe
+from frappe.core.doctype.system_settings.system_settings import clear_system_settings_cache
 from frappe.utils.password import update_password
+from frappe.utils.scheduler import enable_scheduler, is_scheduler_inactive
 
 payload = json.loads(sys.stdin.read())
 site = payload["site"]
@@ -626,7 +628,15 @@ try:
         admin_doc.save(ignore_permissions=True)
 
     frappe.db.set_single_value("System Settings", "enable_mcp", 1)
+    # Data Import checks the site setting even when bench schedule is running.
+    if not frappe.conf.pause_scheduler:
+        enable_scheduler()
     frappe.db.commit()
+    if not frappe.conf.pause_scheduler:
+        frappe.clear_document_cache("System Settings", "System Settings")
+        clear_system_settings_cache()
+        if is_scheduler_inactive():
+            raise RuntimeError("site scheduler is inactive after setup")
     print(json.dumps({
         "status": "ok",
         "site": site,

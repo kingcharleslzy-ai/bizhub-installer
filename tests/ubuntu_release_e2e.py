@@ -313,6 +313,27 @@ def verify_generic_surface(cli, repo: Path, api: ErpApi) -> dict:
     }
 
 
+def verify_scheduler_import(api: ErpApi) -> None:
+    assert api.get_doc("System Settings", "System Settings")["enable_scheduler"] == 1
+    source = api.create_doc("File", {
+        "file_name": "brands.csv", "is_private": 1, "decode": 1,
+        "content": base64.b64encode(b"Brand Name,Description\nSample Brand,Imported by worker\n").decode(),
+    })
+    job = api.create_doc("Data Import", {
+        "reference_doctype": "Brand", "import_type": "Insert New Records", "import_file": source["file_url"],
+    })
+    result = api.call("/api/method/frappe.core.doctype.data_import.data_import.form_start_import",
+                      {"data_import": job["name"]})
+    assert result["message"]
+    deadline = time.monotonic() + 90
+    while (status := api.get_doc("Data Import", job["name"])["status"]) in ("Pending", "In Progress"):
+        assert time.monotonic() < deadline, f"Data Import stuck in {status}"
+        time.sleep(1)
+    assert status == "Success", status
+    assert api.get_doc("Brand", "Sample Brand")["description"] == "Imported by worker"
+    print("new site scheduler enabled, Data Import succeeded and Brand read back", flush=True)
+
+
 def run_nine_step_business_flow(api: ErpApi, site: str, company: str, abbr: str) -> dict:
     today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
 
@@ -897,6 +918,9 @@ frappe.destroy()
             else:
                 raise AssertionError("injected failure unexpectedly succeeded")
             assert restore.call_count == int(case == "clean")
+            if case == "clean":
+                assert cli.current_state()["status"] != "restricted"
+                print("automatic recovery verified settings_digest with scheduler enabled", flush=True)
         if case != "clean":
             assert cli.current_state()["status"] == "restricted" and not cli.container_running("bizhub-edge")
             cli.resume(previous)
@@ -945,6 +969,7 @@ def main() -> None:
     with sample_edge() as base:
         api = ErpApi(base, admin_user, password)
         surface = verify_generic_surface(cli, args.repo.resolve(), api)
+        verify_scheduler_import(api)
         flow = run_nine_step_business_flow(api, site, company, abbr)
         assigned = check_scopes(cli, api, site, company, flow, args.instance_url)
         with tempfile.TemporaryDirectory() as tmp:
@@ -1117,6 +1142,10 @@ with sqlite3.connect(root/'supervisor_team.db') as db:
     for name in ("ERPNEXT_TASK_API_TOKEN", "ERPNEXT_READER_AGENT_API_TOKEN", "ERPNEXT_INGRESS_API_TOKEN", "ERPNEXT_API_TOKEN"):
         assert previous_tokens[name] != new_tokens[name]
     cli.COMPOSE_PROJECT = recovery_plan["instance"]["compose_project"]
+    config = json.loads(cli.site_config(recovery_plan).read_bytes())
+    assert config["pause_scheduler"] == config["mute_emails"] == 1
+    assert not cli.container_running("bizhub-erp-scheduler")
+    print("disaster recovery kept scheduler paused and emails muted", flush=True)
     assert cli.runtime_snapshot() == volumes
     assert query_ledger_and_stock(site, company) == ledger
     with sample_edge() as base:
