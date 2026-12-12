@@ -538,6 +538,9 @@ try:
     if not frappe.db.exists("Company", payload["legal_name"]):
         from erpnext.accounts.doctype.account.chart_of_accounts.chart_of_accounts import get_charts_for_country
         from erpnext.setup.setup_wizard.setup_wizard import setup_complete
+        from frappe.desk.page.setup_wizard.install_fixtures import update_genders
+        # ERPNext's programmatic company setup skips Frappe's Gender fixtures.
+        update_genders()
         charts = get_charts_for_country(payload["country"]) or ["Standard"]
         chart_name = "Standard" if "Standard" in charts else charts[0]
         admin_email = f"{payload['admin_username']}@{site}" if "@" not in payload["admin_username"] else payload["admin_username"]
