@@ -1,0 +1,13 @@
+{
+  "schema": "bizhub.sample-expected-variant.v1",
+  "method": "hand_calculated; separate blank sample scenario, never mixed into the monthly 11,377 controls",
+  "scenario": "one-line purchase order of 25 A, received 20 then 5, a third receipt of 1 is blocked",
+  "steps": [
+    {"event": "v-01", "ordered": 25, "received": 0, "remaining": 25, "receipts": 0, "blocked": 0},
+    {"event": "v-02", "ordered": 25, "received": 20, "remaining": 5, "receipts": 1, "blocked": 0},
+    {"event": "v-03", "ordered": 25, "received": 20, "remaining": 5, "receipts": 1, "blocked": 0},
+    {"event": "v-04", "ordered": 25, "received": 25, "remaining": 0, "receipts": 2, "blocked": 0},
+    {"event": "v-05", "ordered": 25, "received": 25, "remaining": 0, "receipts": 2, "blocked": 1}
+  ],
+  "final": {"qty_a": 25, "stock_value": "750.00", "first_receipt_still_submitted": true}
+}

@@ -1,0 +1,17 @@
+Key,Account Name,Account Type,Root Type
+bank,样板银行存款 - QY,Bank,Asset
+wechat,微信钱包 - QY,Bank,Asset
+alipay,支付宝钱包 - QY,Bank,Asset
+receivable,应收账款 - QY,Receivable,Asset
+payable,应付账款 - QY,Payable,Liability
+stock,库存商品 - QY,Stock,Asset
+received_not_billed,收货暂估 - QY,Stock Received But Not Billed,Liability
+input_tax,进项税额 - QY,Tax,Asset
+output_tax,销项税额 - QY,Tax,Liability
+equity,期初权益 - QY,Equity,Equity
+temporary_opening,期初暂记 - QY,Temporary,Asset
+sales,主营业务收入 - QY,Income Account,Income
+cost_of_sales,主营业务成本 - QY,Cost of Goods Sold,Expense
+office_expense,办公费 - QY,Expense Account,Expense
+bank_charges,手续费 - QY,Expense Account,Expense
+employee_payable,员工往来 - QY,Payable,Liability

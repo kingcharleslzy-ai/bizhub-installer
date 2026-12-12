@@ -1,0 +1,57 @@
+%PDF-1.4
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [3 0 R] /Count 1 >>
+endobj
+3 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 420 842] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>
+endobj
+4 0 obj
+<< /Length 411 >>
+stream
+BT
+/F1 16 Tf
+40 790 Td
+<90018D275355FF0890AE4EF600200050004400460020526F672CFF09> Tj
+/F1 12 Tf
+0 -22 Td
+<4F9B65B9FF1A6837677F914D4EF65382> Tj
+0 -22 Td
+<5BF95E948BA2535500200050004F002D00510059002D0030003000300031> Tj
+0 -22 Td
+<004100204E3B4EF600205B9E900100200032003000204E2A> Tj
+0 -22 Td
+<0042002063A5593400205B9E900100200034003000204E2A> Tj
+0 -22 Td
+<> Tj
+0 -22 Td
+<865A67846837672CFF0C4E0D53EF62A59500> Tj
+ET
+endstream
+endobj
+5 0 obj
+<< /Type /Font /Subtype /Type0 /BaseFont /STSong-Light /Encoding /UniGB-UCS2-H /DescendantFonts [6 0 R] >>
+endobj
+6 0 obj
+<< /Type /Font /Subtype /CIDFontType0 /BaseFont /STSong-Light /CIDSystemInfo << /Registry (Adobe) /Ordering (GB1) /Supplement 2 >> /FontDescriptor 7 0 R >>
+endobj
+7 0 obj
+<< /Type /FontDescriptor /FontName /STSong-Light /Flags 6 /FontBBox [-25 -254 1000 880] /ItalicAngle 0 /Ascent 880 /Descent -120 /CapHeight 880 /StemV 93 >>
+endobj
+xref
+0 8
+0000000000 65535 f 
+0000000009 00000 n 
+0000000058 00000 n 
+0000000115 00000 n 
+0000000241 00000 n 
+0000000703 00000 n 
+0000000825 00000 n 
+0000000996 00000 n 
+trailer
+<< /Size 8 /Root 1 0 R >>
+startxref
+1168
+%%EOF

@@ -1,0 +1,3 @@
+Invoice Type,Party Type,Party,Invoice Number,Outstanding Amount,Due Day Offset
+Sales,Customer,样板门店乙,OPEN-AR-0001,500.00,-5
+Purchase,Supplier,样板配件厂,OPEN-AP-0001,300.00,5

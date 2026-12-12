@@ -28,7 +28,7 @@ def test_cli_has_only_bounded_lifecycle_commands():
     choices = cli.parser()._subparsers._group_actions[0].choices
     assert set(choices) == {
         "preflight", "plan", "install", "verify", "status", "backup",
-        "restore", "update", "rollback", "restart", "uninstall",
+        "restore", "update", "rollback", "restart", "uninstall", "sample",
     }
     assert "purge" not in choices
 
