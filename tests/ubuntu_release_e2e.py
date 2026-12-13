@@ -101,10 +101,17 @@ class ErpApi:
     def __init__(self, base: str, username: str, password: str):
         self.base = base.rstrip("/")
         self.opener = build_opener(HTTPCookieProcessor(http.cookiejar.CookieJar()))
+        self.csrf_token = ""
         self.login(username, password)
 
     def login(self, username: str, password: str) -> dict:
-        return self.call("/api/method/login", {"usr": username, "pwd": password})
+        result = self.call("/api/method/login", {"usr": username, "pwd": password})
+        # Sessions on the reviewed generic ERP image require Frappe's CSRF token on
+        # writes; take it from the image's own desktop boot, as the web client does.
+        boot = self.call("/api/method/bizhub_erp.api.desktop_boot", expected=None)
+        if isinstance(boot, dict) and isinstance(boot.get("message"), dict):
+            self.csrf_token = boot["message"].get("csrf_token") or ""
+        return result
 
     def get_text(self, path: str, expected: int = 200) -> str:
         req = Request(self.base + path, method="GET")
@@ -125,7 +132,7 @@ class ErpApi:
         payload: dict | None = None,
         *,
         method: str | None = None,
-        expected: int = 200,
+        expected: int | None = 200,
     ):
         body = json.dumps(payload).encode("utf-8") if payload is not None else None
         req_method = method or ("POST" if body is not None else "GET")
@@ -134,6 +141,8 @@ class ErpApi:
         if body is not None:
             req.add_header("Content-Type", "application/json")
             req.add_header("X-BizHub-Request", "1")
+            if self.csrf_token:
+                req.add_header("X-Frappe-CSRF-Token", self.csrf_token)
         try:
             with self.opener.open(req, timeout=30) as resp:
                 status = resp.status
@@ -145,9 +154,9 @@ class ErpApi:
             parsed = json.loads(raw)
         except ValueError:
             parsed = raw
-        if status != expected:
+        if expected is not None and status != expected:
             raise AssertionError(f"{req_method} {path}: expected {expected}, got {status}: {str(parsed)[:1500]}")
-        return parsed
+        return parsed if expected is not None or status == 200 else None
 
     def create_doc(self, doctype: str, data: dict) -> dict:
         return self.call(f"/api/resource/{quote(doctype, safe='')}", data)["data"]
