@@ -39,7 +39,7 @@ services:
     networks:
       - bizhub_net
     restart: unless-stopped
-    mem_limit: 256m
+    mem_limit: 128m
     pids_limit: 128
     volumes:
       - redis-queue-data:/data
@@ -129,7 +129,7 @@ services:
     networks:
       - bizhub_net
     restart: unless-stopped
-    mem_limit: 512m
+    mem_limit: 256m
     pids_limit: 128
     command:
       - node
@@ -175,7 +175,7 @@ services:
     networks:
       - bizhub_net
     restart: unless-stopped
-    mem_limit: 512m
+    mem_limit: 256m
     pids_limit: 128
     command:
       - bench
@@ -194,7 +194,7 @@ services:
     networks:
       - bizhub_net
     restart: unless-stopped
-    mem_limit: 256m
+    mem_limit: 128m
     pids_limit: 128
     command:
       - nginx-entrypoint.sh
@@ -390,7 +390,7 @@ services:
       - bizhub_net
       - public
     restart: unless-stopped
-    mem_limit: 256m
+    mem_limit: 192m
     pids_limit: 128
     environment:
       EDGE_PORT: "127.0.0.1:8080"
