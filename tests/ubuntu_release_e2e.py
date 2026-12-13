@@ -141,8 +141,8 @@ class ErpApi:
         if body is not None:
             req.add_header("Content-Type", "application/json")
             req.add_header("X-BizHub-Request", "1")
-            if self.csrf_token:
-                req.add_header("X-Frappe-CSRF-Token", self.csrf_token)
+        if self.csrf_token and req_method != "GET":
+            req.add_header("X-Frappe-CSRF-Token", self.csrf_token)
         try:
             with self.opener.open(req, timeout=30) as resp:
                 status = resp.status
@@ -720,10 +720,11 @@ def synthetic_task_backend(cli, site):
 
 
 def check_scopes(cli, api, site, company, flow, public, *, recovered=False):
-    if not recovered:
-        api.create_doc("Company", {"company_name": "Other Synthetic Company", "abbr": "OTH",
-                                   "country": "United States", "default_currency": "USD",
-                                   "create_chart_of_accounts_based_on": "Standard Template", "chart_of_accounts": "Standard"})
+    # The second company exists only while its denials are checked: the generic
+    # runtime serves one company per instance and refuses when it sees two.
+    api.create_doc("Company", {"company_name": "Other Synthetic Company", "abbr": "OTH",
+                               "country": "United States", "default_currency": "USD",
+                               "create_chart_of_accounts_based_on": "Standard Template", "chart_of_accounts": "Standard"})
     assert api.get_doc("Company", "Other Synthetic Company")["name"] == "Other Synthetic Company"
     before = query_ledger_and_stock(site, company)
     name = flow["documents"]["production_stock_entry"]
@@ -800,6 +801,8 @@ def check_scopes(cli, api, site, company, flow, public, *, recovered=False):
                 run(cli.compose_cmd("stop", "bizhub-edge"))
                 raise AssertionError(f"{endpoint} did not deny {tool} on permission grounds ({code})")
         print(f"{endpoint}: authenticated tool checks + company and six operation denials passed", flush=True)
+    api.call("/api/resource/Company/" + quote("Other Synthetic Company", safe=""), method="DELETE", expected=None)
+    assert [row["name"] for row in api.list_docs("Company")] == [company]
     assert api.get_doc("Stock Entry", name) == original
     assert query_ledger_and_stock(site, company) == before
     if recovered:
