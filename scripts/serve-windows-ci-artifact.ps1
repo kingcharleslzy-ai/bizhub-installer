@@ -21,7 +21,7 @@ try {
     $reader = [IO.StreamReader]::new($manifest, [Text.Encoding]::UTF8, $true, 4096, $true)
     try { $data = $reader.ReadToEnd() | ConvertFrom-Json }
     finally { $reader.Dispose() }
-    $identity = @{schema_version='bizhub.ci-record.v1'; repository='kingcharleslzy-ai/bizhub-installer'; commit=$commit; run_id=$runId; attempt=$attempt; name=$name}
+    $identity = @{schema_version='bizhub.ci-record.v1'; repository='kingcharleslzy-ai/bizhub-bos'; commit=$commit; run_id=$runId; attempt=$attempt; name=$name}
     foreach ($key in $identity.Keys) {
         if ($data.$key -cne $identity[$key]) { throw "ci_record_identity_mismatch:$key" }
     }

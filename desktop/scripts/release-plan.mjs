@@ -60,7 +60,7 @@ async function localRecord(root, options, prefix) {
   }
   const record = await readJson(manifestPath);
   if (record.schema_version !== "bizhub.ci-record.v1"
-    || record.repository !== (process.env.GITHUB_REPOSITORY || "kingcharleslzy-ai/bizhub-installer")
+    || record.repository !== (process.env.GITHUB_REPOSITORY || "kingcharleslzy-ai/bizhub-bos")
     || record.commit !== options.commit || record.run_id !== options.source_run_id
     || record.attempt !== options[`${prefix}_record_attempt`]
     || record.name !== options[`${prefix}_record_name`]
@@ -133,7 +133,7 @@ async function build(options) {
 
   const plan = {
     schema_version: "bizhub.desktop-release-plan.v3",
-    repository: process.env.GITHUB_REPOSITORY || "kingcharleslzy-ai/bizhub-installer",
+    repository: process.env.GITHUB_REPOSITORY || "kingcharleslzy-ai/bizhub-bos",
     source_run: {
       attempt: Number(options.source_run_attempt),
       commit: options.commit,

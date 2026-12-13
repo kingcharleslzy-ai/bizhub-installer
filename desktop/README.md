@@ -1,6 +1,7 @@
 # BizHub Desktop (Pure Cloud Workspace Shell)
 
-This directory contains the customer-neutral Electron desktop shell for BizHub BOS.
+This directory contains the customer-neutral Electron desktop shell for BizHub BOS
+(Chinese brand: 必知 · BizHub BOS; the installed app and icon name stay `BizHub BOS`).
 One login form connects users to their signed cloud enterprise Workspace:
 
 ```text

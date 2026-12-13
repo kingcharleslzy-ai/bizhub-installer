@@ -30,11 +30,11 @@ class AndroidSelfUpdater(private val activity: Activity) {
 
     companion object {
         private const val RELEASES_API =
-            "https://api.github.com/repos/kingcharleslzy-ai/bizhub-installer/releases?per_page=20"
+            "https://api.github.com/repos/kingcharleslzy-ai/bizhub-bos/releases?per_page=20"
         private const val TAG_PREFIX = "android-v"
         private const val MANIFEST_NAME = "android-update.json"
         private const val MANIFEST_SCHEMA = "bizhub.android-update.v1"
-        private const val ALLOWED_API_PREFIX = "https://api.github.com/repos/kingcharleslzy-ai/bizhub-installer/releases/assets/"
+        private const val ALLOWED_API_PREFIX = "https://api.github.com/repos/kingcharleslzy-ai/bizhub-bos/releases/assets/"
         private const val MAX_APK_BYTES = 200L * 1024 * 1024
         private const val CHECK_INTERVAL_MS = 6L * 60 * 60 * 1000
         private const val PREFS = "bizhub_self_update"

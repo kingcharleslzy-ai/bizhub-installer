@@ -7,7 +7,7 @@ $savedEnvironment = @{}
 foreach ($name in @('GITHUB_REPOSITORY','GITHUB_RUN_ID','GITHUB_RUN_ATTEMPT','BIZHUB_WINDOWS_EXPECTED_THUMBPRINT','RUNNER_ENVIRONMENT')) {
     $savedEnvironment[$name] = [Environment]::GetEnvironmentVariable($name)
 }
-$env:GITHUB_REPOSITORY = 'kingcharleslzy-ai/bizhub-installer'
+$env:GITHUB_REPOSITORY = 'kingcharleslzy-ai/bizhub-bos'
 $env:GITHUB_RUN_ID = '123'
 $env:GITHUB_RUN_ATTEMPT = '1'
 $env:BIZHUB_WINDOWS_EXPECTED_THUMBPRINT = ''

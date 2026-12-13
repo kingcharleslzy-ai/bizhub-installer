@@ -424,10 +424,10 @@ def test_plan_hash_detects_any_change():
 
 
 @pytest.mark.parametrize("remote", [
-    "https://github.com/kingcharleslzy-ai/bizhub-installer",
-    "https://github.com/kingcharleslzy-ai/bizhub-installer.git",
-    "git@github.com:kingcharleslzy-ai/bizhub-installer",
-    "git@github.com:kingcharleslzy-ai/bizhub-installer.git",
+    "https://github.com/kingcharleslzy-ai/bizhub-bos",
+    "https://github.com/kingcharleslzy-ai/bizhub-bos.git",
+    "git@github.com:kingcharleslzy-ai/bizhub-bos",
+    "git@github.com:kingcharleslzy-ai/bizhub-bos.git",
 ])
 def test_source_identity_accepts_only_canonical_equivalent_remotes(monkeypatch, remote):
     cli = load_cli()
@@ -455,7 +455,7 @@ def test_source_identity_rejects_lookalike_repository(monkeypatch):
         ("rev-parse", "HEAD"): "a" * 40,
         ("status", "--porcelain"): "",
         ("tag", "--points-at", "HEAD"): f"v{cli.VERSION}",
-        ("remote", "get-url", "origin"): "https://github.com/attacker/bizhub-installer.git",
+        ("remote", "get-url", "origin"): "https://github.com/attacker/bizhub-bos.git",
     }[args])
     with pytest.raises(RuntimeError):
         cli.source_identity()

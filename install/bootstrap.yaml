@@ -2,8 +2,8 @@ schema_version: bizhub.public_bootstrap.v2
 status: implementation_preview
 
 repository:
-  id: github://kingcharleslzy-ai/bizhub-installer
-  url: https://github.com/kingcharleslzy-ai/bizhub-installer
+  id: github://kingcharleslzy-ai/bizhub-bos
+  url: https://github.com/kingcharleslzy-ai/bizhub-bos
   release_tag: v0.8.0-preview.3
   checksums_path: install/CHECKSUMS.sha256
 
@@ -33,7 +33,7 @@ container_images:
   redis: redis:6.2-alpine@sha256:3f9c6e23ed6bea3b41d0ef709fc164c1a0b7c00d5a21a60e0e9c33ada5496881
 
 agent_host_setup:
-  marketplace_source: kingcharleslzy-ai/bizhub-installer
+  marketplace_source: kingcharleslzy-ai/bizhub-bos
   marketplace_name: bizhub-public
   plugin_selector: bizhub-core@bizhub-public
   required_ref: verified_40_character_release_commit

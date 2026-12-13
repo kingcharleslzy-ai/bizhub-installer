@@ -5,8 +5,8 @@
   "author": {
     "name": "kingcharleslzy-ai"
   },
-  "homepage": "https://github.com/kingcharleslzy-ai/bizhub-installer",
-  "repository": "https://github.com/kingcharleslzy-ai/bizhub-installer",
+  "homepage": "https://github.com/kingcharleslzy-ai/bizhub-bos",
+  "repository": "https://github.com/kingcharleslzy-ai/bizhub-bos",
   "license": "MIT",
   "keywords": ["bizhub", "bootstrap", "erpnext", "mcp", "agent"],
   "skills": "./skills/",
@@ -17,7 +17,7 @@
     "developerName": "kingcharleslzy-ai",
     "category": "Productivity",
     "capabilities": ["Deployment guidance", "Instance health", "Preview-gated business actions"],
-    "websiteURL": "https://github.com/kingcharleslzy-ai/bizhub-installer",
+    "websiteURL": "https://github.com/kingcharleslzy-ai/bizhub-bos",
     "defaultPrompt": [
       "Guide me through a verified BizHub installation from this fixed release."
     ]

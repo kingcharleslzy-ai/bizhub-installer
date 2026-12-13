@@ -15,7 +15,7 @@ test("builds one release-bound manifest for both native installers", async () =>
     await writeFile(windowsPath, "windows");
     const manifest = await createUpdateManifest({
       version: "0.1.1",
-      repository: "kingcharleslzy-ai/bizhub-installer",
+      repository: "kingcharleslzy-ai/bizhub-bos",
       tag: "desktop-v0.1.1-internal.7",
       macosPath,
       windowsPath,

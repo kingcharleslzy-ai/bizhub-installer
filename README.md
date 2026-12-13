@@ -1,37 +1,51 @@
-# BizHub BOS
+# 必知 · BizHub BOS
 
-BizHub BOS（商业操作系统）是面向小微和中小企业的数字化与 AI 经营系统。
-本仓库是它的公开安装器：**一家公司一套，装在你自己的机器上**，由 WorkBuddy
-或其他 AI 助手按固定版本一步步带你装好。每套包含：
+**面向中小企业的 AI 经营操作系统（Business Operating System）。**
+一家公司一套，装在你自己的机器上；账本用 ERPNext 官方复式记账，AI 只读同一本账、
+同一批原单回答问题，任何正式写入都要你先看预览、再批准、最后回读核对。
 
-- 一套独立的 ERPNext 复式记账账本（MariaDB 11.8 数据库）；
-- 一个通用业务与 AI 运行服务（通用版配置，不含任何企业私有代码）；
-- 一个预先构建好的网页入口，内置电脑网页版和手机网页版。
+[在线试用](https://qilinshuzhi.com/bizhub/try) ·
+[让 AI 帮你装](#让-ai-助手帮你装) ·
+[硬件与安全底线](#硬件与安全底线) ·
+[文档导航](#文档导航) ·
+[English summary](#english-summary)
 
-全部组件来自固定摘要的公开容器镜像，目标机器上不编译前端、不装 Node/Vite。
+## 它能帮你做什么
 
-English summary: see [English summary](#english-summary) at the end.
-
-## 通用版能做什么
-
-- **独立账本**：每家公司一套 ERPNext + MariaDB 11.8，数据只存在你自己的机器上。
-- **电脑端和手机端**：内置电脑网页版和液态玻璃风格的手机网页版，浏览器直接打开，不用另建前端。
-- **五步开箱**：系统内向导带你确认公司主体、配置大模型钥匙和收件渠道、选择新开账或导入老账；老账支持按官方模板导入六类主档与期初。
-- **进销存**：收货、发货、退货全流程，库存按四种状态分开管理。
-- **老板看板**：老板最关心的五个数，每个数都能按期间一路追溯到原始单据。
-- **发票**：解析数电票，并与采购单、销售单自动配对。
-- **资金对账**：银行、微信、支付宝三个渠道对账，自动识别手续费和账户之间的划转。
-- **费用报销**：不需要单独的人事模块也能提交和审核报销。
-- **收件**：原生 IMAP 邮箱收件，以及企业微信、飞书、钉钉收件，都不需要公网域名。
-- **升级、回退和备份**：升级保留现有账本，可回退到兼容的上一版程序；`restic` 加密异地备份，并能在另一台干净机器上做恢复演练。
+| 能力 | 你得到什么 |
+| --- | --- |
+| **经营五数一路追溯** | 老板最关心的五个数（如资金、应收、应付、存货、本期销售）放在一屏；每个数都能点开，按期间一路追到原始单据，算式和逐笔明细能复核。 |
+| **多渠道读单与待办协同** | 邮箱（IMAP）、企业微信、飞书、钉钉收件，不需要公网域名；AI 读单只出“候选”，要人确认的事统一进待办，同一件事只有一张卡、在哪点开都一样。 |
+| **AI 总管查账** | 直接问“这个月还欠供应商多少”“这 8 件怎么算出来的”；AI 总管只用只读账号查 ERPNext 单据和报表，边查边汇报，回答带来源，和页面上的数是同一份。 |
+| **进销存与财务底账** | 收货、发货、退货，库存分状态管理；数电票解析并与采购、销售单配对；银行、微信、支付宝三渠道对账；不装人事模块也能报销。 |
+| **电脑端、手机端、电视大屏** | 电脑网页版和桌面客户端；苹果 iOS 液态玻璃质感的手机端（另有 Android、HarmonyOS NEXT 内测）；电视大屏是只读看板，用专门的只读查看账号登录。 |
+| **开箱与搬老账** | 系统内五步开箱向导；老账按 ERPNext 官方模板导入六类主档与期初。 |
+| **升级、回退和灾备** | 升级保留现有账本，可回退到兼容的上一版程序；`restic` 加密异地备份，先在另一台干净机器上恢复演练通过，才开放正式录入。 |
 
 > [!NOTE]
 > 能力随固定版本逐步开放。某个固定版本到底带哪些能力，以该版本的
 > [更新记录](CHANGELOG.md)、该版本自带的说明和装后 `bizhubctl verify`
 > 回读为准。当前预览版 `v0.8.0-preview.3` 的已知限制：云端值班请保持默认关闭；
-> 该版镜像只开放了值班这一种可选工人，外部收件（群消息、邮件）尚未经安装器开放。
+> 该版镜像只开放了值班这一种可选工人，外部收件（群消息、邮件）尚未经安装器开放；
+> 桌面客户端与手机 App 仍是内测。
 
-## 硬件与环境要求
+## 先在线试一试
+
+不想先买机器？打开官网的 [在线试用](https://qilinshuzhi.com/bizhub/try) 先看看效果。
+试用环境只放虚构数据，请不要上传真实单据。
+
+## 让 AI 助手帮你装
+
+在 WorkBuddy、Codex 或其他支持标准插件与技能的 AI 助手里说一句：
+
+> 请帮我按 `kingcharleslzy-ai/bizhub-bos` 的固定版本 `<tag>` 装一套必知 · BizHub BOS。
+
+`<tag>` 从下文[固定版本表](#第-1-步选定固定版本)里选。助手会先核验标签、提交号和校验和，
+只装一个插件、一个技能、一个 MCP，并在 3 处停下来等你本人：装插件前、改机器前
+（确认 64 位计划校验码）、设管理员密码时（只在目标机终端里输入，不经过聊天）。
+完整流程见[从零到上线：五步](#从零到上线五步)。
+
+## 硬件与安全底线
 
 下表按**实测小微企业生产基线**校准，是能长期稳定运行的诚实下限，不是“能开机”的最低值。
 
@@ -48,6 +62,44 @@ English summary: see [English summary](#english-summary) at the end.
 - 安装预检只硬性拦截“可用磁盘少于 10 GB”；上表是长期运行的建议，请按它买机器。
 - **不要买 4 GB 内存的机器。** 批量导入、出报表或备份时内存会顶到 5 GB 以上，
   4 GB 机器会被系统强制结束进程（内存耗尽），账本服务可能中途断掉。
+
+**安全底线（每个版本都不让步）：**
+
+1. **数据归企业自有**：一家公司一套独立账本，数据只在你自己的机器和你指定的异地备份里。
+2. **按摘要核验**：只从固定版本装；全部组件来自固定摘要的公开容器镜像，目标机上不编译前端、
+   不装 Node/Vite；仓库文件按 `install/CHECKSUMS.sha256` 核对。
+3. **最小权限**：AI 助手和读单、值班等工人各用各的只读或受限身份，不持有数据库管理员登录；
+   应用端口只监听本机回环或你指定的内网地址，绝不直接暴露到公网。
+4. **灾备先验**：新装站点先配好加密异地备份，并在另一台干净机器上恢复演练通过，才解锁登录和录入。
+
+## 文档导航
+
+| 我想… | 看这里 |
+| --- | --- |
+| **了解产品** | |
+| 看整体架构、ERPNext 底座优先、镜像校验和权限隔离 | [通用架构与安全](docs/architecture/generic-core-and-security.md) |
+| 看页面、手机液态玻璃和大屏的设计规范 | [界面与手机端设计规范](docs/design/bos-ui-and-mobile-glass.md) |
+| 看内核、模块、能力与拆分方向 | [模块化架构](docs/modular-architecture.md) |
+| **装机与运维** | |
+| 从零装一套 | 本页[从零到上线：五步](#从零到上线五步) |
+| 备份、恢复、升级、回退、卸载 | [运维手册](docs/operations.md) |
+| 通用产物身份与镜像边界 | [Common artifact delivery](docs/common-artifact-delivery.md) |
+| **接入一家企业** | |
+| 交付路线、企业参数包和标准接口 | [必知 · BizHub BOS 三件套总纲](plugins/bizhub-core/docs/generic-bos-kit/README.md) |
+| 企业页面怎么设计、怎么审 | [企业页面设计技能](docs/generic-bos-kit/bos-design/SKILL.md) |
+| 类型化动作和历史导入边界 | [数据与动作合同](docs/data-import.md) |
+| 客户的 AI 助手怎样选择配置、映射、技能或模块 | [Agent evolution](docs/agent-evolution.md)、[Customer Skill extension](docs/customer-skill-extension.md)、[Read-only extension](docs/read-only-extension.md) |
+| 用虚构样板公司演练 | [样板包说明](docs/qingyu-sample-pack.md) |
+| **客户端** | |
+| 桌面客户端 | [桌面端说明](desktop/README.md)、[桌面端 v0.1 边界](docs/desktop-v01-boundary.md)、[发布合同](docs/desktop-r1-release-contract.md)、[更新合同](docs/desktop-u1-update-contract.md) |
+| 手机客户端内测 | [手机端内测指南](docs/mobile-internal-beta.md) |
+| **参与开发** | |
+| 协作规范、复用梯子、零私有词 | [AGENTS.md](AGENTS.md) |
+| 漏洞报告与支持版本 | [Security policy](SECURITY.md) |
+| 已退役的旧公开内核、公开交付审查 | [Legacy core retirement](docs/legacy-core-retirement.md)、[CP-5 public delivery report](docs/cp-5-public-delivery-report.md) |
+| 各版本不可变核验记录 | [Verification records](docs/verification/) |
+
+## 硬件详细说明
 
 ### 各服务实际占用
 
@@ -108,8 +160,16 @@ English summary: see [English summary](#english-summary) at the end.
 
 | 渠道 | 固定版本 | 身份 | 用途 |
 | --- | --- | --- | --- |
-| 稳定版 | [`v0.3.0`](https://github.com/kingcharleslzy-ai/bizhub-installer/releases/tag/v0.3.0) | `1782417f4b05bb8abf657066f217453410128b92` | 旧版单公司部署（早期内核，不含上文通用版能力；作为预览版出问题时的稳定回退基线） |
-| 预览版 | [`v0.8.0-preview.3`](https://github.com/kingcharleslzy-ai/bizhub-installer/releases/tag/v0.8.0-preview.3) | 解析并核验这个固定标签 | ERPNext + 通用 BOS + 预构建网页入口的一键整套（通用底座 `3b94d5fce13c`） |
+| 稳定版 | [`v0.3.0`](https://github.com/kingcharleslzy-ai/bizhub-bos/releases/tag/v0.3.0) | `1782417f4b05bb8abf657066f217453410128b92` | 旧版单公司部署（早期内核，不含上文通用版能力；作为预览版出问题时的稳定回退基线） |
+| 预览版 | [`v0.8.0-preview.3`](https://github.com/kingcharleslzy-ai/bizhub-bos/releases/tag/v0.8.0-preview.3) | 解析并核验这个固定标签 | ERPNext + 通用 BOS + 预构建网页入口的一键整套（通用底座 `3b94d5fce13c`） |
+
+> [!IMPORTANT]
+> **仓库改名后的旧版本取法。** 本仓已从 `bizhub-installer` 改名为 `bizhub-bos`，
+> GitHub 会把旧地址自动转到这里。表中 `v0.8.0-preview.3`、`v0.3.0` 这两个固定版本
+> 里的 `bizhubctl` 只认旧仓库地址，在目标机上取这两个版本时请用旧地址克隆：
+> `git clone https://github.com/kingcharleslzy-ai/bizhub-installer.git`，再切到固定标签；
+> 不要把它的 `origin` 改成新地址，否则安装器会以“来源不是官方公开仓”拒绝。
+> 改名后发布的固定版本起只认新地址 `kingcharleslzy-ai/bizhub-bos`。
 
 稳定版通过了全新 Ubuntu 24.04 安装、业务流程、备份恢复演练、敏感信息扫描和
 全新 AI 助手插件测试。每套真实部署在客户数据进入前，仍须自行核验自己的
@@ -122,7 +182,7 @@ HTTPS 证书、域名或 Cloudflare Tunnel。
 
 在 WorkBuddy 或其他支持标准插件和技能的 AI 助手里说：
 
-> 请帮我按 `kingcharleslzy-ai/bizhub-installer` 的固定版本 `<tag>` 装一套 BizHub。
+> 请帮我按 `kingcharleslzy-ai/bizhub-bos` 的固定版本 `<tag>` 装一套必知 · BizHub BOS。
 
 助手会先把这个标签解析成经核验的 40 位提交号，核对
 [`install/CHECKSUMS.sha256`](install/CHECKSUMS.sha256) 并检查
@@ -142,7 +202,7 @@ HTTPS 证书、域名或 Cloudflare Tunnel。
 助手所在环境的标准插件流程如下（Codex 命令行示例）：
 
 ```bash
-codex plugin marketplace add kingcharleslzy-ai/bizhub-installer \
+codex plugin marketplace add kingcharleslzy-ai/bizhub-bos \
   --ref <VERIFIED_COMMIT>
 codex plugin add bizhub-core@bizhub-public
 codex plugin list --json
@@ -273,26 +333,6 @@ bizhubctl install 或 update
 ERP、邮件和浏览器适配器放在服务器之外，同样走预览、批准、写入和回读，
 不直接访问数据库。详见[数据与动作合同](docs/data-import.md)。
 
-## 文档
-
-| 主题 | 文档 |
-| --- | --- |
-| 目标机运维：备份、恢复、升级、回退、卸载 | [运维手册](docs/operations.md) |
-| 当前类型化动作和历史导入边界 | [数据与动作合同](docs/data-import.md) |
-| 内核、模块、能力与拆分方向 | [模块化架构](docs/modular-architecture.md) |
-| 公开桌面端外壳、账号查找和本地边界 | [桌面端 v0.1 边界](docs/desktop-v01-boundary.md) |
-| 桌面端实现与核验记录 | [桌面端说明](desktop/README.md)、[D1](docs/verification/desktop-d1-cloud-shell-2026-08-25.md)、[D2](docs/verification/desktop-d2-local-generic-2026-08-25.md)、[D3](docs/verification/desktop-d3-windows-x64-2026-08-26.md) |
-| 手机端内测 | [手机端内测指南](docs/mobile-internal-beta.md) |
-| 客户的 AI 助手怎样选择配置、映射、技能或模块 | [Agent evolution](docs/agent-evolution.md) |
-| 私有只读扩展边界 | [Read-only extension](docs/read-only-extension.md) |
-| 通用产物身份与双配置镜像边界 | [Common artifact delivery](docs/common-artifact-delivery.md) |
-| 已退役的旧公开内核 | [Legacy core retirement](docs/legacy-core-retirement.md) |
-| 公开交付审查对象与关卡 | [CP-5 public delivery report](docs/cp-5-public-delivery-report.md) |
-| 仅文档形式的客户技能指引 | [Customer Skill extension](docs/customer-skill-extension.md) |
-| 虚构样板公司演练包 | [样板包说明](docs/qingyu-sample-pack.md) |
-| 漏洞报告与支持版本 | [Security policy](SECURITY.md) |
-| 各版本不可变核验记录 | [Verification records](docs/verification/) |
-
 ## 维护者核验
 
 以下命令会执行仓库代码：
@@ -313,14 +353,20 @@ python3 -m venv .venv
 
 ## English summary
 
-BizHub BOS is a digitalization and AI platform for small and medium-sized
-businesses. This repository installs one private, single-company stack per
+BizHub BOS (Chinese brand: 必知 · BizHub BOS) is an AI business operating
+system for small and medium-sized businesses. This repository installs one private, single-company stack per
 customer: an independent ERPNext ledger on MariaDB 11.8, one Generic BOS
 AI/gateway runtime (`BIZHUB_RUNTIME_PROFILE_ID=generic`), and one prebuilt
 static web edge with desktop and mobile web pages. All parts come from pinned
 immutable public container images; the target never builds frontend code.
 
 - **Install only from a fixed release** listed above, never from `main`.
+  This repository was renamed from `bizhub-installer` to `bizhub-bos`; the
+  installer inside `v0.8.0-preview.3` and `v0.3.0` accepts only the old origin,
+  so clone those tags from `https://github.com/kingcharleslzy-ai/bizhub-installer.git`
+  (GitHub redirects it here). Releases published after the rename accept only
+  `kingcharleslzy-ai/bizhub-bos`.
+- **Try it online first**: <https://qilinshuzhi.com/bizhub/try>.
 - **Hardware**: Ubuntu 24.04 x86_64 with Docker Engine and Compose v2. Minimum
   4 cores, 8 GB RAM plus 4 GB swap, and 50 GB free disk; recommended 4 cores,
   16 GB RAM and 100 GB disk. Do not use a 4 GB machine: steady usage is about

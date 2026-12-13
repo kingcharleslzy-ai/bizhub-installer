@@ -64,7 +64,7 @@ def windows_read_request(command: str) -> argparse.Namespace:
     if not match:
         raise ValueError("ci_record_read_request_invalid")
     return argparse.Namespace(commit=match[1], run_id=match[2], attempt=match[3], name=match[4],
-                              digest=match[5], repository="kingcharleslzy-ai/bizhub-installer")
+                              digest=match[5], repository="kingcharleslzy-ai/bizhub-bos")
 
 
 def receive_windows(args: argparse.Namespace) -> None:
@@ -113,7 +113,10 @@ def prune(root: Path) -> None:
         if time.time() - data["created_at"] <= days * 86400:
             continue
         expected = record_path(root, data["commit"], data["run_id"], data["attempt"], data["name"])
-        if expected == manifest.parent and data["repository"] == "kingcharleslzy-ai/bizhub-installer":
+        # Records stored before the 2026-12 repository rename keep the old name;
+        # they are still this authority's records and must age out normally.
+        if expected == manifest.parent and data["repository"] in ("kingcharleslzy-ai/bizhub-bos",
+                                                                  "kingcharleslzy-ai/bizhub-installer"):
             shutil.rmtree(expected)
 
 
@@ -122,7 +125,7 @@ def main() -> None:
     parser.add_argument("command", choices=("store", "read", "prune"))
     default_root = "D:/bizhub-installer-ci-records" if os.name == "nt" else str(Path.home() / ".local/share/bizhub-installer/ci-records")
     parser.add_argument("--root", type=Path, default=os.environ.get("BIZHUB_CI_RECORDS_ROOT", default_root))
-    parser.add_argument("--repository", default=os.environ.get("GITHUB_REPOSITORY", "kingcharleslzy-ai/bizhub-installer"))
+    parser.add_argument("--repository", default=os.environ.get("GITHUB_REPOSITORY", "kingcharleslzy-ai/bizhub-bos"))
     parser.add_argument("--commit", default=os.environ.get("GITHUB_SHA"))
     parser.add_argument("--run-id", default=os.environ.get("GITHUB_RUN_ID"))
     parser.add_argument("--attempt", default=os.environ.get("GITHUB_RUN_ATTEMPT"))
