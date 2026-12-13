@@ -1118,7 +1118,15 @@ def main() -> None:
     cli.write_secure(cli.ETC / "secrets.env", cli.format_env_file(config))
     run([*update_command, "--cloud-duty", "agno_api"], cwd=args.repo)
     duty_hash = json.loads(update_plan.read_text())["plan_hash"]
-    run([str(args.repo / "bizhubctl"), "update", "--plan", str(update_plan), "--approve", duty_hash])
+    try:
+        run([str(args.repo / "bizhubctl"), "update", "--plan", str(update_plan), "--approve", duty_hash])
+    except RuntimeError:
+        # Synthetic host: show only the worker's own status fields, never logs or model output.
+        status = json.loads((cli.volume("cloud-duty-state") / "cloud_duty_worker_status.json").read_bytes())
+        print("duty status:", json.dumps({k: status.get(k) for k in (
+            "enabled", "track", "status", "failure_category", "last_error", "consecutive_failures",
+            "auth_expired", "model_invoked", "preview_status")}, ensure_ascii=False), flush=True)
+        raise
     assert cli.cloud_duty_status(cli.installed()["instance"])["status"] == "healthy"
     duty_env = cli.inspect_container("bizhub-cloud-duty")["Config"]["Env"]
     assert not any("DB_URL" in item or "ROOT_PASSWORD" in item or "ACP_" in item for item in duty_env)
