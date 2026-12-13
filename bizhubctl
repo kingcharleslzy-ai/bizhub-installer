@@ -1601,7 +1601,8 @@ def pull_registry_images(manifest):
 def load_manifest_images(manifest):
     if registry_transport(manifest):
         pull_registry_images(manifest)
-        runtime_id = next(image["config_id"] for image in manifest["images"] if image["name"] == "runtime")
+        # A digest reference resolves on both the classic and the containerd store.
+        runtime_id = next(image["registry_ref"] for image in manifest["images"] if image["name"] == "runtime")
     else:
         load_archive_images(manifest)
         runtime_id = IMAGE_BUNDLES["runtime"]["image_id"]

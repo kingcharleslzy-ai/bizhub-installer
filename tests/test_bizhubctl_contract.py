@@ -607,7 +607,7 @@ def test_registry_group_pulls_fixed_digests_and_binds_every_identity(monkeypatch
     assert [c[2] for c in calls if c[:2] == ["docker", "pull"]] == refs
     assert not any(c[0] == "curl" or c[:2] == ["docker", "load"] for c in calls)
     probe, = [c for c in calls if c[:2] == ["docker", "run"]]
-    assert data["images"][1]["config_id"] in probe and "--pull" in probe
+    assert data["images"][1]["registry_ref"] in probe and "--pull" in probe
     # containerd image store reports the pulled manifest digest as Id.
     fake_registry_docker(cli, monkeypatch, data, lambda name, info: dict(info, Id=info["RepoDigests"][0].split("@")[1]))
     cli.load_manifest_images(data)
