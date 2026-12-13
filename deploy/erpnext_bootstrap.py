@@ -603,6 +603,8 @@ try:
             "Manufacturing Manager",
             "Manufacturing User",
             "BizHub 所有者",
+            # bizhub_erp fixture role for owner page actions; never for service or staff accounts.
+            "BizHub 页面写账",
         )
         if not frappe.db.exists("User", admin_email):
             user_doc = frappe.get_doc({
