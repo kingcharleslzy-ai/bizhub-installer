@@ -40,7 +40,7 @@ from urllib.request import Request, urlopen
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 
-VERSION = "0.8.0-preview.3"
+VERSION = "0.8.0"
 COMPOSE_PROJECT = "bizhub"
 RUNTIME_CONTAINER = "bizhub-runtime"
 EDGE_CONTAINER = "bizhub-edge"
@@ -50,9 +50,9 @@ WORKERS = ("channel_intake", "cloud_duty_desk", "collector", "duty_board_service
 STARTABLE_WORKERS = ("cloud_duty_desk", "collector", "generic_reader", "health")
 INGRESS_ROLES = ("collector", "generic_reader")
 PUBLIC_REPOSITORY = "kingcharleslzy-ai/bizhub-bos"
-# Future releases pin the reviewed manifest bytes (including the private build
-# workflow, run, attempt and SHA) together with the three public image pins.
-REVIEWED_MANIFEST_SHA256 = None
+# The reviewed manifest bytes (including the private build workflow, run,
+# attempt and SHA), pinned together with the three public image pins.
+REVIEWED_MANIFEST_SHA256 = "ef88e74a923fc6433edd72bb123e0c2406441babbd193294ee5a9dd7339f7844"
 PREVIEW3_SOURCE = "3b94d5fce13c52c63245ce73523aaa94433a68ae"
 CLOUD_DUTY_TRACKS = ("off", "agno_api")
 MODEL_KEYS = ("DEEPSEEK_API_KEY", "KIMI_CODE_API_KEY", "DASHSCOPE_API_KEY", "SUPERVISOR_CLIPROXY_API_KEY")
@@ -72,29 +72,15 @@ REQUIRED_SERVICES = (
 
 # Pinned immutable public container images (updated together with install/bootstrap.yaml).
 PINNED_IMAGES: dict[str, str] = {
-    "erp": "ghcr.io/kingcharleslzy-ai/bizhub-erp@sha256:757b848e56044fe148ab1732fd67d3415421b042782ff54bd5cc90c5f434cfd8",
-    "runtime": "bizhub-generic-runtime:3b94d5fce13c",
-    "edge": "bizhub-generic-edge:3b94d5fce13c",
+    "erp": "ghcr.io/kingcharleslzy-ai/bizhub-erp@sha256:66607aebd2fb11555613c154cb811f60af8148d7a5cad08eb3240c1fb945485d",
+    "runtime": "ghcr.io/kingcharleslzy-ai/bizhub-generic-runtime@sha256:4d703bf5104a6d951dfc9b922e306eb2c48db42ca5ebe0006441d7ddcb73daf5",
+    "edge": "ghcr.io/kingcharleslzy-ai/bizhub-generic-edge@sha256:66c531768e55c73cc27902d706e09499ac6968382585905dd20234bf1cc984b1",
     "mariadb": "mariadb:11.8@sha256:f9c8e1499321d4fef75cd16828bfa6e64a108710ab50c27a27e27812f22afc24",
     "redis": "redis:6.2-alpine@sha256:3f9c6e23ed6bea3b41d0ef709fc164c1a0b7c00d5a21a60e0e9c33ada5496881",
 }
-IMAGE_BUNDLES: dict[str, dict[str, str]] = {
-    "runtime": {
-        "tag": "bizhub-generic-runtime:3b94d5fce13c",
-        "config_id": "sha256:9d387096a016751ef8bb36f698a08b29790b5b5e7166c14f85768a9ef333c9a3",
-        "image_id": "sha256:5991072cb5666d4d599831a64163401fb21b62f7497b13b087749492480d7079",
-        "url": "https://github.com/kingcharleslzy-ai/bizhub-bos/releases/download/generic-images-3b94d5fce13c/bizhub-generic-runtime-3b94d5fce13c-amd64.tar.gz",
-        "archive_sha256": "f5e8b4d32fee458a5420b73d4fc51f2945a59a6f1b5454c63fa507c02e7cc682",
-    },
-    "edge": {
-        "tag": "bizhub-generic-edge:3b94d5fce13c",
-        "config_id": "sha256:74390886f7cb7bededd423d02a6d83a773aa5883e81d97a53f55a44e3ad7f651",
-        "image_id": "sha256:57a8dcb2b326f193b4c5ecbc6185e5441ec6d9e88639a266b74fe815478273ec",
-        "url": "https://github.com/kingcharleslzy-ai/bizhub-bos/releases/download/generic-images-3b94d5fce13c/bizhub-generic-edge-3b94d5fce13c-amd64.tar.gz",
-        "archive_sha256": "9992cc8beb96d3afca1d92f4c7e1d5bf66d02004f4d8b046fca7cfaf8ae3b07c",
-    },
-}
-CORE_SOURCE_COMMIT = "3b94d5fce13c52c63245ce73523aaa94433a68ae"
+# Registry releases pull every image by digest; archive bundles stay empty.
+IMAGE_BUNDLES: dict[str, dict[str, str]] = {}
+CORE_SOURCE_COMMIT = "360724781273e44e155adf4fb0854457a324c099"
 # Registry-transport manifests may only name these repositories, each pinned by
 # "@" plus the manifest's own OCI digest; never a tag or another repository.
 REGISTRY_REPOSITORIES = {
@@ -1441,10 +1427,12 @@ def save_identities(plan, result, secrets_values, ro_password):
 
 
 def preview_version(tag):
-    match = re.fullmatch(r"v(\d+)\.(\d+)\.(\d+)-preview\.(\d+)", tag)
+    """Order fixed installer tags; a final vX.Y.Z sorts after all of its previews."""
+    match = re.fullmatch(r"v(\d+)\.(\d+)\.(\d+)(?:-preview\.(\d+))?", tag)
     if not match:
         raise ValueError("invalid installer version")
-    return tuple(map(int, match.groups()))
+    major, minor, patch, preview = match.groups()
+    return int(major), int(minor), int(patch), preview is None, int(preview or 0)
 
 
 def validate_manifest(data):
@@ -1513,9 +1501,6 @@ def hosted_rehearsal(source):
 def release_manifest(source):
     root = repository_root()
     path = root / "install/manifest.json"
-    if (VERSION == "0.8.0-preview.3" and CORE_SOURCE_COMMIT == PREVIEW3_SOURCE and not path.exists()
-            and REVIEWED_MANIFEST_SHA256 is None):
-        return None
     rehearsal = source.get("rehearsal_only") and hosted_rehearsal(source)
     if not REVIEWED_MANIFEST_SHA256 or (not rehearsal and source["release_tag"] != "v" + VERSION):
         raise RuntimeError("a reviewed, signed fixed release is required for this image group")

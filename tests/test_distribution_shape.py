@@ -67,20 +67,20 @@ class DistributionShapeTests(unittest.TestCase):
         }
         self.assertEqual(executable_files, {PLUGIN / "scripts" / "bizhub_mcp.py"})
 
-    def test_preview_version_is_consistent_across_delivery_surfaces(self) -> None:
-        version = "0.8.0-preview.3"
+    def test_release_version_is_consistent_across_delivery_surfaces(self) -> None:
+        version = "0.8.0"
         plugin = json.loads((PLUGIN / ".codex-plugin" / "plugin.json").read_text(encoding="utf-8"))
         bootstrap = (ROOT / "install/bootstrap.yaml").read_text(encoding="utf-8")
         installer = (ROOT / "bizhubctl").read_text(encoding="utf-8")
         mcp = (PLUGIN / "scripts/bizhub_mcp.py").read_text(encoding="utf-8")
 
         self.assertEqual(plugin["version"], version)
-        self.assertRegex(bootstrap, rf"(?m)^status: implementation_preview$")
+        self.assertRegex(bootstrap, rf"(?m)^status: stable$")
         self.assertRegex(bootstrap, rf"(?m)^  release_tag: v{re.escape(version)}$")
         self.assertIn("database: MariaDB 11.8 (ERPNext)", bootstrap)
         self.assertIn(f'VERSION = "{version}"', installer)
         self.assertIn(f'RELEASE_TAG = "v{version}"', mcp)
-        self.assertIn('"maturity": "implementation_preview"', mcp)
+        self.assertIn('"maturity": "stable"', mcp)
 
     def test_legacy_sqlite_demo_app_is_removed(self) -> None:
         self.assertFalse((ROOT / "app").exists())

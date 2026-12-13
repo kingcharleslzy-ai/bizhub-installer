@@ -175,6 +175,8 @@ def test_loopback_plan_binds_immutable_images_and_resource_limits(monkeypatch):
     )
     monkeypatch.setattr(cli, "application_digest", lambda: "c" * 64)
     monkeypatch.setattr(cli, "target_fingerprint", lambda: "d" * 64)
+    # Signature and manifest checks are covered by the signed-group tests.
+    monkeypatch.setattr(cli, "release_manifest", lambda source: {"images": []})
     args = SimpleNamespace(
         access="loopback",
         bind_address="127.0.0.1",
@@ -200,6 +202,7 @@ def test_loopback_plan_binds_immutable_images_and_resource_limits(monkeypatch):
     assert plan["instance"]["target_host_frontend_build"] is False
     assert plan["instance"]["erpnext_site"] == "example-company.bizhub.local"
     assert plan["images"] == cli.PINNED_IMAGES
+    assert plan["source"]["manifest_sha256"] == cli.REVIEWED_MANIFEST_SHA256
     assert plan["external_steps"] == []
     assert plan["company_profile"]["data_authority_mode"] == "cloud"
     assert plan["plan_hash"] == cli.plan_hash(plan)
@@ -242,6 +245,7 @@ def duty_site(monkeypatch, tmp_path):
 
 def test_duty_render_and_health(duty_site, monkeypatch, tmp_path):
     cli, plan = duty_site
+    plan["source"] = {"core_source_commit": cli.PREVIEW3_SOURCE}  # the preview.3 duty adapter
     monkeypatch.setenv("COMPOSE_PROFILES", "cloud-duty")
     monkeypatch.setenv("BIZHUB_CLOUD_DUTY_DESK_ENABLED", "1")
     monkeypatch.setenv("ERPNEXT_READONLY_DB_URL", "wrong")
@@ -329,6 +333,7 @@ def test_duty_lifecycle(duty_site, monkeypatch):
     assert calls[0] == ["verify_worker_access"]
     assert "--profile" in calls[-1] and "--no-deps" in calls[-1]
     monkeypatch.setattr(cli, "run", lambda cmd, **kw: SimpleNamespace(returncode=1))
+    state["source"] = {"core_source_commit": cli.PREVIEW3_SOURCE}
     with pytest.raises(RuntimeError, match="pinned runtime"):
         cli.check_worker_support(state)
 
@@ -501,7 +506,7 @@ def test_single_worker_profile_credentials_limits_and_legacy_refusal(duty_site, 
             assert not env.get("ERPNEXT_API_TOKEN") and "task:synthetic" not in json.dumps(env)
             assert bool(env.get("ERPNEXT_READER_AGENT_API_TOKEN")) == (role == "generic_reader")
         if role != "cloud_duty_desk":
-            del plan["source"]
+            plan["source"] = {"core_source_commit": cli.PREVIEW3_SOURCE}
             with pytest.raises(RuntimeError, match="pinned runtime|reader model gateway"):
                 cli.check_worker_support(plan)
 
@@ -520,14 +525,14 @@ def test_signed_group_binds_source_version_and_all_three_images(monkeypatch, tmp
                 lock_digests={k: digest for k in ("generic.lock.json", "package-lock.json", "requirements-tencent-live.lock")})
     source = {"commit": "d" * 40, "release_tag": "v" + cli.VERSION}
     monkeypatch.setattr(cli, "repository_root", lambda: tmp_path)
-    assert cli.release_manifest(source) is None
+    monkeypatch.setattr(cli, "REVIEWED_MANIFEST_SHA256", None)
     monkeypatch.setattr(cli, "CORE_SOURCE_COMMIT", data["source_sha"])
     with pytest.raises(RuntimeError, match="reviewed"):
         cli.release_manifest(source)
     monkeypatch.setattr(cli, "IMAGE_BUNDLES", {i["name"]: dict(i, image_id=digest, tag=cli.PINNED_IMAGES[i["name"]])
                                               for i in images})
     for change in (dict(source_sha="b" * 40), dict(github_run_attempt=0), dict(workflow_ref="unverified"),
-                   dict(installer_min="v0.8.0-preview.10"), dict(workers=["health"]), dict(images=images[1:]),
+                   dict(installer_min="v0.8.1-preview.1"), dict(workers=["health"]), dict(images=images[1:]),
                    dict(images=[dict(images[0], config_id="sha256:" + "a" * 64), *images[1:]])):
         with pytest.raises(ValueError):
             cli.validate_manifest({**data, **change})

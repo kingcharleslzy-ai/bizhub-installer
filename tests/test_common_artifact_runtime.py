@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import importlib.machinery
 import importlib.util
+import json
 import re
 from pathlib import Path
 
@@ -34,16 +35,19 @@ def test_pinned_public_images_match_bootstrap_yaml_and_use_immutable_identities(
         assert "@sha256:" in ref and len(ref.split("@sha256:", 1)[1]) == 64, ref
         assert f"  {key}: {ref}" in bootstrap
 
-    for key in ("runtime", "edge"):
-        bundle = cli.IMAGE_BUNDLES[key]
-        assert cli.PINNED_IMAGES[key] == bundle["tag"]
-        assert IMAGE_ID_RE.fullmatch(bundle["image_id"]), bundle
-        assert IMAGE_ID_RE.fullmatch(bundle["config_id"]) and "  " + key + "_config_id: " + bundle["config_id"] in bootstrap
-        assert SHA256_RE.fullmatch(bundle["archive_sha256"]), bundle
-        assert bundle["url"].startswith("https://github.com/kingcharleslzy-ai/bizhub-bos/releases/download/")
-        assert f"  {key}_tag: {bundle['tag']}" in bootstrap
-        assert f"  {key}_image_id: {bundle['image_id']}" in bootstrap
-        assert f"  {key}_bundle_sha256: {bundle['archive_sha256']}" in bootstrap
+    manifest_raw = (ROOT / "install/manifest.json").read_bytes()
+    assert cli.file_digest(ROOT / "install/manifest.json") == cli.REVIEWED_MANIFEST_SHA256
+    assert f"  manifest_sha256: {cli.REVIEWED_MANIFEST_SHA256}" in bootstrap
+    assert f"  core_source_commit: {cli.CORE_SOURCE_COMMIT}" in bootstrap
+    manifest = json.loads(manifest_raw)
+    cli.validate_manifest(manifest)
+    assert cli.IMAGE_BUNDLES == {}
+    for image in manifest["images"]:
+        key = image["name"]
+        assert image["transport"] == "registry" and cli.PINNED_IMAGES[key] == image["registry_ref"]
+        assert GHCR_DIGEST_RE.fullmatch(image["registry_ref"]), image
+        assert f"  {key}: {image['registry_ref']}" in bootstrap
+        assert IMAGE_ID_RE.fullmatch(image["config_id"]) and f"  {key}_config_id: {image['config_id']}" in bootstrap
 
 
 def test_compose_generic_has_zero_private_app_mounts_and_zero_target_builds() -> None:

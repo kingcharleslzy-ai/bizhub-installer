@@ -15,10 +15,11 @@ on:
   push:
     tags:
       - "v*-preview.*"
+      - "v[0-9]+.[0-9]+.[0-9]+"
   workflow_dispatch:
     inputs:
       release_tag:
-        description: Optional fixed BizHub preview tag to verify and publish (leave empty to test current ref)
+        description: Optional fixed BizHub release tag to verify and publish (leave empty to test current ref)
         required: false
         default: ""
 
@@ -101,7 +102,9 @@ jobs:
           )"
           test "$(jq -sr '.[0].result.serverInfo.version' <<<"$mcp_output")" = "$release_version"
           test "$(jq -sr '.[1].result.tools | length' <<<"$mcp_output")" = 7
-          test "$(jq -sr '.[2].result.structuredContent.maturity' <<<"$mcp_output")" = implementation_preview
+          expected_maturity=stable
+          [[ "$release_version" == *-preview.* ]] && expected_maturity=implementation_preview
+          test "$(jq -sr '.[2].result.structuredContent.maturity' <<<"$mcp_output")" = "$expected_maturity"
 
       - name: Run target preflight and produce approved-plan candidate
         id: plan
@@ -204,7 +207,7 @@ jobs:
               --source-ref "$GITHUB_REF" --source-digest "$GITHUB_SHA" --deny-self-hosted-runners
           done
 
-      - name: Publish the verified preview release
+      - name: Publish the verified release
         if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.release_tag != '')
         env:
           GH_TOKEN: ${{ github.token }}
@@ -214,13 +217,28 @@ jobs:
           release_tag="$RELEASE_TAG"
           release_version="${release_tag#v}"
           test "$release_tag" = "v$(jq -r .version plugins/bizhub-core/.codex-plugin/plugin.json)"
+          prerelease=false
+          [[ "$release_version" == *-preview.* ]] && prerelease=true
           if ! gh release view "$release_tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release create "$release_tag" \
-              --repo "$GITHUB_REPOSITORY" \
-              --verify-tag \
-              --prerelease \
-              --title "BizHub $release_tag" \
-              --notes "Implementation preview $release_version delivering the immutable ERPNext + Generic BOS + prebuilt generic static frontend stack with zero target-host Node/Vite build. Clean Ubuntu 24.04 x86_64 rehearsal passed: checksums, single plugin/skill/MCP gate, zero-private-term generic surface & 3x3 rule-map (private_code=0), 9-step procurement/production/sales business flow with MariaDB tabGL Entry debit-credit diff 0.00 and exact stock ledger balances, cgroup v2 resource readback, backup/restore, update/rollback, idempotency, and retain-data uninstall. Stable remains v0.3.0."
+            if [[ "$prerelease" == true ]]; then
+              gh release create "$release_tag" \
+                --repo "$GITHUB_REPOSITORY" \
+                --verify-tag \
+                --prerelease \
+                --title "BizHub $release_tag" \
+                --notes "Implementation preview $release_version delivering the immutable ERPNext + Generic BOS + prebuilt generic static frontend stack with zero target-host Node/Vite build. Clean Ubuntu 24.04 x86_64 rehearsal passed: checksums, single plugin/skill/MCP gate, zero-private-term generic surface & 3x3 rule-map (private_code=0), 9-step procurement/production/sales business flow with MariaDB tabGL Entry debit-credit diff 0.00 and exact stock ledger balances, cgroup v2 resource readback, backup/restore, update/rollback, idempotency, and retain-data uninstall. Stable remains v0.3.0."
+            else
+              # Final releases publish the reviewed CHANGELOG section verbatim.
+              awk -v head="## $release_tag" '$0 == head {found=1; next} found && /^## / {exit} found {print}' CHANGELOG.md > "$RUNNER_TEMP/notes.md"
+              test -s "$RUNNER_TEMP/notes.md"
+              gh release create "$release_tag" \
+                --repo "$GITHUB_REPOSITORY" \
+                --verify-tag \
+                --latest \
+                --title "必知 · BizHub BOS $release_tag" \
+                --notes-file "$RUNNER_TEMP/notes.md" \
+                install/manifest.json install/SHA256SUMS install/CHECKSUMS.sha256
+            fi
           fi
           gh release view "$release_tag" --repo "$GITHUB_REPOSITORY" --json isPrerelease,tagName,url \
-            --jq ". | select(.isPrerelease == true and .tagName == \"$release_tag\") | .url"
+            --jq ". | select(.isPrerelease == $prerelease and .tagName == \"$release_tag\") | .url" | grep -q .

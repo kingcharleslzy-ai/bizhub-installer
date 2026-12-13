@@ -1,0 +1,61 @@
+{
+  "app_versions": {
+    "bizhub_erp": "0.1.0",
+    "erpnext": "16.61.0",
+    "frappe": "16.61.0",
+    "hrms": "16.60.1"
+  },
+  "base_digests": {
+    "EDGE_IMAGE": "nginx:stable-alpine@sha256:f0727776f9401cbf050049551a438f4a5343b007220b14c9432af54a0bb9a849",
+    "ERP_BASE": "ghcr.io/kingcharleslzy-ai/bizhub-erp:base-60a86db9a74945eeeca497578db4c81dceb6a416@sha256:782df30b021b91d4df179421474d397a2343db1d7132a11725e01881709a4b60",
+    "NODE_IMAGE": "node:22-bookworm-slim@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070",
+    "PYTHON_IMAGE": "python:3.12.12-slim-bookworm@sha256:593bd06efe90efa80dc4eee3948be7c0fde4134606dd40d8dd8dbcade98e669c"
+  },
+  "github_run_attempt": 1,
+  "github_run_id": 49090540559,
+  "images": [
+    {
+      "config_id": "sha256:9274a6e4053b96d7ec4d0c243368fbd800ec447a098dc3e295443a62f7375ab0",
+      "name": "erp",
+      "oci_digest": "sha256:66607aebd2fb11555613c154cb811f60af8148d7a5cad08eb3240c1fb945485d",
+      "registry_ref": "ghcr.io/kingcharleslzy-ai/bizhub-erp@sha256:66607aebd2fb11555613c154cb811f60af8148d7a5cad08eb3240c1fb945485d",
+      "transport": "registry"
+    },
+    {
+      "config_id": "sha256:cf55bd10685ea0e31c629ded9709fda85b349ade73137790f308e10adbad926c",
+      "name": "runtime",
+      "oci_digest": "sha256:4d703bf5104a6d951dfc9b922e306eb2c48db42ca5ebe0006441d7ddcb73daf5",
+      "registry_ref": "ghcr.io/kingcharleslzy-ai/bizhub-generic-runtime@sha256:4d703bf5104a6d951dfc9b922e306eb2c48db42ca5ebe0006441d7ddcb73daf5",
+      "transport": "registry"
+    },
+    {
+      "config_id": "sha256:a9e3a0232b17c11f5edd42eded10329e28472b181fa589dd834ff0238c8544f6",
+      "name": "edge",
+      "oci_digest": "sha256:66c531768e55c73cc27902d706e09499ac6968382585905dd20234bf1cc984b1",
+      "registry_ref": "ghcr.io/kingcharleslzy-ai/bizhub-generic-edge@sha256:66c531768e55c73cc27902d706e09499ac6968382585905dd20234bf1cc984b1",
+      "transport": "registry"
+    }
+  ],
+  "installer_min": "v0.8.0-preview.3",
+  "lock_digests": {
+    "generic.lock.json": "sha256:9bc64b906ef0d0fd467cb455b58f8c2752ddae7cb9921ece8e4bf41ec5e44dbb",
+    "package-lock.json": "sha256:7c1977d28055522bf48da711e4e511c1aa2a1ef054a4bbe027dfcda8cc1189ab",
+    "requirements-tencent-live.lock": "sha256:87189a7d156debe744afbf12c1c4299ed55bfac5426c0f9dea4f11aefe5c1423"
+  },
+  "platform": "linux/amd64",
+  "profile_id": "generic",
+  "reader_roles": [
+    "generic-reader"
+  ],
+  "registry_digest": "sha256:bb83647ebaeed39c2b62ba9673ce3830655c89c006ca3b93faabf17ce0dd3a14",
+  "source_sha": "360724781273e44e155adf4fb0854457a324c099",
+  "workers": [
+    "channel_intake",
+    "cloud_duty_desk",
+    "collector",
+    "duty_board_service",
+    "generic_reader",
+    "health"
+  ],
+  "workflow_ref": "kingcharleslzy-ai/biz-data-hub/.github/workflows/erpnext-image.yml@refs/heads/main"
+}

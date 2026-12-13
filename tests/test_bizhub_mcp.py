@@ -126,7 +126,7 @@ class BizHubMcpTests(unittest.TestCase):
             questions = session.tool(2, "bizhub_bootstrap_questions", {"stage": "deployment"})["structuredContent"]
             preflight = session.tool(3, "bizhub_target_preflight")["structuredContent"]
         self.assertEqual(status["deployment_model"], "one_company_one_instance")
-        self.assertEqual(status["maturity"], "implementation_preview")
+        self.assertEqual(status["maturity"], "stable")
         self.assertIn("MariaDB 11.8", status["database"])
         self.assertLessEqual(len(questions["questions"]), 2)
         self.assertFalse(preflight["target_verified"])

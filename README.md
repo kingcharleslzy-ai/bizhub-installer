@@ -25,9 +25,8 @@
 > [!NOTE]
 > 能力随固定版本逐步开放。某个固定版本到底带哪些能力，以该版本的
 > [更新记录](CHANGELOG.md)、该版本自带的说明和装后 `bizhubctl verify`
-> 回读为准。当前预览版 `v0.8.0-preview.3` 的已知限制：云端值班请保持默认关闭；
-> 该版镜像只开放了值班这一种可选工人，外部收件（群消息、邮件）尚未经安装器开放；
-> 桌面客户端与手机 App 仍是内测。
+> 回读为准。当前正式通用版是 `v0.8.0`：三件镜像从公开镜像仓库按固定摘要增量拉取，
+> 可选工人默认全部关闭、按批准的计划逐个开启；桌面客户端与手机 App 仍是内测。
 
 ## 先在线试一试
 
@@ -160,8 +159,9 @@
 
 | 渠道 | 固定版本 | 身份 | 用途 |
 | --- | --- | --- | --- |
-| 稳定版 | [`v0.3.0`](https://github.com/kingcharleslzy-ai/bizhub-bos/releases/tag/v0.3.0) | `1782417f4b05bb8abf657066f217453410128b92` | 旧版单公司部署（早期内核，不含上文通用版能力；作为预览版出问题时的稳定回退基线） |
-| 预览版 | [`v0.8.0-preview.3`](https://github.com/kingcharleslzy-ai/bizhub-bos/releases/tag/v0.8.0-preview.3) | 解析并核验这个固定标签 | ERPNext + 通用 BOS + 预构建网页入口的一键整套（通用底座 `3b94d5fce13c`） |
+| 正式通用版（推荐） | [`v0.8.0`](https://github.com/kingcharleslzy-ai/bizhub-bos/releases/tag/v0.8.0) | 解析并核验这个固定标签 | ERPNext + 通用 BOS + 预构建网页入口的一键整套，三件镜像按固定摘要增量拉取（通用底座 `360724781273`） |
+| 旧稳定版 | [`v0.3.0`](https://github.com/kingcharleslzy-ai/bizhub-bos/releases/tag/v0.3.0) | `1782417f4b05bb8abf657066f217453410128b92` | 旧版单公司部署（早期内核，不含上文通用版能力） |
+| 旧预览版 | [`v0.8.0-preview.3`](https://github.com/kingcharleslzy-ai/bizhub-bos/releases/tag/v0.8.0-preview.3) | 解析并核验这个固定标签 | 通用版的上一个预览（通用底座 `3b94d5fce13c`），仅供已装用户对照 |
 
 > [!IMPORTANT]
 > **仓库改名后的旧版本取法。** 本仓已从 `bizhub-installer` 改名为 `bizhub-bos`，
@@ -171,12 +171,10 @@
 > 不要把它的 `origin` 改成新地址，否则安装器会以“来源不是官方公开仓”拒绝。
 > 改名后发布的固定版本起只认新地址 `kingcharleslzy-ai/bizhub-bos`。
 
-稳定版通过了全新 Ubuntu 24.04 安装、业务流程、备份恢复演练、敏感信息扫描和
-全新 AI 助手插件测试。每套真实部署在客户数据进入前，仍须自行核验自己的
-HTTPS 证书、域名或 Cloudflare Tunnel。
-
-预览版是预发布版本，不替代稳定版的默认地位，也不授权迁移客户数据、切换
-正式写入方或装进已有的私有系统。
+正式通用版 `v0.8.0` 在全新空白机上通过了青屿样板 30 天整月真账六关验收和私有词扫描；
+发布工作流先在全新 Ubuntu 24.04 上匿名拉取三件镜像，跑通冷装、九步业务流、备份恢复和
+升级回退，再对校验和清单与镜像清单做 GitHub 制品证明。每套真实部署在客户数据进入前，仍须自行核验自己的 HTTPS 证书、域名或
+Cloudflare Tunnel。固定版本不授权迁移客户数据、切换正式写入方或装进已有的私有系统。
 
 ### 第 2 步：交给 AI 助手装后端
 
@@ -321,7 +319,7 @@ bizhubctl install 或 update
 `--worker off` 关闭；不写则保留现有选择。安装的镜像必须实现该角色及其防护。
 详见[工人前提和签名镜像组](docs/operations.md#generic-workers)。
 
-预览版 `v0.8.0-preview.3` 只支持**在线大模型接口值班**，且默认关闭：先停掉
+值班工人（**在线大模型接口值班**）默认关闭：先停掉
 其他调度，把模型钥匙（如 `DEEPSEEK_API_KEY`）写进仅 root 可读的
 `/etc/bizhub/secrets.env`，用 `--cloud-duty agno_api` 生成计划并按校验码批准；
 `--cloud-duty off` 关闭。值班工人只读自己被分配的未关闭任务和评论，只能评论建议，
@@ -361,6 +359,8 @@ static web edge with desktop and mobile web pages. All parts come from pinned
 immutable public container images; the target never builds frontend code.
 
 - **Install only from a fixed release** listed above, never from `main`.
+  The current generally available release is `v0.8.0`; it pulls all three
+  images from public GHCR by immutable digest, layer by layer.
   This repository was renamed from `bizhub-installer` to `bizhub-bos`; the
   installer inside `v0.8.0-preview.3` and `v0.3.0` accepts only the old origin,
   so clone those tags from `https://github.com/kingcharleslzy-ai/bizhub-installer.git`

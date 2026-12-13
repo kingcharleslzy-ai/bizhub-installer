@@ -278,7 +278,9 @@ def verify_generic_surface(cli, repo: Path, api: ErpApi) -> dict:
         manifest = (repo / "install/manifest.json").read_bytes()
         assert hashlib.sha256(manifest).hexdigest() == cli.REVIEWED_MANIFEST_SHA256
         profile = json.loads(manifest)["profile_id"]
-        assert cli.inspect_container(cli.EDGE_CONTAINER)["Image"] == cli.IMAGE_BUNDLES["edge"]["config_id"]
+        edge = next(image for image in json.loads(manifest)["images"] if image["name"] == "edge")
+        # The classic store records the config digest; the containerd store the manifest digest.
+        assert cli.inspect_container(cli.EDGE_CONTAINER)["Image"] in (edge["config_id"], edge["oci_digest"])
         installed = run(["docker", "exec", cli.EDGE_CONTAINER, "cat", "/usr/share/nginx/html/app/version.json"])
         assert version_json == json.loads(installed.stdout)
         assert set(version_json) == {"app", "buildTime", "git"}
