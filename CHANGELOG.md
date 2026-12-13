@@ -13,7 +13,7 @@
 - **青屿样板 30 天真账六关验收。** 在全新空白机上：10 个容器零内存溢出，30 天整月账逐笔核对 11,377 = 11,377，零 500、零 403，第 4 关老板真实结案和转关注都走通，私有词扫描 0 命中。
 - **起步门槛。** 最低安全起步 4 核、8 GB 内存另配 4 GB 交换空间、50 GB 可用硬盘（Ubuntu 24.04 x86_64）。
 
-**已知限制**：桌面客户端和手机 App 仍是内测；`v0.3.0` 及各预览版标签照旧保留。
+**已知限制**：值班工人要在异地备份和恢复演练解锁访问之后再开；解锁前开启会停在“暂停领件”、不调用模型。桌面客户端和手机 App 仍是内测；`v0.3.0` 及各预览版标签照旧保留。
 
 **Highlights (English)**
 
@@ -23,7 +23,7 @@
 - Liquid-glass mobile web pages.
 - Qingyu sample acceptance on a blank host: 10 containers with zero OOM, a full 30-day ledger reconciled 11,377 = 11,377, zero HTTP 500 or 403, and zero private-term hits.
 - Minimum safe baseline: 4 CPU cores, 8 GB RAM plus 4 GB swap, 50 GB free disk on Ubuntu 24.04 x86_64.
-- Known limitation: the desktop client and mobile apps remain internal betas.
+- Known limitations: enable cloud duty only after the offsite backup drill activates access; before that the worker stays blocked and never calls a model. The desktop client and mobile apps remain internal betas.
 
 ## v0.8.0-preview.3
 

@@ -1118,16 +1118,24 @@ def main() -> None:
     cli.write_secure(cli.ETC / "secrets.env", cli.format_env_file(config))
     run([*update_command, "--cloud-duty", "agno_api"], cwd=args.repo)
     duty_hash = json.loads(update_plan.read_text())["plan_hash"]
-    try:
-        run([str(args.repo / "bizhubctl"), "update", "--plan", str(update_plan), "--approve", duty_hash])
-    except RuntimeError:
-        # Synthetic host: show only the worker's own status fields, never logs or model output.
+    duty_update = [str(args.repo / "bizhubctl"), "update", "--plan", str(update_plan), "--approve", duty_hash]
+    if cli.REVIEWED_MANIFEST_SHA256:
+        # The native worker reads its pause switch with the task account, which the
+        # ledger only serves after the offsite drill activates access. A sample never
+        # activates, so the worker must stay blocked and never call a model.
+        try:
+            run(duty_update)
+        except RuntimeError as exc:
+            assert "cloud_duty_desk failed health verification" in str(exc), exc
+        else:
+            raise AssertionError("cloud duty reported healthy before access activation")
         status = json.loads((cli.volume("cloud-duty-state") / "cloud_duty_worker_status.json").read_bytes())
-        print("duty status:", json.dumps({k: status.get(k) for k in (
-            "enabled", "track", "status", "failure_category", "last_error", "consecutive_failures",
-            "auth_expired", "model_invoked", "preview_status")}, ensure_ascii=False), flush=True)
-        raise
-    assert cli.cloud_duty_status(cli.installed()["instance"])["status"] == "healthy"
+        assert (status["status"], status["failure_category"], status["model_invoked"]) == (
+            "blocked", "control_unreadable", False), status
+        assert cli.cloud_duty_status(cli.installed()["instance"])["status"] == "unhealthy"
+    else:
+        run(duty_update)
+        assert cli.cloud_duty_status(cli.installed()["instance"])["status"] == "healthy"
     duty_env = cli.inspect_container("bizhub-cloud-duty")["Config"]["Env"]
     assert not any("DB_URL" in item or "ROOT_PASSWORD" in item or "ACP_" in item for item in duty_env)
     env = dict(item.split("=", 1) for item in duty_env)
@@ -1165,7 +1173,9 @@ async def exercise():
         await erp.close()
 asyncio.run(exercise())
 """, assigned, "bizhub-task@" + site, "native" if cli.REVIEWED_MANIFEST_SHA256 else "legacy"])
-    print("API duty healthy, assigned comment written and read back (no live provider call)", flush=True)
+    print("API duty fail-closed before activation, assigned comment written and read back through a leased backend"
+          if cli.REVIEWED_MANIFEST_SHA256 else
+          "API duty healthy, assigned comment written and read back (no live provider call)", flush=True)
     run([str(args.repo / "bizhubctl"), "update", "--plan", str(args.plan), "--approve", args.plan_hash])
     run(["apt-get", "-qq", "update"])
     run(["apt-get", "-qq", "install", "-y", "restic"])
