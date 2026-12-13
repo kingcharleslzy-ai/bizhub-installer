@@ -62,7 +62,7 @@ test("release plan binds exact local record identities, publisher readback, and 
         files.push({ name, bytes: raw.length, sha256: createHash("sha256").update(raw).digest("hex") });
       }
       await writeJson(path.join(root, "ci-record.json"), {
-        schema_version: "bizhub.ci-record.v1", repository: "kingcharleslzy-ai/bizhub-installer",
+        schema_version: "bizhub.ci-record.v1", repository: "kingcharleslzy-ai/bizhub-bos",
         commit: COMMIT, run_id: "123", attempt: "1", name, files,
       });
       return createHash("sha256").update(await readFile(path.join(root, "ci-record.json"))).digest("hex");

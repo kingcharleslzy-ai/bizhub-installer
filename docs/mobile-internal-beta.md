@@ -1,4 +1,4 @@
-# BizHub BOS 通用手机客户端内测指南（iOS / Android / HarmonyOS NEXT）
+# 必知 · BizHub BOS 通用手机客户端内测指南（iOS / Android / HarmonyOS NEXT）
 
 本文档说明 `mobile/` 通用三端手机客户端内测工程的同源会话架构、单源白名单原生桥协议、语音连说短热保持策略与真机内测安装包产出步骤。
 

@@ -34,7 +34,7 @@ $worker = Get-CimInstance Win32_Process -Filter "ProcessId = $PID"
 while ($worker -and $worker.ExecutablePath -ine 'D:\actions-runner-bizhub-installer\bin\Runner.Worker.exe') {
     $worker = Get-CimInstance Win32_Process -Filter "ProcessId = $($worker.ParentProcessId)"
 }
-if (-not $worker -or $env:GITHUB_REPOSITORY -cne 'kingcharleslzy-ai/bizhub-installer' -or
+if (-not $worker -or $env:GITHUB_REPOSITORY -cne 'kingcharleslzy-ai/bizhub-bos' -or
     $env:GITHUB_RUN_ID -cnotmatch '\A[1-9][0-9]*\z' -or $env:GITHUB_RUN_ATTEMPT -cnotmatch '\A[1-9][0-9]*\z') { throw 'synthetic_trust_dedicated_worker_required' }
 $certificate = ''
 if ($Action -eq 'acquire') {

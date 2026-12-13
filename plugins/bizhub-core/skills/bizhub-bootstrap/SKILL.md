@@ -1,9 +1,9 @@
 ---
 name: bizhub-bootstrap
-description: 按 kingcharleslzy-ai/bizhub-installer 的固定版本，用大白话中文带用户从零装好一套私有 BizHub（ERPNext + 通用 BOS，单公司），并衔接到网页端登录和系统内五步开箱。Use when a user provides this repository URL or a fixed release tag, asks to deploy BizHub on Ubuntu 24.04 (cloud server or an always-on office host), configure the one BizHub MCP, or verify backup and restore. Keep passwords and keys out of chat, require the exact plan hash before mutation, and do not create extra generic Skills.
+description: 按 kingcharleslzy-ai/bizhub-bos 的固定版本，用大白话中文带用户从零装好一套私有「必知 · BizHub BOS」（ERPNext + 通用 BOS，单公司），并衔接到网页端登录和系统内五步开箱。Use when a user provides this repository URL or a fixed release tag, asks to deploy BizHub on Ubuntu 24.04 (cloud server or an always-on office host), configure the one BizHub MCP, or verify backup and restore. Keep passwords and keys out of chat, require the exact plan hash before mutation, and do not create extra generic Skills.
 ---
 
-# BizHub 开箱（bizhub-bootstrap）
+# 必知 · BizHub BOS 开箱（bizhub-bootstrap）
 
 动手前先读一遍[共享 Agent 合同](references/agent-contract.md)。下面的流程是本公开
 版本在安装和业务动作上的补充要求，不套用任何客户的私有规则。
@@ -15,8 +15,8 @@ description: 按 kingcharleslzy-ai/bizhub-installer 的固定版本，用大白�
 - 一律用大白话中文，一次只问一件事；先说结果，再说下一步要用户做什么。
 - 命令、参数、提交号和计划校验码原样展示，不翻译、不缩写。
 - `bizhub_bootstrap_questions` 返回的英文问题，翻成大白话再问；不要求用户懂 Docker。
-- 用户说“请帮我按 `kingcharleslzy-ai/bizhub-installer` 的固定版本 `<tag>` 装一套
-  BizHub”时，从下面第 1 步开始。用户没给固定版本就先请他从仓库说明的固定版本表里
+- 用户说“请帮我按 `kingcharleslzy-ai/bizhub-bos` 的固定版本 `<tag>` 装一套
+  必知 · BizHub BOS”（或“装一套 BizHub”）时，从下面第 1 步开始。用户没给固定版本就先请他从仓库说明的固定版本表里
   选一个，不要替他用 `main`。
 
 ## 必须停下来等用户本人的 3 处

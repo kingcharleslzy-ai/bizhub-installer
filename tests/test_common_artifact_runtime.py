@@ -40,7 +40,7 @@ def test_pinned_public_images_match_bootstrap_yaml_and_use_immutable_identities(
         assert IMAGE_ID_RE.fullmatch(bundle["image_id"]), bundle
         assert IMAGE_ID_RE.fullmatch(bundle["config_id"]) and "  " + key + "_config_id: " + bundle["config_id"] in bootstrap
         assert SHA256_RE.fullmatch(bundle["archive_sha256"]), bundle
-        assert bundle["url"].startswith("https://github.com/kingcharleslzy-ai/bizhub-installer/releases/download/")
+        assert bundle["url"].startswith("https://github.com/kingcharleslzy-ai/bizhub-bos/releases/download/")
         assert f"  {key}_tag: {bundle['tag']}" in bootstrap
         assert f"  {key}_image_id: {bundle['image_id']}" in bootstrap
         assert f"  {key}_bundle_sha256: {bundle['archive_sha256']}" in bootstrap
