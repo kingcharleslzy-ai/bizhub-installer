@@ -101,10 +101,17 @@ class ErpApi:
     def __init__(self, base: str, username: str, password: str):
         self.base = base.rstrip("/")
         self.opener = build_opener(HTTPCookieProcessor(http.cookiejar.CookieJar()))
+        self.csrf_token = ""
         self.login(username, password)
 
     def login(self, username: str, password: str) -> dict:
-        return self.call("/api/method/login", {"usr": username, "pwd": password})
+        result = self.call("/api/method/login", {"usr": username, "pwd": password})
+        # Sessions on the reviewed generic ERP image require Frappe's CSRF token on
+        # writes; take it from the image's own desktop boot, as the web client does.
+        boot = self.call("/api/method/bizhub_erp.api.desktop_boot", expected=None)
+        if isinstance(boot, dict) and isinstance(boot.get("message"), dict):
+            self.csrf_token = boot["message"].get("csrf_token") or ""
+        return result
 
     def get_text(self, path: str, expected: int = 200) -> str:
         req = Request(self.base + path, method="GET")
@@ -125,7 +132,7 @@ class ErpApi:
         payload: dict | None = None,
         *,
         method: str | None = None,
-        expected: int = 200,
+        expected: int | None = 200,
     ):
         body = json.dumps(payload).encode("utf-8") if payload is not None else None
         req_method = method or ("POST" if body is not None else "GET")
@@ -134,6 +141,8 @@ class ErpApi:
         if body is not None:
             req.add_header("Content-Type", "application/json")
             req.add_header("X-BizHub-Request", "1")
+        if self.csrf_token and req_method != "GET":
+            req.add_header("X-Frappe-CSRF-Token", self.csrf_token)
         try:
             with self.opener.open(req, timeout=30) as resp:
                 status = resp.status
@@ -145,9 +154,9 @@ class ErpApi:
             parsed = json.loads(raw)
         except ValueError:
             parsed = raw
-        if status != expected:
+        if expected is not None and status != expected:
             raise AssertionError(f"{req_method} {path}: expected {expected}, got {status}: {str(parsed)[:1500]}")
-        return parsed
+        return parsed if expected is not None or status == 200 else None
 
     def create_doc(self, doctype: str, data: dict) -> dict:
         return self.call(f"/api/resource/{quote(doctype, safe='')}", data)["data"]
@@ -278,7 +287,9 @@ def verify_generic_surface(cli, repo: Path, api: ErpApi) -> dict:
         manifest = (repo / "install/manifest.json").read_bytes()
         assert hashlib.sha256(manifest).hexdigest() == cli.REVIEWED_MANIFEST_SHA256
         profile = json.loads(manifest)["profile_id"]
-        assert cli.inspect_container(cli.EDGE_CONTAINER)["Image"] == cli.IMAGE_BUNDLES["edge"]["config_id"]
+        edge = next(image for image in json.loads(manifest)["images"] if image["name"] == "edge")
+        # The classic store records the config digest; the containerd store the manifest digest.
+        assert cli.inspect_container(cli.EDGE_CONTAINER)["Image"] in (edge["config_id"], edge["oci_digest"])
         installed = run(["docker", "exec", cli.EDGE_CONTAINER, "cat", "/usr/share/nginx/html/app/version.json"])
         assert version_json == json.loads(installed.stdout)
         assert set(version_json) == {"app", "buildTime", "git"}
@@ -709,10 +720,11 @@ def synthetic_task_backend(cli, site):
 
 
 def check_scopes(cli, api, site, company, flow, public, *, recovered=False):
-    if not recovered:
-        api.create_doc("Company", {"company_name": "Other Synthetic Company", "abbr": "OTH",
-                                   "country": "United States", "default_currency": "USD",
-                                   "create_chart_of_accounts_based_on": "Standard Template", "chart_of_accounts": "Standard"})
+    # The second company exists only while its denials are checked: the generic
+    # runtime serves one company per instance and refuses when it sees two.
+    api.create_doc("Company", {"company_name": "Other Synthetic Company", "abbr": "OTH",
+                               "country": "United States", "default_currency": "USD",
+                               "create_chart_of_accounts_based_on": "Standard Template", "chart_of_accounts": "Standard"})
     assert api.get_doc("Company", "Other Synthetic Company")["name"] == "Other Synthetic Company"
     before = query_ledger_and_stock(site, company)
     name = flow["documents"]["production_stock_entry"]
@@ -789,6 +801,8 @@ def check_scopes(cli, api, site, company, flow, public, *, recovered=False):
                 run(cli.compose_cmd("stop", "bizhub-edge"))
                 raise AssertionError(f"{endpoint} did not deny {tool} on permission grounds ({code})")
         print(f"{endpoint}: authenticated tool checks + company and six operation denials passed", flush=True)
+    api.call("/api/resource/Company/" + quote("Other Synthetic Company", safe=""), method="DELETE", expected=None)
+    assert [row["name"] for row in api.list_docs("Company")] == [company]
     assert api.get_doc("Stock Entry", name) == original
     assert query_ledger_and_stock(site, company) == before
     if recovered:
@@ -1104,8 +1118,24 @@ def main() -> None:
     cli.write_secure(cli.ETC / "secrets.env", cli.format_env_file(config))
     run([*update_command, "--cloud-duty", "agno_api"], cwd=args.repo)
     duty_hash = json.loads(update_plan.read_text())["plan_hash"]
-    run([str(args.repo / "bizhubctl"), "update", "--plan", str(update_plan), "--approve", duty_hash])
-    assert cli.cloud_duty_status(cli.installed()["instance"])["status"] == "healthy"
+    duty_update = [str(args.repo / "bizhubctl"), "update", "--plan", str(update_plan), "--approve", duty_hash]
+    if cli.REVIEWED_MANIFEST_SHA256:
+        # The native worker reads its pause switch with the task account, which the
+        # ledger only serves after the offsite drill activates access. A sample never
+        # activates, so the worker must stay blocked and never call a model.
+        try:
+            run(duty_update)
+        except RuntimeError as exc:
+            assert "cloud_duty_desk failed health verification" in str(exc), exc
+        else:
+            raise AssertionError("cloud duty reported healthy before access activation")
+        status = json.loads((cli.volume("cloud-duty-state") / "cloud_duty_worker_status.json").read_bytes())
+        assert (status["status"], status["failure_category"], status["model_invoked"]) == (
+            "blocked", "control_unreadable", False), status
+        assert cli.cloud_duty_status(cli.installed()["instance"])["status"] == "unhealthy"
+    else:
+        run(duty_update)
+        assert cli.cloud_duty_status(cli.installed()["instance"])["status"] == "healthy"
     duty_env = cli.inspect_container("bizhub-cloud-duty")["Config"]["Env"]
     assert not any("DB_URL" in item or "ROOT_PASSWORD" in item or "ACP_" in item for item in duty_env)
     env = dict(item.split("=", 1) for item in duty_env)
@@ -1143,7 +1173,9 @@ async def exercise():
         await erp.close()
 asyncio.run(exercise())
 """, assigned, "bizhub-task@" + site, "native" if cli.REVIEWED_MANIFEST_SHA256 else "legacy"])
-    print("API duty healthy, assigned comment written and read back (no live provider call)", flush=True)
+    print("API duty fail-closed before activation, assigned comment written and read back through a leased backend"
+          if cli.REVIEWED_MANIFEST_SHA256 else
+          "API duty healthy, assigned comment written and read back (no live provider call)", flush=True)
     run([str(args.repo / "bizhubctl"), "update", "--plan", str(args.plan), "--approve", args.plan_hash])
     run(["apt-get", "-qq", "update"])
     run(["apt-get", "-qq", "install", "-y", "restic"])

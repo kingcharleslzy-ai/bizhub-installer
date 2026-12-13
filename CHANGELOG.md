@@ -1,5 +1,30 @@
 # Changelog
 
+## v0.8.0
+
+首个正式通用版。本版起品牌为「必知 · BizHub BOS」，安装器只认新仓库地址 `kingcharleslzy-ai/bizhub-bos`。
+
+**亮点**
+
+- **按层增量拉取三镜像。** 账本（`bizhub-erp`）、通用运行时（`bizhub-generic-runtime`）、网页入口（`bizhub-generic-edge`）三件全部从公开 GHCR 按 `@sha256:` 固定摘要匿名拉取，只下载缺的层，不再下整包。三件同源于通用底座提交 `360724781273`，镜像清单 SHA-256 为 `ef88e74a923fc6433edd72bb123e0c2406441babbd193294ee5a9dd7339f7844`，随本版一起签名证明。
+- **通用开箱和老板五数。** 系统内开箱向导；老板五个数一屏看，每个数都能一路追到原始单据。
+- **数电票、多渠道收件、工作台与权限闭环。** 数电票解析并和采购、销售单配对；邮箱和企业 IM 收件只出候选；要人确认的事统一进工作台，读、写、审批各按角色核权。可选工人默认全部关闭，按批准的计划逐个开启。
+- **手机液态玻璃端。** 苹果 iOS 液态玻璃质感的手机网页端。
+- **青屿样板 30 天真账六关验收。** 在全新空白机上：10 个容器零内存溢出，30 天整月账逐笔核对 11,377 = 11,377，零 500、零 403，第 4 关老板真实结案和转关注都走通，私有词扫描 0 命中。
+- **起步门槛。** 最低安全起步 4 核、8 GB 内存另配 4 GB 交换空间、50 GB 可用硬盘（Ubuntu 24.04 x86_64）。
+
+**已知限制**：值班工人要在异地备份和恢复演练解锁访问之后再开；解锁前开启会停在“暂停领件”、不调用模型。桌面客户端和手机 App 仍是内测；`v0.3.0` 及各预览版标签照旧保留。
+
+**Highlights (English)**
+
+- First generally available generic release, branded "必知 · BizHub BOS". The installer accepts only the `kingcharleslzy-ai/bizhub-bos` origin.
+- All three images (`bizhub-erp`, `bizhub-generic-runtime`, `bizhub-generic-edge`) are pulled anonymously from public GHCR by immutable `@sha256:` digest, layer by layer. They share generic core commit `360724781273`; the attested image manifest has SHA-256 `ef88e74a923fc6433edd72bb123e0c2406441babbd193294ee5a9dd7339f7844`.
+- Generic onboarding, the owner's five key figures with drill-down to source documents, e-invoice matching, multi-channel intake, and a role-checked workbench. Optional workers stay off until an approved plan enables one.
+- Liquid-glass mobile web pages.
+- Qingyu sample acceptance on a blank host: 10 containers with zero OOM, a full 30-day ledger reconciled 11,377 = 11,377, zero HTTP 500 or 403, and zero private-term hits.
+- Minimum safe baseline: 4 CPU cores, 8 GB RAM plus 4 GB swap, 50 GB free disk on Ubuntu 24.04 x86_64.
+- Known limitations: enable cloud duty only after the offsite backup drill activates access; before that the worker stays blocked and never calls a model. The desktop client and mobile apps remain internal betas.
+
 ## v0.8.0-preview.3
 
 - The supervisor streams progress as it checks the ledger. Choose minimal, summary (default), or full detail.
