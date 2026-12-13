@@ -548,6 +548,137 @@ def test_signed_group_binds_source_version_and_all_three_images(monkeypatch, tmp
         cli.release_manifest(source)
 
 
+def registry_group(cli, monkeypatch, tmp_path):
+    source_sha = "a" * 40
+    images = [dict(name=n, transport="registry", oci_digest="sha256:" + c * 64, config_id="sha256:" + d * 64,
+                   registry_ref=cli.REGISTRY_REPOSITORIES[n] + "@sha256:" + c * 64)
+              for n, c, d in (("erp", "1", "4"), ("runtime", "2", "5"), ("edge", "3", "6"))]
+    data = dict(source_sha=source_sha, platform="linux/amd64", profile_id="generic",
+                github_run_id=10, github_run_attempt=2, installer_min="v0.8.0-preview.3",
+                workflow_ref="example/core/.github/workflows/erpnext-image.yml@refs/heads/main",
+                registry_digest="sha256:" + "b" * 64, workers=list(cli.WORKERS), reader_roles=["generic-reader"],
+                images=images,
+                base_digests={k: "base@sha256:" + "b" * 64 for k in ("EDGE_IMAGE", "ERP_BASE", "NODE_IMAGE", "PYTHON_IMAGE")},
+                app_versions=dict(frappe="16", erpnext="16", bizhub_erp="1", hrms="16"),
+                lock_digests={k: "sha256:" + "b" * 64 for k in ("generic.lock.json", "package-lock.json", "requirements-tencent-live.lock")})
+    monkeypatch.setattr(cli, "CORE_SOURCE_COMMIT", source_sha)
+    monkeypatch.setattr(cli, "IMAGE_BUNDLES", {})
+    monkeypatch.setattr(cli, "PINNED_IMAGES", {**cli.PINNED_IMAGES, **{i["name"]: i["registry_ref"] for i in images}})
+    monkeypatch.setattr(cli, "repository_root", lambda: tmp_path)
+    path = tmp_path / "install/manifest.json"
+    path.parent.mkdir(exist_ok=True)
+    path.write_bytes(cli.canonical(data))
+    monkeypatch.setattr(cli, "REVIEWED_MANIFEST_SHA256", cli.file_digest(path))
+    (tmp_path / "install/SHA256SUMS").write_text(f"{cli.REVIEWED_MANIFEST_SHA256}  manifest.json\n")
+    return data
+
+
+def fake_registry_docker(cli, monkeypatch, data, inspected=None):
+    calls = []
+    by_ref = {i["registry_ref"]: i for i in data["images"]}
+
+    def run(args, check=True):
+        calls.append(args)
+        if args[:3] == ["docker", "image", "inspect"]:
+            image = by_ref[args[3]]
+            labels = {} if image["name"] == "erp" else {
+                "org.opencontainers.image.revision": data["source_sha"], "com.bizhub.layer": "generic-" + image["name"]}
+            info = dict(Id=image["config_id"], RepoDigests=[image["registry_ref"]], Os="linux",
+                        Architecture="amd64", Config={"Labels": labels})
+            if inspected:
+                info = inspected(image["name"], info)
+            return SimpleNamespace(stdout=json.dumps([info]), returncode=0)
+        if args[:2] == ["docker", "run"]:
+            out = [data["lock_digests"]["generic.lock.json"], data["registry_digest"], data["workers"], data["reader_roles"]]
+            return SimpleNamespace(stdout=json.dumps(out), returncode=0)
+        return SimpleNamespace(stdout="", returncode=0)
+
+    monkeypatch.setattr(cli, "run", run)
+    return calls
+
+
+def test_registry_group_pulls_fixed_digests_and_binds_every_identity(monkeypatch, tmp_path):
+    cli = load_cli()
+    data = registry_group(cli, monkeypatch, tmp_path)
+    cli.validate_manifest(data)
+    calls = fake_registry_docker(cli, monkeypatch, data)
+    cli.load_manifest_images(data)
+    refs = [i["registry_ref"] for i in data["images"]]
+    assert [c[2] for c in calls if c[:2] == ["docker", "pull"]] == refs
+    assert not any(c[0] == "curl" or c[:2] == ["docker", "load"] for c in calls)
+    probe, = [c for c in calls if c[:2] == ["docker", "run"]]
+    assert data["images"][1]["config_id"] in probe and "--pull" in probe
+    # containerd image store reports the pulled manifest digest as Id.
+    fake_registry_docker(cli, monkeypatch, data, lambda name, info: dict(info, Id=info["RepoDigests"][0].split("@")[1]))
+    cli.load_manifest_images(data)
+    # The plan path pulls each registry image once and records its local identity.
+    monkeypatch.setattr(cli, "release_manifest", lambda source: data)
+    fake_registry_docker(cli, monkeypatch, data)
+    fake, pulls = cli.run, []
+
+    def run(args, check=True):
+        if args[:2] == ["docker", "pull"]:
+            pulls.append(args[2])
+        if args[:3] == ["docker", "image", "inspect"] and args[3] not in refs:
+            digest = args[3].split("@")[1]
+            return SimpleNamespace(stdout=json.dumps([dict(Id=digest, RepoDigests=[args[3]])]), returncode=0)
+        return fake(args, check)
+
+    monkeypatch.setattr(cli, "run", run)
+    plan = {"images": dict(cli.PINNED_IMAGES), "image_bundles": {},
+            "source": {"manifest_sha256": cli.REVIEWED_MANIFEST_SHA256}}
+    ids = cli.prepare_images(plan)
+    assert sorted(pulls) == sorted(refs + [cli.PINNED_IMAGES["mariadb"], cli.PINNED_IMAGES["redis"]])
+    assert {k: ids[k] for k in ("erp", "runtime", "edge")} == {i["name"]: i["config_id"] for i in data["images"]}
+
+
+def test_registry_group_rejects_unpinned_or_mismatched_images(monkeypatch, tmp_path):
+    cli = load_cli()
+    data = registry_group(cli, monkeypatch, tmp_path)
+    erp = data["images"][0]
+    other = "sha256:" + "9" * 64
+    for item in (dict(erp, registry_ref="ghcr.io/someone-else/bizhub-erp@" + erp["oci_digest"]),
+                 dict(erp, registry_ref=cli.REGISTRY_REPOSITORIES["runtime"] + "@" + erp["oci_digest"]),
+                 dict(erp, registry_ref=cli.REGISTRY_REPOSITORIES["erp"] + ":latest"),
+                 dict(erp, registry_ref=cli.REGISTRY_REPOSITORIES["erp"] + "@" + other),
+                 dict(erp, oci_digest="sha256:" + "A" * 64), dict(erp, config_id="latest"),
+                 dict(erp, extra="field"), {k: v for k, v in erp.items() if k != "config_id"},
+                 dict(erp, transport=None, archive="erp.tar", archive_sha256="c" * 64)):
+        with pytest.raises(ValueError):
+            cli.validate_manifest(dict(data, images=[item, *data["images"][1:]]))
+    monkeypatch.setattr(cli, "PINNED_IMAGES", dict(cli.PINNED_IMAGES, erp="ghcr.io/kingcharleslzy-ai/bizhub-erp@" + other))
+    with pytest.raises(ValueError, match="erp"):
+        cli.validate_manifest(data)
+    data = registry_group(cli, monkeypatch, tmp_path)
+    monkeypatch.setattr(cli, "IMAGE_BUNDLES", {"runtime": {"tag": "t"}})
+    with pytest.raises(ValueError, match="mixed"):
+        cli.validate_manifest(data)
+    monkeypatch.setattr(cli, "IMAGE_BUNDLES", {})
+    cli.validate_manifest(data)
+    for change in (lambda n, i: dict(i, Id=other), lambda n, i: dict(i, RepoDigests=[]),
+                   lambda n, i: dict(i, RepoDigests=[i["RepoDigests"][0].replace("kingcharleslzy-ai", "mirror")]),
+                   lambda n, i: dict(i, Architecture="arm64"), lambda n, i: dict(i, Os="windows")):
+        fake_registry_docker(cli, monkeypatch, data, lambda n, i, change=change: change(n, i) if n == "erp" else i)
+        with pytest.raises(RuntimeError, match="erp"):
+            cli.load_manifest_images(data)
+    for name, labels in (("runtime", {"org.opencontainers.image.revision": "b" * 40, "com.bizhub.layer": "generic-runtime"}),
+                         ("edge", {"org.opencontainers.image.revision": data["source_sha"], "com.bizhub.layer": "generic-runtime"}),
+                         ("edge", {"org.opencontainers.image.revision": data["source_sha"]})):
+        fake_registry_docker(cli, monkeypatch, data,
+                             lambda n, i, name=name, labels=labels: dict(i, Config={"Labels": labels}) if n == name else i)
+        with pytest.raises(RuntimeError, match=name):
+            cli.load_manifest_images(data)
+    sums = tmp_path / "install/SHA256SUMS"
+    line = f"{cli.REVIEWED_MANIFEST_SHA256}  manifest.json\n"
+    for text in (line + "c" * 64 + "  erp.tar\n", "c" * 64 + "  manifest.json\n", line.replace("  ", " "),
+                 line.replace("\n", "\r\n"), ""):
+        sums.write_text(text, newline="")
+        calls = fake_registry_docker(cli, monkeypatch, data)
+        with pytest.raises(ValueError, match="SHA256SUMS"):
+            cli.load_manifest_images(data)
+        assert not calls
+
+
 def test_upgrade_preserves_pause_and_never_overwrites_a_shared_ledger(duty_site, tmp_path, monkeypatch):
     cli, plan = duty_site
     monkeypatch.setattr(cli, "volume", lambda name: tmp_path / name)
