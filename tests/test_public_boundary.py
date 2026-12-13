@@ -42,12 +42,29 @@ def public_files():
             yield path
 
 
+IMAGE_MANIFEST = ROOT / "install/manifest.json"
+BUILD_WORKFLOW = ".github/workflows/erpnext-image.yml@refs/heads/main"
+
+
+def scanned_text(path: Path, text: str) -> str:
+    """The maintainer allows one exception: the reviewed image manifest's
+    workflow_ref may name the private build repository, and nothing else."""
+    if path != IMAGE_MANIFEST:
+        return text
+    data = json.loads(text)
+    owner, name, workflow = data["workflow_ref"].split("/", 2)
+    if (owner == "kingcharleslzy-ai" and workflow == BUILD_WORKFLOW
+            and len(name) == MARKERS["repository"]["length"] and contains_private_marker(name, "repository")):
+        data["workflow_ref"] = ""
+    return json.dumps(data, ensure_ascii=False)
+
+
 def test_private_company_terms_are_absent():
     forbidden = ["repository", "domain", "materialA", "materialB", "nameB", "provider"]
     findings = []
     for path in public_files():
         try:
-            text = path.read_text(encoding="utf-8")
+            text = scanned_text(path, path.read_text(encoding="utf-8"))
         except UnicodeDecodeError:
             continue
         for value in forbidden:
