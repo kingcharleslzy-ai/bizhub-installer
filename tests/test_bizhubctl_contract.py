@@ -832,3 +832,95 @@ def test_direct_private_file_list(service_ledger, monkeypatch):
     doc.owner = "other"
     assert query(current)[0] == query(legacy)[0] == 403
     assert not queries
+
+
+def _site_setup_script():
+    import ast
+
+    tree = ast.parse((ROOT / "deploy/erpnext_bootstrap.py").read_text(encoding="utf-8"))
+    func = next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == "bootstrap_site")
+    return next(node.value.value for node in ast.walk(func) if isinstance(node, ast.Assign)
+                and getattr(node.targets[0], "id", "") == "inner_script")
+
+
+def _run_site_setup(monkeypatch, users, admin_username="owner"):
+    import io
+    import os
+
+    class Doc(SimpleNamespace):
+        def append(self, field, row):
+            getattr(self, field).append(SimpleNamespace(**row))
+
+        def insert(self, **kw):
+            users[self.email] = self
+
+        def save(self, **kw):
+            users[self.name] = self
+
+    def get_doc(kind, name=None):
+        if isinstance(kind, dict):
+            data = dict(kind)
+            data["roles"] = [SimpleNamespace(**row) for row in data.get("roles", [])]
+            return Doc(name=data.get("email"), **data)
+        if kind == "User":
+            return users[name]
+        return Doc(name=name, tax_id=None)
+
+    def exists(kind, name=None):
+        return kind in ("Company", "Role") or (kind == "User" and name in users)
+
+    users.setdefault("Administrator", Doc(name="Administrator", roles=[]))
+    db = SimpleNamespace(exists=exists, set_single_value=lambda *a: None, get_single_value=lambda *a, **kw: 0,
+                         commit=lambda: None)
+    frappe = SimpleNamespace(init=lambda **kw: None, connect=lambda: None, set_user=lambda user: None,
+                             get_installed_apps=lambda: ["frappe", "erpnext", "bizhub_erp"], db=db,
+                             cache=SimpleNamespace(delete_value=lambda key: None), get_doc=get_doc,
+                             conf=SimpleNamespace(pause_scheduler=True), clear_document_cache=lambda *a: None,
+                             destroy=lambda: None)
+    modules = {"frappe": frappe, "frappe.utils": SimpleNamespace(), "frappe.core": SimpleNamespace(),
+               "frappe.core.doctype": SimpleNamespace(), "frappe.core.doctype.system_settings": SimpleNamespace(),
+               "frappe.core.doctype.system_settings.system_settings": SimpleNamespace(
+                   clear_system_settings_cache=lambda: None),
+               "frappe.utils.password": SimpleNamespace(update_password=lambda *a: None),
+               "frappe.utils.scheduler": SimpleNamespace(enable_scheduler=lambda: None,
+                                                         is_scheduler_inactive=lambda: False)}
+    for name, module in modules.items():
+        monkeypatch.setitem(sys.modules, name, module)
+    monkeypatch.setattr(os, "chdir", lambda path: None)
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps({
+        "site": "example.test", "legal_name": "Example", "abbr": "EX", "sample_tax_id": None, "country": "China",
+        "timezone": "Asia/Shanghai", "currency": "CNY", "year": 2026, "admin_username": admin_username,
+        "admin_password": "unused"})))
+    exec(compile(_site_setup_script(), "inner_script", "exec"), {"__name__": "inner_script"})
+    return users
+
+
+def test_site_setup_grants_page_writer_only_to_owner(monkeypatch):
+    owner = "owner@example.test"
+    roles = lambda users, name: [row.role for row in users[name].roles]
+    users = _run_site_setup(monkeypatch, {})
+    assert roles(users, owner).count("BizHub 页面写账") == 1 and "BizHub 所有者" in roles(users, owner)
+    _run_site_setup(monkeypatch, users)
+    assert roles(users, owner).count("BizHub 页面写账") == 1
+    # Older generic sites gain the role once on the next bootstrap.
+    users[owner].roles = [SimpleNamespace(role="BizHub 所有者")]
+    _run_site_setup(monkeypatch, users)
+    assert roles(users, owner).count("BizHub 页面写账") == 1 and roles(users, owner).count("BizHub 所有者") == 1
+    assert "BizHub Ledger Writer" not in roles(users, owner) and roles(users, "Administrator") == ["BizHub 所有者"]
+
+
+def test_service_and_readonly_accounts_never_get_ledger_write_roles():
+    import ast
+
+    source = (ROOT / "deploy/erpnext_bootstrap.py").read_text(encoding="utf-8")
+    tree = ast.parse(source)
+    func = next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == "service_accounts")
+    rows = next(node.value.elts for node in ast.walk(func) if isinstance(node, ast.Assign)
+                and getattr(node.targets[0], "id", "") == "identities")
+    identities = dict(ast.literal_eval(ast.Tuple(row.elts[:2], ast.Load())) for row in rows)
+    assert set(identities) == {"bizhub-readonly", "bizhub-task", "bizhub-ingress", "bizhub-direct", "bizhub-gateway"}
+    assert not set(identities.values()) & {"BizHub 页面写账", "BizHub Ledger Writer"}
+    # Each service account keeps exactly its one dedicated role, checked again at every verification.
+    assert 'if not doc.enabled or {row.role for row in doc.roles} != {role}:' in source
+    assert source.count("BizHub 页面写账") == 1 and "BizHub Ledger Writer" not in source
+    assert "页面写账" not in (ROOT / "deploy/service_access.py").read_text(encoding="utf-8")
