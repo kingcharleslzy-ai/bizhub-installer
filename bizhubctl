@@ -95,6 +95,14 @@ IMAGE_BUNDLES: dict[str, dict[str, str]] = {
     },
 }
 CORE_SOURCE_COMMIT = "3b94d5fce13c52c63245ce73523aaa94433a68ae"
+# Registry-transport manifests may only name these repositories, each pinned by
+# "@" plus the manifest's own OCI digest; never a tag or another repository.
+REGISTRY_REPOSITORIES = {
+    "erp": "ghcr.io/kingcharleslzy-ai/bizhub-erp",
+    "runtime": "ghcr.io/kingcharleslzy-ai/bizhub-generic-runtime",
+    "edge": "ghcr.io/kingcharleslzy-ai/bizhub-generic-edge",
+}
+REGISTRY_IMAGE_FIELDS = {"name", "transport", "registry_ref", "oci_digest", "config_id"}
 
 ROOT = Path(os.getenv("BIZHUBCTL_ROOT", "/")).resolve()
 if ROOT != Path("/"):
@@ -1461,10 +1469,25 @@ def validate_manifest(data):
         if set(data[key]) != names or not all(re.fullmatch(pattern, value) for value in data[key].values()):
             raise ValueError(f"invalid manifest {key}")
     names = {"erp", "runtime", "edge"}
-    if (set(IMAGE_BUNDLES) != names or len(data["images"]) != 3
-            or {image["name"] for image in data["images"]} != names):
+    images = data.get("images")
+    if (not isinstance(images, list) or len(images) != 3 or not all(isinstance(image, dict) for image in images)
+            or {image.get("name") for image in images} != names):
+        raise ValueError("exactly three reviewed images required")
+    if registry_transport(data):
+        if not all(image.get("transport") == "registry" for image in images) or names & set(IMAGE_BUNDLES):
+            raise ValueError("registry and archive image transports cannot be mixed")
+        for image in images:
+            name = image["name"]
+            if (set(image) != REGISTRY_IMAGE_FIELDS
+                    or not all(isinstance(image[k], str) and re.fullmatch(digest, image[k])
+                               for k in ("oci_digest", "config_id"))
+                    or image["registry_ref"] != REGISTRY_REPOSITORIES[name] + "@" + image["oci_digest"]
+                    or PINNED_IMAGES[name] != image["registry_ref"]):
+                raise ValueError(f"unapproved registry image for {name}")
+        return
+    if set(IMAGE_BUNDLES) != names:
         raise ValueError("exactly three reviewed image archives required")
-    for image in data["images"]:
+    for image in images:
         name = image["name"]
         spec = IMAGE_BUNDLES[name]
         if (image["archive"] != name + ".tar" or spec["tag"] != PINNED_IMAGES[name]
@@ -1473,6 +1496,11 @@ def validate_manifest(data):
                 or any(image[k] != spec[k] for k in ("archive_sha256", "config_id", "oci_digest"))
                 or spec["image_id"] not in (image["oci_digest"], image["config_id"])):
             raise ValueError(f"unapproved image identity for {name}")
+
+
+def registry_transport(manifest):
+    """Any registry item makes the whole manifest registry-only; validate_manifest rejects mixing."""
+    return any(image.get("transport") == "registry" for image in manifest["images"])
 
 
 def hosted_rehearsal(source):
@@ -1548,7 +1576,39 @@ def verify_oci_archive(path, spec):
             blob(layer, layer=True)
 
 
+def pull_registry_images(manifest):
+    """Pull each reviewed digest layer by layer, then bind it to the manifest identity."""
+    expected = f"{REVIEWED_MANIFEST_SHA256}  manifest.json".encode("ascii")
+    if (repository_root() / "install/SHA256SUMS").read_bytes() not in (expected, expected + b"\n"):
+        raise ValueError("SHA256SUMS differs from reviewed manifest")
+    for image in manifest["images"]:
+        name, ref = image["name"], image["registry_ref"]
+        run(["docker", "pull", ref])
+        payload = json.loads(run(["docker", "image", "inspect", ref]).stdout)
+        if not isinstance(payload, list) or len(payload) != 1 or not isinstance(payload[0], dict):
+            raise RuntimeError(f"pulled {name} image inspection is invalid")
+        info = payload[0]
+        labels = (info.get("Config") or {}).get("Labels") or {}
+        # The classic store reports the config digest as Id; the containerd store
+        # (default on fresh Docker 29 installs) reports the pulled manifest digest.
+        if (ref not in (info.get("RepoDigests") or []) or info.get("Id") not in (image["config_id"], image["oci_digest"])
+                or (info.get("Os"), info.get("Architecture")) != ("linux", "amd64")
+                or (name != "erp" and (labels.get("org.opencontainers.image.revision") != manifest["source_sha"]
+                                       or labels.get("com.bizhub.layer") != "generic-" + name))):
+            raise RuntimeError(f"pulled image differs from approved {name} image")
+
+
 def load_manifest_images(manifest):
+    if registry_transport(manifest):
+        pull_registry_images(manifest)
+        runtime_id = next(image["config_id"] for image in manifest["images"] if image["name"] == "runtime")
+    else:
+        load_archive_images(manifest)
+        runtime_id = IMAGE_BUNDLES["runtime"]["image_id"]
+    run_runtime_probe(manifest, runtime_id)
+
+
+def load_archive_images(manifest):
     # Verify every archive before loading any member of this release group.
     with tempfile.TemporaryDirectory(prefix="bizhub-images-") as directory:
         sums = Path(directory) / "SHA256SUMS"
@@ -1564,10 +1624,13 @@ def load_manifest_images(manifest):
             verify_oci_archive(path, spec)
         for image in manifest["images"]:
             run(["docker", "load", "-i", str(Path(directory) / image["archive"])])
+
+
+def run_runtime_probe(manifest, runtime_id):
     probe = run(["docker", "run", "--rm", "--pull", "never", "--network", "none", "--read-only",
                  "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--tmpfs", "/tmp:nodev,nosuid,noexec",
                  "-e", "BIZHUB_RUNTIME_PROFILE_ID=generic", "-e", "BIZHUB_RUN_BACKGROUND_LOOPS=0",
-                 "--entrypoint", "python", IMAGE_BUNDLES["runtime"]["image_id"], "-c", """
+                 "--entrypoint", "python", runtime_id, "-c", """
 import hashlib, json
 from pathlib import Path
 from backend import worker_main
@@ -1646,8 +1709,9 @@ def prepare_images(plan):
     else:
         ensure_bundled_images(plan)
     ids = {}
+    pulled = {image["name"] for image in manifest["images"]} if manifest and registry_transport(manifest) else set()
     for key, ref in plan["images"].items():
-        if key not in IMAGE_BUNDLES:
+        if key not in IMAGE_BUNDLES and key not in pulled:
             run(["docker", "pull", ref])
         image = json.loads(run(["docker", "image", "inspect", ref]).stdout)[0]
         if manifest and key in IMAGE_BUNDLES and (
