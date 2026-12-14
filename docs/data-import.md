@@ -23,11 +23,22 @@ dependency, unknown master data, negative stock, over-receipt/fulfillment/return
 or reused idempotency identity with different content fails closed. Exact replay
 returns the existing receipt/readback without another write.
 
-The public MCP exposes `bizhub_action_preview` and `bizhub_action_apply` with an
-`action` enum of `master_data`, `inventory`, `procurement`, or `sales`. It never
+The public `bizhub-mcp` plugin is strictly read-only and uses a dedicated `0600`
+`BIZHUB_AI_TOKEN_FILE` (`bizhub-ai@<site>`, never an administrator password). It
+exposes seven bounded installation, health, five-state `bizhub_backup_status`,
+resource-query, and `bizhub_action_preview` tools (`master_data`, `inventory`,
+`procurement`, or `sales`), and never performs direct mutations.
+
+Controlled ERPNext configuration, custom fields, print formats, and batch CSV
+imports run directly against Frappe `v16.61.0` native `POST /api/v2/mcp` (13
+built-in tools), REST v2, and private `/api/method/upload_file` + `Data Import`
+only while the owner has opened a time-bounded maintenance window via
+`POST /api/method/bizhub_ai_window` (and opening balances go through the single
+opening-balance Owner `preview → owner confirmation → apply`). It never
 accepts a database path, SQL, arbitrary URL, shell command, or credential value.
-Credentials and customer-specific source interpretation remain in the private
-adapter environment.
+Credentials and customer-specific source interpretation remain outside chat and
+repository files; see
+[`plugins/bizhub-core/skills/bizhub-bootstrap/SKILL.md`](../plugins/bizhub-core/skills/bizhub-bootstrap/SKILL.md).
 
 ## Historical preview contracts
 

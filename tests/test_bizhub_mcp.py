@@ -24,6 +24,10 @@ class McpSession:
         self.env = env or {}
 
     def __enter__(self) -> "McpSession":
+        clean_env = {
+            k: v for k, v in os.environ.items()
+            if k not in {"BIZHUB_INSTANCE_URL", "BIZHUB_AI_TOKEN_FILE"}
+        }
         self.process = subprocess.Popen(
             [MCP_CONFIG["command"], *MCP_CONFIG["args"]],
             cwd=PLUGIN / MCP_CONFIG.get("cwd", "."),
@@ -31,7 +35,7 @@ class McpSession:
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
-            env={**os.environ, **self.env},
+            env={**clean_env, **self.env},
         )
         return self
 
@@ -58,25 +62,39 @@ class McpSession:
 
 class FakeBizHub(BaseHTTPRequestHandler):
     calls: list[tuple[str, dict]] = []
+    expected_token = "ai_key_synthetic:ai_secret_synthetic"
     rule_map = {"health_summary": {"private": 0, "total": 1}, "matrix": [{"scope": "private_code", "count": 0}]}
+    cross_redirect = False
 
     def log_message(self, *_):
         return
 
-    def _json(self, status: int, payload: dict | list, cookie: bool = False):
+    def _json(self, status: int, payload: dict | list):
         body = json.dumps(payload).encode()
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
-        if cookie:
-            self.send_header("Set-Cookie", "sid=test-erp-session; HttpOnly; SameSite=Lax; Path=/")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
 
     def do_GET(self):
+        if self.cross_redirect:
+            self.send_response(302)
+            self.send_header("Location", "http://127.0.0.2:19999/api/health")
+            self.end_headers()
+            return
         if self.path == "/api/health":
-            return self._json(200, {"status": "ok", "version": "0.2.0"})
-        if self.headers.get("Cookie") != "sid=test-erp-session":
+            return self._json(200, {"status": "ok", "version": "0.8.0"})
+        if self.path == "/backup-status.json":
+            return self._json(200, {
+                "status": "ok",
+                "gap": "since recovery_point",
+                "recovery_point": "2026-12-14T00:00:00+00:00",
+                "rehearsal": False,
+                "offsite_verified": True,
+                "site_stage": "live",
+            })
+        if self.headers.get("Authorization") != f"token {self.expected_token}":
             return self._json(401, {"detail": "authentication required"})
         endpoints = {
             "/api/resource/Warehouse?limit_page_length=100": {"data": [{"name": "Stores - E2E"}]},
@@ -86,39 +104,38 @@ class FakeBizHub(BaseHTTPRequestHandler):
             "/api/resource/Stock%20Ledger%20Entry?limit_page_length=20": {"data": [{"name": str(i)} for i in range(3)]},
             "/api/attention/rule-map": self.rule_map,
             "/api/bots/catalog": {"bots": [{"id": "supervisor"}]},
-            "/api/auth/me": {"authenticated": True, "erpnext_user": "admin@e2e.local"},
+            "/api/auth/me": {"authenticated": True, "erpnext_user": "bizhub-ai@e2e.local"},
         }
         return self._json(200, endpoints.get(self.path, {}))
 
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", "0"))) or b"{}")
         self.calls.append((self.path, body))
-        if self.path == "/api/method/login":
-            return self._json(200, {"message": "Logged In"}, cookie=True)
-        if self.headers.get("X-BizHub-Request") != "1" or self.headers.get("Cookie") != "sid=test-erp-session":
+        if (self.headers.get("X-BizHub-Request") != "1"
+                or self.headers.get("Authorization") != f"token {self.expected_token}"):
             return self._json(403, {"detail": "rejected"})
         if self.path == "/api/business-edits/preview":
             return self._json(200, {"status": "preview_ready", "preview_digest": "d" * 64})
-        if self.path == "/api/business-edits/apply":
-            return self._json(200, {"status": "applied", "owner_ref": "erpnext:document-owner"})
         return self._json(404, {"detail": "missing"})
 
 
 class BizHubMcpTests(unittest.TestCase):
     def test_exact_bounded_tool_catalog(self):
+        self.assertEqual(MCP_CONFIG["env_vars"], ["BIZHUB_INSTANCE_URL", "BIZHUB_AI_TOKEN_FILE"])
         with McpSession() as session:
             initialized = session.request(1, "initialize", {"protocolVersion": "2099", "capabilities": {}})
             self.assertEqual(initialized["result"]["protocolVersion"], "2024-11-05")
             listed = session.request(2, "tools/list")["result"]["tools"]
         self.assertEqual([tool["name"] for tool in listed], [
             "bizhub_bootstrap_status", "bizhub_bootstrap_questions", "bizhub_target_preflight",
-            "bizhub_instance_health", "bizhub_resource_query", "bizhub_action_preview", "bizhub_action_apply",
+            "bizhub_instance_health", "bizhub_backup_status", "bizhub_resource_query", "bizhub_action_preview",
         ])
+        self.assertNotIn("bizhub_action_apply", [tool["name"] for tool in listed])
         for tool in listed:
             schema = json.dumps(tool["inputSchema"])
             self.assertNotIn("url", schema.lower())
             self.assertNotIn("shell", schema.lower())
-        self.assertFalse(listed[-1]["annotations"]["readOnlyHint"])
+            self.assertTrue(tool["annotations"]["readOnlyHint"])
 
     def test_bootstrap_is_short_and_reports_real_boundary(self):
         with McpSession() as session:
@@ -132,55 +149,78 @@ class BizHubMcpTests(unittest.TestCase):
         self.assertFalse(preflight["target_verified"])
         self.assertEqual(preflight["scope"], "mcp_host_only")
 
-    def test_instance_reads_preview_and_apply_use_only_configured_origin(self):
+    def test_instance_reads_and_preview_use_ai_token_file_and_reject_unsafe_files_or_redirects(self):
         FakeBizHub.calls = []
+        FakeBizHub.cross_redirect = False
         server = ThreadingHTTPServer(("127.0.0.1", 0), FakeBizHub)
         thread = Thread(target=server.serve_forever, daemon=True)
         thread.start()
-        with tempfile.TemporaryDirectory() as temporary:
-            password = Path(temporary) / "password"
-            password.write_text("correct horse battery staple\n", encoding="utf-8")
-            password.chmod(0o600)
-            env = {
-                "BIZHUB_INSTANCE_URL": f"http://127.0.0.1:{server.server_port}",
-                "BIZHUB_ADMIN_USERNAME": "admin",
-                "BIZHUB_ADMIN_PASSWORD_FILE": str(password),
-            }
-            with McpSession(env) as session:
-                health = session.tool(1, "bizhub_instance_health")["structuredContent"]
-                locations = session.tool(2, "bizhub_resource_query", {"resource": "locations"})["structuredContent"]
-                rule_map = session.tool(3, "bizhub_resource_query", {"resource": "rule_map"})["structuredContent"]
-                bots = session.tool(4, "bizhub_resource_query", {"resource": "bots"})["structuredContent"]
-                movements = session.tool(5, "bizhub_resource_query", {"resource": "inventory", "limit": 10})["structuredContent"]
-                data = {"doctype": "Item", "name": "RAW-MAT-01"}
-                preview = session.tool(6, "bizhub_action_preview", {"action": "master_data", "data": data})["structuredContent"]
-                applied = session.tool(7, "bizhub_action_apply", {"action": "master_data", "preview": preview})["structuredContent"]
-        server.shutdown()
-        server.server_close()
-        thread.join(timeout=2)
+        try:
+            with tempfile.TemporaryDirectory() as temporary:
+                token_file = Path(temporary) / "ai-token.secret"
+                token_file.write_text(FakeBizHub.expected_token + "\n", encoding="utf-8")
+                token_file.chmod(0o600)
+                env = {
+                    "BIZHUB_INSTANCE_URL": f"http://127.0.0.1:{server.server_port}",
+                    "BIZHUB_AI_TOKEN_FILE": str(token_file),
+                }
+                with McpSession(env) as session:
+                    health = session.tool(1, "bizhub_instance_health")["structuredContent"]
+                    backup = session.tool(2, "bizhub_backup_status")["structuredContent"]
+                    locations = session.tool(3, "bizhub_resource_query", {"resource": "locations"})["structuredContent"]
+                    rule_map = session.tool(4, "bizhub_resource_query", {"resource": "rule_map"})["structuredContent"]
+                    bots = session.tool(5, "bizhub_resource_query", {"resource": "bots"})["structuredContent"]
+                    movements = session.tool(6, "bizhub_resource_query", {"resource": "inventory", "limit": 10})["structuredContent"]
+                    data = {"doctype": "Item", "name": "RAW-MAT-01"}
+                    preview = session.tool(7, "bizhub_action_preview", {"action": "master_data", "data": data})["structuredContent"]
+                    removed = session.tool(8, "bizhub_action_apply", {"action": "master_data", "preview": preview})
+                    FakeBizHub.cross_redirect = True
+                    redirected = session.tool(9, "bizhub_resource_query", {"resource": "locations"})
+                    FakeBizHub.cross_redirect = False
+
+                # Symlink, FIFO named pipe, and group-readable token files must fail closed immediately without hanging.
+                link = Path(temporary) / "linked.secret"
+                link.symlink_to(token_file)
+                with McpSession({**env, "BIZHUB_AI_TOKEN_FILE": str(link)}) as session:
+                    self.assertTrue(session.tool(1, "bizhub_resource_query", {"resource": "locations"})["isError"])
+                fifo = Path(temporary) / "pipe.secret"
+                os.mkfifo(fifo, 0o600)
+                with McpSession({**env, "BIZHUB_AI_TOKEN_FILE": str(fifo)}) as session:
+                    self.assertTrue(session.tool(1, "bizhub_resource_query", {"resource": "locations"})["isError"])
+                token_file.chmod(0o644)
+                with McpSession(env) as session:
+                    self.assertTrue(session.tool(1, "bizhub_resource_query", {"resource": "locations"})["isError"])
+        finally:
+            FakeBizHub.cross_redirect = False
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=2)
+
         self.assertEqual(health["status"], "ok")
+        self.assertEqual(backup["site_stage"], "live")
         self.assertEqual(locations["data"][0]["name"], "Stores - E2E")
         self.assertEqual(load_cli().verify_generic_rule_map(rule_map), 0)
         self.assertEqual(bots["bots"][0]["id"], "supervisor")
         self.assertEqual(movements["data"][0]["name"], "MAT-SLE-0001")
-        self.assertEqual(applied["status"], "applied")
-        self.assertEqual([call[0] for call in FakeBizHub.calls], [
-            "/api/method/login", "/api/business-edits/preview", "/api/business-edits/apply",
-        ])
-        self.assertNotIn("correct horse", json.dumps([health, locations, rule_map, bots, movements, preview, applied]))
+        self.assertEqual(preview["status"], "preview_ready")
+        self.assertTrue(removed["isError"])
+        self.assertEqual(removed["structuredContent"]["error"], "unknown_tool")
+        self.assertTrue(redirected["isError"])
+        self.assertEqual([call[0] for call in FakeBizHub.calls], ["/api/business-edits/preview"])
+        self.assertNotIn("ai_secret_synthetic", json.dumps([health, backup, locations, rule_map, bots, movements, preview]))
 
     def test_release_mcp_checks_both_rule_map_formats_and_rejects_private_rules(self):
         cli = load_cli()
         with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0), FakeBizHub) as server:
-            password = Path(tmp) / "password"
-            password.write_text("synthetic test\n")
-            password.chmod(0o600)
+            token_file = Path(tmp) / "ai-token.secret"
+            token_file.write_text(FakeBizHub.expected_token + "\n", encoding="utf-8")
+            token_file.chmod(0o600)
             thread = Thread(target=server.serve_forever, daemon=True)
             thread.start()
             try:
                 for manifest, body in [(None, FakeBizHub.rule_map), ("a" * 64, four_sources_map())]:
                     cli.REVIEWED_MANIFEST_SHA256 = manifest
-                    args = (cli, ROOT, f"http://127.0.0.1:{server.server_port}", "admin", password)
+                    args = (cli, ROOT, f"http://127.0.0.1:{server.server_port}", token_file)
                     with patch.object(FakeBizHub, "rule_map", body):
                         exercise_mcp(*args)
                     if manifest:
@@ -196,7 +236,7 @@ class BizHubMcpTests(unittest.TestCase):
     def test_missing_or_public_http_configuration_fails_closed(self):
         cases = [
             {},
-            {"BIZHUB_INSTANCE_URL": "http://example.com", "BIZHUB_ADMIN_USERNAME": "admin", "BIZHUB_ADMIN_PASSWORD_FILE": "/missing"},
+            {"BIZHUB_INSTANCE_URL": "http://example.com", "BIZHUB_AI_TOKEN_FILE": "/missing"},
         ]
         for env in cases:
             with self.subTest(env=env), patch.dict(os.environ, env, clear=True), McpSession(env) as session:

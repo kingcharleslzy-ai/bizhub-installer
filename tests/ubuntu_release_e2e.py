@@ -644,7 +644,36 @@ def add_material_receipt(api: ErpApi, company: str, warehouse: str, qty: float) 
     return se["name"]
 
 
-def exercise_mcp(cli, repo: Path, instance_url: str, username: str, password_file: Path) -> None:
+def exercise_mcp(
+    cli,
+    repo: Path,
+    instance_url: str,
+    token_file: Path,
+    *,
+    public_url: str | None = None,
+) -> None:
+    clean_env = {
+        k: v for k, v in os.environ.items()
+        if k not in {"BIZHUB_ADMIN_USERNAME", "BIZHUB_ADMIN_PASSWORD_FILE"}
+    }
+    status_url = public_url or instance_url
+    status_proc = subprocess.run(
+        ["python3", str(repo / "plugins/bizhub-core/scripts/bizhub_mcp.py")],
+        input="\n".join(json.dumps(item) for item in [
+            {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2024-11-05", "capabilities": {}}},
+            {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "bizhub_backup_status", "arguments": {}}},
+        ]) + "\n",
+        text=True,
+        capture_output=True,
+        check=True,
+        env={**clean_env, "BIZHUB_INSTANCE_URL": status_url, "BIZHUB_AI_TOKEN_FILE": str(token_file)},
+    )
+    status_responses = [json.loads(line) for line in status_proc.stdout.splitlines()]
+    backup_status = status_responses[1]["result"]["structuredContent"]
+    assert backup_status.get("site_stage") in (
+        "new_install", "backup_pending_drill", "backup_lease_expired", "recovered_paused", "live",
+    ), backup_status
+
     messages = [
         {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2024-11-05", "capabilities": {}}},
         {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "bizhub_instance_health", "arguments": {}}},
@@ -653,10 +682,9 @@ def exercise_mcp(cli, repo: Path, instance_url: str, username: str, password_fil
         {"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "bizhub_resource_query", "arguments": {"resource": "inventory", "limit": 20}}},
     ]
     environment = {
-        **os.environ,
+        **clean_env,
         "BIZHUB_INSTANCE_URL": instance_url,
-        "BIZHUB_ADMIN_USERNAME": username,
-        "BIZHUB_ADMIN_PASSWORD_FILE": str(password_file),
+        "BIZHUB_AI_TOKEN_FILE": str(token_file),
     }
     process = subprocess.run(
         ["python3", str(repo / "plugins/bizhub-core/scripts/bizhub_mcp.py")],
@@ -1037,16 +1065,29 @@ def main() -> None:
         assert "got 403" in str(exc)
     else:
         raise AssertionError("public writes reachable before backup drill")
+    b_code, b_payload = cli.http_get_json(args.instance_url + "/backup-status.json")
+    assert b_code == 200 and b_payload.get("site_stage") == "new_install", (b_code, b_payload)
+    with build_opener().open(Request(args.instance_url + "/app/llms.txt"), timeout=20) as llms_resp:
+        llms_text = llms_resp.read().decode("utf-8")
+        assert llms_resp.status == 200 and "SKILL.md" in llms_text, llms_text
     with sample_edge() as base:
         api = ErpApi(base, admin_user, password)
         surface = verify_generic_surface(cli, args.repo.resolve(), api)
         verify_scheduler_import(api, company)
         flow = run_nine_step_business_flow(api, site, company, abbr)
         assigned = check_scopes(cli, api, site, company, flow, args.instance_url)
-        with tempfile.TemporaryDirectory() as tmp:
-            password_file = Path(tmp) / "password"
-            cli.write_secure(password_file, password.encode())
-            exercise_mcp(cli, args.repo, base, admin_user, password_file)
+    with tempfile.TemporaryDirectory() as tmp:
+        token_file = Path(tmp) / "ai-token.secret"
+        issued = json.loads(
+            run([str(args.repo / "bizhubctl"), "ai-access", "issue", "--output", str(token_file)], cwd=args.repo).stdout
+        )
+        assert issued["status"] == "issued" and (token_file.stat().st_mode & 0o777) == 0o600, issued
+        with sample_edge() as base:
+            exercise_mcp(cli, args.repo, base, token_file, public_url="http://127.0.0.1:8081")
+        revoked = json.loads(
+            run([str(args.repo / "bizhubctl"), "ai-access", "revoke", "--output", str(token_file)], cwd=args.repo).stdout
+        )
+        assert revoked["status"] == "revoked" and not token_file.exists(), revoked
     print("login, task grants, stock and ledger verified", flush=True)
 
     comp = original_plan["company_profile"]
@@ -1197,10 +1238,19 @@ with sqlite3.connect(root/'supervisor_team.db') as db:
     db.execute("create table if not exists sample (body text)")
     db.execute("insert into sample values ('synthetic conversation')")
 """])
+    with tempfile.TemporaryDirectory() as prof_tmp:
+        prof_file = Path(prof_tmp) / "profile.json"
+        prof_file.write_text(json.dumps({"customFormFields": {"Item": ["item_group"]}}), encoding="utf-8")
+        prof_res = json.loads(
+            run([str(args.repo / "bizhubctl"), "set-profile", str(prof_file)], cwd=args.repo).stdout
+        )
+        assert prof_res["status"] == "updated", prof_res
     volumes = cli.runtime_snapshot()
     ledger = query_ledger_and_stock(site, company)
     saved = json.loads(run([str(args.repo / "bizhubctl"), "backup", "--rehearsal", "--label", "before-update"]).stdout)
     assert saved["status"] == "ok" and cli.installed()["mode"] == "sample"
+    b_code, b_payload = cli.http_get_json(args.instance_url + "/backup-status.json")
+    assert b_code == 200 and b_payload.get("site_stage") == "backup_pending_drill", (b_code, b_payload)
     # Retain source volumes. A new project gets only the repository and approved plan.
     removed = json.loads(
         run(
@@ -1233,6 +1283,7 @@ with sqlite3.connect(root/'supervisor_team.db') as db:
     cli.COMPOSE_PROJECT = recovery_plan["instance"]["compose_project"]
     config = json.loads(cli.site_config(recovery_plan).read_bytes())
     assert config["pause_scheduler"] == config["mute_emails"] == 1
+    assert config.get("bizhub_profile_pack") == {"customFormFields": {"Item": ["item_group"]}}, config.get("bizhub_profile_pack")
     assert not cli.container_running("bizhub-erp-scheduler")
     print("disaster recovery kept scheduler paused and emails muted", flush=True)
     assert cli.runtime_snapshot() == volumes
