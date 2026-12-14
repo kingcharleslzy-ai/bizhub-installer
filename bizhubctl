@@ -109,6 +109,8 @@ CUSTOM_STATE = DATA / "custom-state.json"
 CUSTOM_RELEASES = DATA / "custom-releases"
 CUSTOM_SNAPSHOTS = DATA / "custom-snapshots"
 CUSTOM_RECEIPT = DATA / "custom-test-receipt.json"
+UPDATE_SNAPSHOTS = DATA / "update-snapshots"
+UPDATE_FENCE = DATA / "update-fence.json"
 MEMINFO_PATH = Path("/proc/meminfo")
 EPHEMERAL_MIN_MEM_BYTES = 2_684_354_560  # 2.5 GiB
 SAME_HOST_DRILL_MODE = "same_host_isolated"
@@ -675,14 +677,53 @@ def ensure_directories() -> None:
     os.chmod(lock_file, 0o644)
 
 
+def _fsync_dir(directory: Path) -> None:
+    try:
+        dir_fd = os.open(directory, os.O_RDONLY)
+    except FileNotFoundError:
+        return
+    try:
+        os.fsync(dir_fd)
+    except OSError as exc:
+        if exc.errno not in (errno.EINVAL, errno.ENOTSUP, getattr(errno, "EOPNOTSUPP", errno.ENOTSUP)):
+            raise
+    finally:
+        os.close(dir_fd)
+
+
+def _fsync_parent_dir(path: Path) -> None:
+    _fsync_dir(path.parent)
+
+
+def _fsync_tree(root: Path) -> None:
+    dirs: list[Path] = []
+    for item in sorted(root.rglob("*")):
+        if item.is_symlink():
+            raise RuntimeError("unsafe recovery file")
+        if item.is_dir():
+            dirs.append(item)
+        elif item.is_file():
+            fd = os.open(item, os.O_RDONLY)
+            try:
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+    for sub in reversed(dirs):
+        _fsync_dir(sub)
+    _fsync_dir(root)
+
+
 def write_secure(path: Path, content: bytes) -> None:
     temporary = path.with_suffix(path.suffix + ".new")
     with os.fdopen(os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600), "wb") as handle:
         handle.write(content)
+        handle.flush()
+        os.fsync(handle.fileno())
     os.chmod(temporary, 0o600)
     if os.geteuid() == 0:
         os.chown(temporary, 0, 0)
     temporary.replace(path)
+    _fsync_parent_dir(path)
 
 
 def read_env_file(path: Path) -> dict[str, str]:
@@ -1986,9 +2027,12 @@ for rel in ("data", "runtime", "state", "data/agent-team"):
 
 
 def verify_unchanged_plan(plan: dict[str, Any]) -> dict[str, Any]:
+    live = installed()
     health = wait_healthy(plan)
     resources = require_container_resources(plan["instance"])
+    publish_access(live)
     start_worker(plan["instance"])
+    _clear_update_fence()
     return {"status": "no_op", "plan_hash": plan["plan_hash"], "health": health, "resources": resources}
 
 
@@ -2085,6 +2129,8 @@ def site_config(state):
 
 
 def maintenance(state, enabled):
+    if not enabled:
+        _invalidate_update_fence_before_traffic()
     path = site_config(state)
     config = json.loads(path.read_bytes())
     if bool(config.get("maintenance_mode")) == enabled:
@@ -2095,6 +2141,7 @@ def maintenance(state, enabled):
     write_secure(tmp, canonical(config))
     os.chown(tmp, metadata.st_uid, metadata.st_gid)
     tmp.replace(path)
+    _fsync_parent_dir(path)
 
 
 def closed_window(state):
@@ -2426,12 +2473,23 @@ def parts(folder):
 
 
 def fingerprints(stage):
+    def _on_walk_err(err):
+        raise err
+
     out = {}
-    for item in stage.rglob("*"):
-        if item.is_symlink() or not (item.is_file() or item.is_dir()):
-            raise RuntimeError("unsafe recovery file")
-        if item.is_file() and item != stage / "manifest.json":
-            out[str(item.relative_to(stage))] = file_digest(item)
+    if stage.is_symlink() or not stage.is_dir():
+        raise RuntimeError("unsafe recovery file")
+    for dirpath, dirnames, filenames in os.walk(stage, followlinks=False, onerror=_on_walk_err):
+        base = Path(dirpath)
+        for dname in dirnames:
+            if (base / dname).is_symlink():
+                raise RuntimeError("unsafe recovery file")
+        for fname in filenames:
+            item = base / fname
+            if item.is_symlink() or not item.is_file():
+                raise RuntimeError("unsafe recovery file")
+            if item != stage / "manifest.json":
+                out[str(item.relative_to(stage))] = file_digest(item)
     return out
 
 
@@ -2533,9 +2591,12 @@ def snapshot(state, stage, window, label, *, upgrade=False, decrypt=True, rehear
             ),
         }
         write_secure(custom_stage / "release.json", canonical(custom_meta))
+    _fsync_tree(stage)
     meta = {"schema": 3, "label": label, "rehearsal": rehearsal, "created_at": start, "origin": target_fingerprint(),
             "operator": state["operator"], "ledger": ledger, "volumes": volumes, "company": json.loads((ETC / "company.json").read_bytes()),
             "images": state["images"], "source": state["source"], "plan_hash": state["plan_hash"],
+            **({"deployment": state["deployment"]} if state.get("deployment") else {}),
+            **({"image_ids": state["image_ids"]} if state.get("image_ids") else {}),
             **({"custom_pack": custom_meta} if custom_meta is not None else {}),
             "files": fingerprints(stage)}
     write_secure(stage / "manifest.json", canonical(meta))
@@ -2544,7 +2605,25 @@ def snapshot(state, stage, window, label, *, upgrade=False, decrypt=True, rehear
     return meta
 
 
-def restore_data(stage, state, *, disaster, window=None):
+def _assert_local_restore_quiesced(state: dict[str, Any]) -> None:
+    cfg = site_config(state)
+    if json.loads(cfg.read_bytes()).get("maintenance_mode") != 1:
+        raise RuntimeError("local snapshot restore requires maintenance_mode=1")
+    access_path = DATA / "public-status/access.json"
+    if access_path.is_file() and json.loads(access_path.read_text(encoding="utf-8")).get("expires", 0) != 0:
+        raise RuntimeError("public access lease must be revoked during local snapshot restore")
+    for service in (*WRITERS, "cloud-duty", "generic-worker"):
+        cname = service if service.startswith("bizhub-") else f"bizhub-{service}"
+        if container_running(cname):
+            raise RuntimeError(f"writer or worker still running during local snapshot restore: {cname}")
+    active = set(
+        run(["docker", "ps", "--filter", f"network={COMPOSE_PROJECT}_bizhub_net", "--format", "{{.Names}}"]).stdout.splitlines()
+    )
+    if active and active != {"bizhub-db", "bizhub-redis-cache", "bizhub-redis-queue"}:
+        raise RuntimeError("unexpected container connected to bizhub_net during local snapshot restore")
+
+
+def restore_data(stage, state, *, disaster, window=None, restore_volumes: bool = False, manual_quiesced: bool = False):
     meta = verify_set(stage, state)
     # Bench consumes some of its input files. Never hand it the only good copy.
     with tempfile.TemporaryDirectory(dir=BACKUPS) as tmp:
@@ -2567,11 +2646,37 @@ def restore_data(stage, state, *, disaster, window=None):
             os.chown(target_pack, owner.st_uid, owner.st_gid)
             spec["profile_pack"] = "/recovery/profile_pack.json"
         root = ensure_secrets_env()["DB_ROOT_PASSWORD"]
-        if not disaster and (not window or closed_window(state) != window):
-            raise RuntimeError("maintenance proof expired before restore")
+        if not disaster:
+            if manual_quiesced:
+                _assert_local_restore_quiesced(state)
+            elif not window or closed_window(state) != window:
+                raise RuntimeError("maintenance proof expired before restore")
         _run_erpnext_bootstrap({**spec, "action": "recover", "site": state["instance"]["erpnext_site"],
                                 "db_root_password": root, "restore_dir": tmp, "disaster": disaster}, redact=[root])
-    if disaster:
+    if restore_volumes:
+        site_root = volume("sites") / state["instance"]["erpnext_site"]
+        wanted_files = set((meta["ledger"].get("files") or {}).keys())
+        for tree in ("public/files", "private/files"):
+            tree_root = site_root / tree
+            if not tree_root.is_dir():
+                continue
+            for item in sorted(tree_root.rglob("*"), reverse=True):
+                if item.is_symlink():
+                    item.unlink()
+                elif item.is_file() and str(item.relative_to(site_root)) not in wanted_files:
+                    item.unlink()
+    if disaster or restore_volumes:
+        if restore_volumes:
+            for name in RUNTIME_VOLUMES:
+                vol_root = volume(name)
+                if not vol_root.is_dir():
+                    continue
+                wanted = set((meta["volumes"].get(name) or {}).keys())
+                for item in sorted(vol_root.rglob("*"), reverse=True):
+                    if item.is_symlink():
+                        item.unlink()
+                    elif item.is_file() and item.name in PERSISTENT and str(item.relative_to(vol_root)) not in wanted:
+                        item.unlink()
         for name, entries in meta["volumes"].items():
             for entry in entries:
                 rel = Path(entry)
@@ -2600,16 +2705,185 @@ def restore_data(stage, state, *, disaster, window=None):
         raise RuntimeError("recovery mismatch in " + ", ".join(changed or ["runtime state"]))
 
 
-def automatic_recovery(state, stage, window, meta):
-    # Private to an interrupted update, before *any* client or consumer restarts.
-    if closed_window(state) != window or verify_set(stage, state) != meta:
+def _norm_window(window: list[Any]) -> list[Any]:
+    return [list(item) if isinstance(item, tuple) else item for item in window]
+
+
+def _prepare_update_snapshot_dir(plan_hash_val: str) -> tuple[str, Path]:
+    UPDATE_SNAPSHOTS.mkdir(parents=True, exist_ok=True)
+    if UPDATE_SNAPSHOTS.is_symlink():
+        raise RuntimeError("refusing symlink at update-snapshots directory")
+    os.chmod(UPDATE_SNAPSHOTS, 0o700)
+    if os.geteuid() == 0:
+        os.chown(UPDATE_SNAPSHOTS, 0, 0)
+    snap_id = f"{datetime.now(UTC).strftime('%Y%m%dT%H%M%S%fZ')}-{plan_hash_val[:12]}"
+    if (UPDATE_SNAPSHOTS / snap_id).exists():
+        snap_id = f"{snap_id}-{secrets.token_hex(4)}"
+    snap_dir = UPDATE_SNAPSHOTS / snap_id
+    os.mkdir(snap_dir, 0o700)
+    os.chmod(snap_dir, 0o700)
+    if os.geteuid() == 0:
+        os.chown(snap_dir, 0, 0)
+    _fsync_dir(snap_dir)
+    _fsync_dir(UPDATE_SNAPSHOTS)
+    return snap_id, snap_dir
+
+
+def _classify_snapshot_dir(entry: Path) -> str:
+    manifest = entry / "manifest.json"
+    try:
+        if not manifest.exists() or manifest.is_symlink() or not manifest.is_file():
+            return "incomplete"
+        meta = json.loads(manifest.read_bytes())
+        if not isinstance(meta, dict) or meta.get("schema") != 3:
+            return "incomplete"
+        ledger, company = meta.get("ledger"), meta.get("company")
+        images, source, volumes = meta.get("images"), meta.get("source"), meta.get("volumes")
+        if (
+            not isinstance(ledger, dict) or not ledger.get("site") or not ledger.get("schema")
+            or not isinstance(ledger.get("rows"), dict)
+            or not isinstance(company, dict) or not company.get("legal_name") or not company.get("profile_id")
+            or not isinstance(images, dict) or not images.get("erp")
+            or not isinstance(source, dict) or not source.get("core_source_commit")
+            or not isinstance(volumes, dict) or set(volumes) != set(RUNTIME_VOLUMES)
+            or not meta.get("plan_hash") or not meta.get("operator")
+            or meta.get("files") != fingerprints(entry)
+        ):
+            return "incomplete"
+        if "custom_pack" in meta:
+            eff = effective_erp_image({"images": images, "image_ids": {}}, meta.get("custom_pack"))
+            archive_file = entry / "custom/image.tar.gz"
+            pack_dir = entry / "custom/pack"
+            if (
+                not eff["custom"] or not archive_file.is_file() or archive_file.is_symlink()
+                or not (entry / "custom/release.json").is_file()
+                or not pack_dir.is_dir() or pack_dir.is_symlink()
+                or not secrets.compare_digest(file_digest(archive_file), eff["image_archive_sha256"])
+                or validate_customer_pack_dir(pack_dir)["pack_sha"] != eff["pack_sha"]
+            ):
+                return "incomplete"
+        elif (entry / "custom").exists():
+            return "incomplete"
+        parts(entry / "erp")
+        return "valid"
+    except (ValueError, KeyError, TypeError, RuntimeError, gzip.BadGzipFile, tarfile.TarError, EOFError, zlib.error):
+        return "incomplete"
+    except (FileNotFoundError, NotADirectoryError, IsADirectoryError):
+        return "incomplete"
+    except OSError:
+        return "unreadable"
+
+
+def _is_complete_snapshot_dir(entry: Path) -> bool:
+    return _classify_snapshot_dir(entry) == "valid"
+
+
+def _prune_snapshot_root(root_dir: Path, keep: int = 2, *, preserve: Path | None = None) -> None:
+    if keep < 1 or not root_dir.is_dir() or root_dir.is_symlink():
+        return
+    valid: list[Path] = []
+    for entry in sorted(root_dir.iterdir(), key=lambda p: p.name):
+        if entry.is_symlink() or not entry.is_dir():
+            continue
+        if preserve is not None and entry == preserve:
+            valid.append(entry)
+            continue
+        kind = _classify_snapshot_dir(entry)
+        if kind == "valid":
+            valid.append(entry)
+        elif kind == "incomplete":
+            shutil.rmtree(entry)
+    for stale in valid[:-keep]:
+        if preserve is None or stale != preserve:
+            shutil.rmtree(stale)
+
+
+def _prune_update_snapshots(keep: int = 2, *, preserve: Path | None = None) -> None:
+    _prune_snapshot_root(UPDATE_SNAPSHOTS, keep, preserve=preserve)
+
+
+def _write_update_fence(payload: dict[str, Any]) -> None:
+    if UPDATE_FENCE.is_symlink():
+        raise RuntimeError("refusing symlink at update-fence.json")
+    if _fence_traffic_released() and payload.get("traffic_released") is not True:
         raise RuntimeError("write isolation or snapshot changed")
-    if (not meta["ledger"].get("coverage") or evidence(state, whole_database=True) != meta["ledger"]
-            or runtime_snapshot() != meta["volumes"]):
-        raise RuntimeError("ledger, attachments or runtime state changed")
-    if closed_window(state) != window:
+    write_secure(UPDATE_FENCE, canonical(payload) + b"\n")
+
+
+def _fence_traffic_released() -> bool:
+    if not UPDATE_FENCE.is_file() or UPDATE_FENCE.is_symlink():
+        return False
+    try:
+        return bool(json.loads(UPDATE_FENCE.read_text(encoding="utf-8")).get("traffic_released"))
+    except Exception:
+        return False
+
+
+def _verify_unreleased_update_fence(expected_op: str, expected_snap_id: str, expected_snap_dir: Path) -> dict[str, Any]:
+    if not UPDATE_FENCE.exists() or UPDATE_FENCE.is_symlink() or not UPDATE_FENCE.is_file():
+        raise RuntimeError("write isolation or snapshot changed")
+    fence = json.loads(UPDATE_FENCE.read_text(encoding="utf-8"))
+    access_path = DATA / "public-status/access.json"
+    if access_path.is_file() and json.loads(access_path.read_text(encoding="utf-8")).get("expires", 0) != 0:
+        raise RuntimeError("write isolation or snapshot changed")
+    if (not isinstance(fence, dict) or fence.get("traffic_released") is not False
+            or fence.get("operation") != expected_op or fence.get("snapshot_id") != expected_snap_id
+            or fence.get("snapshot_path") != str(expected_snap_dir)):
+        raise RuntimeError("write isolation or snapshot changed")
+    return fence
+
+
+def _invalidate_update_fence_before_traffic() -> None:
+    if UPDATE_FENCE.is_symlink():
+        raise RuntimeError("refusing symlink at update-fence.json")
+    if UPDATE_FENCE.is_file():
+        try:
+            fence = json.loads(UPDATE_FENCE.read_text(encoding="utf-8"))
+        except ValueError:
+            fence = {}
+        if isinstance(fence, dict):
+            write_secure(UPDATE_FENCE, canonical({**fence, "traffic_released": True, "traffic_released_at": now()}) + b"\n")
+
+
+def _clear_update_fence() -> None:
+    if UPDATE_FENCE.is_symlink():
+        raise RuntimeError("refusing symlink at update-fence.json")
+    if UPDATE_FENCE.exists():
+        UPDATE_FENCE.unlink()
+        _fsync_parent_dir(UPDATE_FENCE)
+
+
+def automatic_recovery(state, stage, window, meta, *, migration_attempted: bool = False,
+                       pre_migration_business: dict[str, Any] | None = None,
+                       frozen_site_cfg: dict[str, Any] | None = None, allow_site_cfg_delta: bool = False):
+    # Private to an interrupted update, before *any* client or consumer restarts.
+    current_window = closed_window(state)
+    norm_expected = _norm_window(window)
+    norm_current = _norm_window(current_window)
+    window_ok = (
+        _window_matches_expected_apply_delta(norm_expected, norm_current, frozen_site_cfg, json.loads(site_config(state).read_bytes()))
+        if allow_site_cfg_delta and frozen_site_cfg is not None
+        else norm_current == norm_expected
+    )
+    if not window_ok or verify_set(stage, state) != meta:
+        raise RuntimeError("write isolation or snapshot changed")
+    if not migration_attempted:
+        if (not meta["ledger"].get("coverage") or evidence(state, whole_database=True) != meta["ledger"]
+                or runtime_snapshot() != meta["volumes"]):
+            raise RuntimeError("ledger, attachments or runtime state changed")
+    else:
+        if not meta["ledger"].get("coverage") or not isinstance(pre_migration_business, dict):
+            raise RuntimeError("ledger, attachments or runtime state changed")
+        proj = _run_erpnext_bootstrap(
+            {"action": "business_projection_digest", "site": state["instance"]["erpnext_site"],
+             "baseline": pre_migration_business},
+            redact=[], timeout=300,
+        )
+        if not proj.get("unchanged") or runtime_snapshot() != meta["volumes"]:
+            raise RuntimeError("ledger, attachments or runtime state changed")
+    if closed_window(state) != current_window:
         raise RuntimeError("write isolation interrupted during readback")
-    restore_data(stage, state, disaster=False, window=window)
+    restore_data(stage, state, disaster=False, window=current_window)
 
 
 def restic_env(rehearsal):
@@ -2678,6 +2952,7 @@ def fetch(env, snapshot_id, stage):
 def resume(state, *, paused=False, recreate_erp=False):
     maintenance(state, False)
     write_compose_env(state)
+    run(compose_cmd("up", "-d", "--no-deps", "redis-cache", "redis-queue"))
     up_flags = ("--no-deps", "--force-recreate") if recreate_erp else ("--no-deps",)
     run(compose_cmd("up", "-d", *up_flags, "erp-backend", "erp-websocket", "erp-frontend",
                     "bizhub-runtime", "bizhub-edge"))
@@ -2686,12 +2961,13 @@ def resume(state, *, paused=False, recreate_erp=False):
     if not paused:
         run(compose_cmd("up", "-d", *up_flags, "erp-worker", "erp-scheduler"))
         check_running_ids(state["image_ids"], plan=state)
+        publish_access(state)
     state["updated_at"] = now()
     if paused:
         state.update(status="recovered_paused", mode="sample")
     write_state(state)
     if not paused:
-        publish_access(state)
+        _clear_update_fence()
         start_worker(state["instance"])
 
 
@@ -2741,8 +3017,155 @@ def backup_instance(args):
         raise
 
 
+def _resolve_local_snapshot_deployment(
+    existing: dict[str, Any], plan: dict[str, Any], meta: dict[str, Any] | None = None
+) -> str:
+    candidates: list[str] = []
+    if isinstance(meta, dict) and meta.get("deployment"):
+        candidates.append(str(meta["deployment"]))
+    if existing.get("plan_hash") == plan["plan_hash"] and existing.get("deployment"):
+        candidates.append(str(existing["deployment"]))
+    rb_point = existing.get("rollback_point")
+    if isinstance(rb_point, dict) and rb_point.get("plan_hash") == plan["plan_hash"] and rb_point.get("deployment"):
+        candidates.append(str(rb_point["deployment"]))
+    if UPDATE_FENCE.is_file() and not UPDATE_FENCE.is_symlink():
+        try:
+            fence = json.loads(UPDATE_FENCE.read_text(encoding="utf-8"))
+        except ValueError:
+            fence = {}
+        if isinstance(fence, dict) and fence.get("previous_plan_hash") == plan["plan_hash"] and fence.get("previous_deployment"):
+            candidates.append(str(fence["previous_deployment"]))
+    for cand in candidates:
+        prog_dir = DATA / "programs" / cand
+        if re.fullmatch(r"[0-9a-f]{64}", cand) and prog_dir.is_dir() and deployment_id(prog_dir) == cand:
+            return cand
+    if plan.get("source", {}).get("application_sha256") == application_digest():
+        return stage_programs()
+    raise RuntimeError("staged deployment files for the target snapshot release are unavailable on disk")
+
+
+def _resolve_local_snapshot_images(
+    existing: dict[str, Any], plan: dict[str, Any], meta: dict[str, Any]
+) -> dict[str, str]:
+    plan_src = plan.get("source") or {}
+    if (
+        plan.get("images") == PINNED_IMAGES
+        and plan.get("image_bundles") == IMAGE_BUNDLES
+        and plan_src.get("manifest_sha256") == REVIEWED_MANIFEST_SHA256
+        and plan_src.get("core_source_commit") == CORE_SOURCE_COMMIT
+        and (plan_src.get("rehearsal_only") or plan_src.get("release_tag") == "v" + VERSION)
+        and plan_src.get("application_sha256") == application_digest()
+    ):
+        return prepare_images(plan, custom_state=None)
+    saved_ids: dict[str, str] = {}
+    if isinstance(meta.get("image_ids"), dict):
+        saved_ids = dict(meta["image_ids"])
+    elif existing.get("plan_hash") == plan["plan_hash"] and isinstance(existing.get("image_ids"), dict):
+        saved_ids = dict(existing["image_ids"])
+    elif isinstance(existing.get("rollback_point"), dict) and existing["rollback_point"].get("plan_hash") == plan["plan_hash"]:
+        saved_ids = dict(existing["rollback_point"].get("image_ids") or {})
+    elif UPDATE_FENCE.is_file() and not UPDATE_FENCE.is_symlink():
+        try:
+            fence = json.loads(UPDATE_FENCE.read_text(encoding="utf-8"))
+        except ValueError:
+            fence = {}
+        if isinstance(fence, dict) and fence.get("previous_plan_hash") == plan["plan_hash"]:
+            saved_ids = dict(fence.get("previous_image_ids") or {})
+    snapshot_custom = meta.get("custom_pack") if isinstance(meta.get("custom_pack"), dict) else None
+    resolved: dict[str, str] = {}
+    for key, ref in plan["images"].items():
+        if key == "erp" and snapshot_custom is not None:
+            resolved["erp"] = str(snapshot_custom["derived_image_id"])
+            continue
+        inspected = run(["docker", "image", "inspect", ref], check=False, timeout=60)
+        if inspected.returncode != 0:
+            raise RuntimeError(f"previous release image {key} ({ref}) is unavailable locally")
+        actual_id = str(json.loads(inspected.stdout)[0]["Id"])
+        expected_id = saved_ids.get(key) or ((plan.get("image_bundles") or {}).get(key) or {}).get("image_id")
+        if expected_id and actual_id != expected_id:
+            raise RuntimeError(f"local image {key} ({ref}) digest differs from snapshot release")
+        resolved[key] = actual_id
+    return resolved
+
+
+def _restore_in_place_update_snapshot(args, plan: dict[str, Any]) -> dict[str, Any]:
+    snap_id = str(args.snapshot or "").strip()
+    if not snap_id or "/" in snap_id or "\\" in snap_id or snap_id in (".", ".."):
+        raise RuntimeError("invalid local update snapshot identifier")
+    expected = f"restore-local:{plan['plan_hash']}:{snap_id}"
+    if not secrets.compare_digest(expected, args.approve or ""):
+        raise RuntimeError("explicit local snapshot recovery approval required")
+    preflight = preflight_result()
+    if preflight["status"] != "passed":
+        raise RuntimeError(f"preflight failed: {json.dumps(preflight['checks'], sort_keys=True)}")
+    if plan["target"]["fingerprint"] != target_fingerprint():
+        raise RuntimeError("plan target fingerprint does not match this host")
+    existing = current_state()
+    if not existing or existing.get("status") not in ("restricted", "installed"):
+        raise RuntimeError("in-place update snapshot restore requires an existing installed or restricted site")
+    if existing["instance"]["erpnext_site"] != plan["instance"]["erpnext_site"]:
+        raise RuntimeError("target plan site differs from existing installation")
+    check_worker_support(plan)
+    snap_dir = UPDATE_SNAPSHOTS / snap_id
+    if not snap_dir.is_dir() or snap_dir.is_symlink():
+        raise RuntimeError(f"local update snapshot directory not found: {snap_dir}")
+    meta = verify_set(snap_dir, plan)
+    if meta["plan_hash"] != plan["plan_hash"] or meta["operator"] != operator_name(plan):
+        raise RuntimeError("local update snapshot plan_hash or operator differs from supplied plan")
+    deployment = _resolve_local_snapshot_deployment(existing, plan, meta)
+    base_ids = _resolve_local_snapshot_images(existing, plan, meta)
+    ever_live = bool(existing.get("mode") == "live" or existing.get("receipt") or existing.get("ever_live"))
+    epoch = existing.get("company_profile", {}).get("authority_epoch", 1)
+    publish("access", {"expires": 0, "ever_live": ever_live, "authority_epoch": epoch})
+    write_state({**existing, "status": "restricted", "reason": "manual local snapshot restore in progress",
+                 "operation": secrets.token_hex(16)})
+    run(compose_cmd("stop", "-t", "130", "bizhub-edge"), check=False)
+    run(["docker", "stop", "--signal", "SIGINT", "-t", "130", "bizhub-erp-scheduler"], check=False)
+    for service in ("cloud-duty", "generic-worker"):
+        if container_running("bizhub-" + service):
+            run(compose_cmd("--profile", service, "stop", "-t", "620", service))
+    run(compose_cmd("stop", "-t", "130", "bizhub-runtime", "erp-frontend", "erp-websocket", "erp-worker"), check=False)
+    run(compose_cmd("stop", "-t", "130", "erp-backend"), check=False)
+    run(compose_cmd("up", "-d", "db", "redis-cache", "redis-queue"))
+    wait_db_healthy()
+    cfg_path = site_config(existing)
+    if json.loads(cfg_path.read_bytes()).get("maintenance_mode") != 1:
+        maintenance(existing, True)
+    snapshot_custom = meta.get("custom_pack")
+    if snapshot_custom is not None:
+        _restore_custom_artifacts_from_stage(snap_dir, snapshot_custom, meta["ledger"]["schema"])
+    else:
+        clear_custom_state()
+    restored_custom = current_custom_state()
+    effective_ids = dict(base_ids)
+    if restored_custom is not None:
+        effective_ids["erp"] = _ensure_custom_image_loaded(restored_custom)
+    restored_state = {
+        **existing, **plan, "company_profile": meta["company"], "operator": operator_name(plan),
+        "image_ids": effective_ids, "deployment": deployment, "status": "installed",
+        "restored_from_update_snapshot": snap_id,
+    }
+    restored_state.pop("reason", None)
+    restored_state.pop("operation", None)
+    restored_state.pop("traffic_released", None)
+    restored_state.pop("rollback_point", None)
+    write_secure(ETC / "company.json", canonical(meta["company"]) + b"\n")
+    write_compose_env(restored_state, custom_state=restored_custom)
+    run(compose_cmd("up", "-d", "db", "redis-cache", "redis-queue"))
+    wait_db_healthy()
+    _refresh_and_verify_apps_txt(expect_customer_pack=(restored_custom is not None))
+    restore_data(snap_dir, restored_state, disaster=False, restore_volumes=True, manual_quiesced=True)
+    provision(restored_state)
+    _clear_update_fence()
+    resume(restored_state, recreate_erp=True)
+    return {"status": "restored_in_place", "snapshot_id": snap_id, "snapshot_path": str(snap_dir),
+            "plan_hash": restored_state["plan_hash"], "health": restored_state["health"]}
+
+
 def restore_instance(args):
     plan = load_plan(args.plan)
+    if getattr(args, "in_place_update_snapshot", False):
+        return _restore_in_place_update_snapshot(args, plan)
     require_apply_environment(plan, operation="restore" if args.rehearsal else "disaster")
     expected = "restore:" + plan["plan_hash"] + ":" + args.snapshot
     if not secrets.compare_digest(expected, args.approve):
@@ -2940,36 +3363,333 @@ def verify_instance() -> dict[str, Any]:
     }
 
 
+def _rehearse_base_schema_update(live_state: dict[str, Any], target_plan: dict[str, Any],
+                                 *, old_custom: dict[str, Any] | None = None,
+                                 profile_pack: dict[str, Any] | None = None) -> dict[str, Any]:
+    require_ephemeral_memory()
+    exported = _run_erpnext_bootstrap({"action": "export_custom_schema", "site": live_state["instance"]["erpnext_site"]},
+                                      redact=[], timeout=180)
+    baseline_erp = str(effective_erp_image(live_state, old_custom)["image_ref"])
+    target_erp = str(target_plan["images"]["erp"])
+    base_spec = {
+        "action": "smoke_test_base_migration", "site": "rehearsal.bizhub.local",
+        "timezone": target_plan["company_profile"]["timezone"],
+        "currency": target_plan["company_profile"]["currency"],
+        "custom_fields": exported.get("custom_fields") or [],
+        "property_setters": exported.get("property_setters") or [],
+        "custom_doctypes_defs": exported.get("custom_doctypes_defs") or [],
+        "profile_pack": profile_pack or {},
+    }
+    with ephemeral_erp_stack(baseline_erp, target_plan["images"]["mariadb"], target_plan["images"]["redis"]) as stack:
+        if baseline_erp != target_erp:
+            prep = stack.run_bootstrap(
+                {**base_spec, "phase": "prepare", "db_root_password": stack.db_root_password,
+                 "install_pack_in_prepare": old_custom is not None},
+                expose_detail=True, timeout=900,
+            )
+            stack.switch_erp_image(target_erp)
+            return stack.run_bootstrap(
+                {**base_spec, "phase": "migrate_and_verify", "pre_schema": prep["pre_schema"],
+                 "deferred_cf": prep.get("deferred_cf") or []},
+                expose_detail=True, timeout=900,
+            )
+        return stack.run_bootstrap(
+            {**base_spec, "phase": "all", "db_root_password": stack.db_root_password},
+            expose_detail=True, timeout=900,
+        )
+
+
+def _verify_closed_pre_traffic_health(candidate: dict[str, Any], *, expect_customer_pack: bool) -> dict[str, Any]:
+    wait_db_healthy()
+    erp_check = _run_erpnext_bootstrap({
+        "action": "verify_closed_pre_traffic", "site": candidate["instance"]["erpnext_site"],
+        "legal_name": candidate["company_profile"]["legal_name"], "currency": candidate["company_profile"]["currency"],
+        "expect_customer_pack": expect_customer_pack,
+    }, redact=[], timeout=180)
+    probe_script = "\n".join([
+        "import json, subprocess, sys, time, urllib.request",
+        "proc = subprocess.Popen([",
+        "    sys.executable, '-m', 'uvicorn', 'service_access:gateway',",
+        "    '--factory', '--app-dir', '/opt/bizhub-access',",
+        "    '--host', '127.0.0.1', '--port', '18080', '--log-level', 'error',",
+        "])",
+        "ok = False",
+        "try:",
+        "    deadline = time.monotonic() + 25.0",
+        "    while time.monotonic() < deadline:",
+        "        if proc.poll() is not None:",
+        "            break",
+        "        try:",
+        "            with urllib.request.urlopen('http://127.0.0.1:18080/api/health', timeout=2.0) as resp:",
+        "                payload = json.loads(resp.read().decode('utf-8') or '{}')",
+        "                if resp.status == 200 and payload.get('status') == 'ok':",
+        "                    ok = True",
+        "                    break",
+        "        except Exception:",
+        "            time.sleep(0.25)",
+        "finally:",
+        "    proc.terminate()",
+        "    try:",
+        "        proc.wait(timeout=5)",
+        "    except Exception:",
+        "        proc.kill()",
+        "sys.exit(0 if ok else 1)",
+    ])
+    parent_dir = BACKUPS if BACKUPS.is_dir() else None
+    with tempfile.TemporaryDirectory(prefix="bizhub-pretraffic-rt-", dir=parent_dir) as rt_tmp:
+        os.chmod(rt_tmp, 0o777)
+        runtime_probe = run(
+            compose_cmd(
+                "run", "--rm", "-T", "--no-deps", "--user", "10001:10001",
+                "-v", f"{rt_tmp}:/var/lib/bizhub-runtime",
+                "-e", "BIZHUB_DEPLOY_ROOT=/var/lib/bizhub-runtime",
+                "--entrypoint", "python", "bizhub-runtime", "-c", probe_script,
+            ),
+            check=False,
+            timeout=120,
+        )
+    if runtime_probe.returncode != 0:
+        raise RuntimeError("pre-traffic internal runtime health check failed")
+    return erp_check
+
+
+def _lock_down_failed_post_traffic_recovery(
+    previous: dict[str, Any], snap_id: str, snap_dir: Path, *, restore_completed: bool
+) -> RuntimeError:
+    ever_live = bool(previous.get("mode") == "live" or previous.get("receipt") or previous.get("ever_live"))
+    epoch = previous.get("company_profile", {}).get("authority_epoch", 1)
+    publish("access", {"expires": 0, "ever_live": ever_live, "authority_epoch": epoch})
+    run(compose_cmd("stop", "-t", "30", "bizhub-edge"), check=False)
+    try:
+        cfg_path = site_config(previous)
+        if cfg_path.is_file() and json.loads(cfg_path.read_bytes()).get("maintenance_mode") != 1:
+            maintenance(previous, True)
+    except Exception:
+        pass
+    reason = (
+        "post-restore service startup failed after opening maintenance"
+        if restore_completed
+        else "automatic recovery refused because maintenance had already opened"
+    )
+    write_state({**previous, "status": "restricted", "traffic_released": True, "reason": reason,
+                 "update_snapshot_id": snap_id, "update_snapshot_path": str(snap_dir)})
+    if restore_completed:
+        return RuntimeError(
+            f"升级前快照 ({snap_dir}) 数据已还原，但解除维护启动服务阶段出错；已紧急撤回对外访问并置为受限保护态（已发生放流动作，禁止再次自动倒库；请排查容器状态后人工执行维护）"
+        )
+    return RuntimeError(
+        f"检测到停写封闭期曾发生放流动作，已拒绝自动倒库并置为受限保护态；持久冻结快照保留于 {snap_dir} ，"
+        f"请人工核查现场数据后再决定向前修复或使用 bizhubctl restore --in-place-update-snapshot --plan <旧计划> --snapshot {snap_id} "
+        f"--approve restore-local:{previous['plan_hash']}:{snap_id} 恢复"
+    )
+
+
+def _execute_closed_update_recovery(
+    *,
+    previous: dict[str, Any],
+    old_custom: dict[str, Any] | None,
+    legacy: bool,
+    fence_op: str,
+    snap_id: str,
+    snap_dir: Path,
+    meta: dict[str, Any],
+    base_window: list[Any],
+    tracked_window: list[Any],
+    phase: str,
+    migration_attempted: bool,
+    pre_migration_business: dict[str, Any] | None,
+    frozen_site_cfg: dict[str, Any],
+    frozen_secrets_bytes: bytes,
+    recreate_erp: bool,
+) -> None:
+    restore_completed = False
+    resuming_previous = False
+    try:
+        _verify_unreleased_update_fence(fence_op, snap_id, snap_dir)
+        norm_base = _norm_window(base_window)
+        norm_tracked = _norm_window(tracked_window)
+        if phase in ("provision", "pre_traffic") and file_digest(ETC / "secrets.env") != norm_base[3]:
+            write_secure(ETC / "secrets.env", frozen_secrets_bytes)
+            if file_digest(ETC / "secrets.env") != norm_base[3]:
+                raise RuntimeError("failed to restore frozen secrets.env digest")
+            norm_tracked[3] = norm_base[3]
+        write_custom_state(old_custom) if old_custom is not None else clear_custom_state()
+        write_compose_env(previous, custom_state=old_custom)
+        if not legacy:
+            run(compose_cmd("up", "-d", "--no-deps", "redis-cache", "redis-queue"))
+            _refresh_and_verify_apps_txt(expect_customer_pack=(old_custom is not None))
+        in_mig = phase == "migration"
+        automatic_recovery(
+            previous, snap_dir, norm_base if in_mig else norm_tracked, meta,
+            migration_attempted=migration_attempted,
+            pre_migration_business=pre_migration_business,
+            frozen_site_cfg=frozen_site_cfg if in_mig else None,
+            allow_site_cfg_delta=in_mig,
+        )
+        restore_completed = True
+        if UPDATE_FENCE.is_file() and not UPDATE_FENCE.is_symlink():
+            cur_fence = json.loads(UPDATE_FENCE.read_text(encoding="utf-8"))
+            if isinstance(cur_fence, dict) and cur_fence.get("traffic_released") is False:
+                _write_update_fence({**cur_fence, "phase": "resuming_previous", "previous_state": previous, "recreate_erp": recreate_erp})
+        resuming_previous = True
+        resume(previous, recreate_erp=recreate_erp)
+        _clear_update_fence()
+    except Exception as failure:
+        if resuming_previous or _fence_traffic_released():
+            if not UPDATE_FENCE.is_file():
+                write_secure(
+                    UPDATE_FENCE,
+                    canonical({"schema": 1, "snapshot_id": snap_id, "snapshot_path": str(snap_dir),
+                               "previous_plan_hash": previous["plan_hash"], "previous_deployment": previous["deployment"],
+                               "previous_image_ids": previous.get("image_ids"), "traffic_released": True,
+                               "traffic_released_at": now()}) + b"\n",
+                )
+            raise _lock_down_failed_post_traffic_recovery(
+                previous, snap_id, snap_dir, restore_completed=restore_completed,
+            ) from failure
+        write_state({**previous, "status": "restricted", "reason": "automatic recovery refused or failed",
+                     "update_snapshot_id": snap_id, "update_snapshot_path": str(snap_dir)})
+        raise RuntimeError(
+            f"自动恢复未完成，站点已进入受限保护态（未放流）；持久冻结快照保留于 {snap_dir} ，"
+            f"请核查现场后使用 bizhubctl restore --in-place-update-snapshot --plan <旧计划> --snapshot {snap_id} "
+            f"--approve restore-local:{previous['plan_hash']}:{snap_id} 执行人工恢复"
+        ) from failure
+
+
+def _recover_interrupted_update_from_fence(target_plan: dict[str, Any] | None = None) -> None:
+    state = current_state()
+    if not state or state.get("status") != "restricted" or not UPDATE_FENCE.is_file() or UPDATE_FENCE.is_symlink():
+        return
+    fence = json.loads(UPDATE_FENCE.read_text(encoding="utf-8"))
+    if not isinstance(fence, dict):
+        return
+    if fence.get("traffic_released") is True:
+        cand_state = fence.get("candidate_state")
+        prev_resume_state = fence.get("previous_state")
+        if (
+            fence.get("phase") == "resuming_candidate"
+            and isinstance(cand_state, dict)
+            and target_plan is not None
+            and cand_state.get("plan_hash") == target_plan.get("plan_hash")
+        ):
+            cfg_path = site_config(cand_state)
+            if cfg_path.is_file() and json.loads(cfg_path.read_bytes()).get("maintenance_mode") != 1:
+                maintenance(cand_state, True)
+            resume(cand_state, recreate_erp=bool(fence.get("recreate_erp", True)))
+        elif fence.get("phase") == "resuming_previous" and isinstance(prev_resume_state, dict):
+            cfg_path = site_config(prev_resume_state)
+            if cfg_path.is_file() and json.loads(cfg_path.read_bytes()).get("maintenance_mode") != 1:
+                maintenance(prev_resume_state, True)
+            resume(prev_resume_state, recreate_erp=bool(fence.get("recreate_erp", True)))
+        return
+    if fence.get("traffic_released") is not False:
+        return
+    prev_state = fence.get("previous_state")
+    snap_id = str(fence.get("snapshot_id") or "")
+    snap_path_str = str(fence.get("snapshot_path") or "")
+    if not isinstance(prev_state, dict) or not snap_id or not snap_path_str:
+        return
+    snap_dir = Path(snap_path_str)
+    fence_op = str(fence.get("operation") or "")
+    base_window = list(fence.get("frozen_window") or [])
+    if fence.get("phase") == "freezing":
+        _verify_unreleased_update_fence(fence_op, snap_id, snap_dir)
+        if bool(fence.get("legacy", False)):
+            raise RuntimeError("interrupted legacy freeze requires manual review")
+        cfg_path = site_config(prev_state)
+        if json.loads(cfg_path.read_bytes()).get("maintenance_mode") != 1:
+            maintenance(prev_state, True)
+        shutil.rmtree(snap_dir, ignore_errors=True)
+        resume(prev_state)
+        _clear_update_fence()
+        return
+    if fence.get("phase") == "capturing_snapshot" or fence.get("snapshot_complete") is False:
+        _verify_unreleased_update_fence(fence_op, snap_id, snap_dir)
+        if bool(fence.get("legacy", False)) or _norm_window(closed_window(prev_state)) != _norm_window(base_window):
+            raise RuntimeError("interrupted pre-snapshot update window changed; site left restricted for manual review")
+        shutil.rmtree(snap_dir, ignore_errors=True)
+        resume(prev_state)
+        _clear_update_fence()
+        return
+    meta = verify_set(snap_dir, prev_state)
+    _execute_closed_update_recovery(
+        previous=prev_state,
+        old_custom=fence.get("previous_custom_state"),
+        legacy=bool(fence.get("legacy", False)),
+        fence_op=fence_op,
+        snap_id=snap_id,
+        snap_dir=snap_dir,
+        meta=meta,
+        base_window=base_window,
+        tracked_window=list(fence.get("tracked_window") or base_window),
+        phase=str(fence.get("phase") or "snapshot"),
+        migration_attempted=bool(fence.get("migration_attempted", False)),
+        pre_migration_business=fence.get("pre_migration_business"),
+        frozen_site_cfg=dict(fence.get("frozen_site_cfg") or {}),
+        frozen_secrets_bytes=bytes.fromhex(str(fence.get("frozen_secrets_hex") or "")),
+        recreate_erp=not bool(fence.get("legacy", False)),
+    )
+
+
 def update_instance(args):
     plan = load_plan(args.plan)
     require_apply_environment(plan, operation="update")
     require_confirmation(plan, args.approve)
+    _recover_interrupted_update_from_fence(target_plan=plan)
     previous = installed()
+    legacy = not previous.get("image_ids")
+    old_custom = current_custom_state()
+    pre_check: dict[str, Any] = {}
     if previous["plan_hash"] == plan["plan_hash"] and core_running():
-        return verify_unchanged_plan(plan)
+        if legacy:
+            return verify_unchanged_plan(plan)
+        pre_check = _run_erpnext_bootstrap(
+            {"action": "pre_custom_apply_check", "site": previous["instance"]["erpnext_site"],
+             "expected_boot_id": _running_erp_boot_id(), "operation": "update"},
+            redact=[], timeout=180,
+        )
+        if not pre_check.get("pending_schema_sync"):
+            return verify_unchanged_plan(plan)
     previous_profile = json.loads((ETC / "company.json").read_bytes())
     transition = company_profile_transition(previous_profile, plan["company_profile"])
     if (previous["instance"]["erpnext_site"] != plan["instance"]["erpnext_site"]
             or previous.get("operator", operator_name(plan)) != operator_name(plan)):
         raise RuntimeError("site and login identity cannot change in an update")
-    old_custom = current_custom_state()
     base_ids = prepare_images(plan, custom_state=None)
     ids = dict(base_ids)
     check_worker_support(plan)
     deployment = stage_programs()
-    legacy = not previous.get("image_ids")
     if legacy:
         if previous["images"] != PINNED_IMAGES:
             raise RuntimeError("verify prior immutable release group before upgrading")
         previous.update(image_ids=ids, image_bundles=IMAGE_BUNDLES, operator=operator_name(plan), mode="sample")
     check_running_ids(previous["image_ids"], plan=previous, custom_state=old_custom)
+    if not legacy and (
+        plan["images"]["mariadb"] != previous["images"]["mariadb"]
+        or base_ids["mariadb"] != previous["image_ids"]["mariadb"]
+    ):
+        raise RuntimeError("in-place MariaDB engine image changes require backup and clean target restore; update refused without downtime")
+    target_base_changed = False
+    needs_rehearsal = False
+    if not legacy:
+        if not pre_check:
+            pre_check = _run_erpnext_bootstrap(
+                {"action": "pre_custom_apply_check", "site": previous["instance"]["erpnext_site"],
+                 "expected_boot_id": _running_erp_boot_id(), "operation": "update"},
+                redact=[], timeout=180,
+            )
+        prev_base_id = str(old_custom.get("base_erp_image_id") or "") if old_custom is not None else str(previous["image_ids"]["erp"])
+        target_base_changed = (
+            plan["images"]["erp"] != previous["images"]["erp"] or base_ids["erp"] != prev_base_id
+            or plan["source"].get("core_source_commit") != previous.get("source", {}).get("core_source_commit")
+        )
+        needs_rehearsal = bool(target_base_changed or pre_check.get("pending_schema_sync"))
     reoverlaid_custom: dict[str, Any] | None = None
     reoverlaid_pack_info: dict[str, Any] | None = None
+    reoverlaid_schema_changed = False
     if old_custom is not None:
-        if (
-            old_custom.get("base_erp_image") == plan["images"]["erp"]
-            and old_custom.get("base_erp_image_id") == base_ids["erp"]
-        ):
+        if (not needs_rehearsal and old_custom.get("base_erp_image") == plan["images"]["erp"]
+                and old_custom.get("base_erp_image_id") == base_ids["erp"]):
             ids["erp"] = _ensure_custom_image_loaded(old_custom)
             reoverlaid_custom = old_custom
         else:
@@ -2980,37 +3700,26 @@ def update_instance(args):
             if reoverlaid_pack_info["pack_sha"] != old_custom["pack_sha"]:
                 raise RuntimeError("published custom pack release directory differs from active pack_sha")
             receipt = _build_and_smoke_test_custom_pack(
-                previous,
-                pack_source,
-                reoverlaid_pack_info,
-                target_plan=plan,
-                base_erp_id=base_ids["erp"],
+                previous, pack_source, reoverlaid_pack_info, target_plan=plan, base_erp_id=base_ids["erp"],
             )
+            reoverlaid_schema_changed = bool(receipt.get("schema_changed"))
             base_schema_val = str(old_custom.get("base_schema") or old_custom.get("pre_apply_schema") or "")
             base_pack_val = old_custom.get("base_profile_pack", old_custom.get("pre_apply_profile_pack"))
             reoverlaid_custom = {
-                "schema": 1,
-                "active": True,
-                "core_source_commit": plan["source"]["core_source_commit"],
-                "base_erp_image": plan["images"]["erp"],
-                "base_erp_image_id": base_ids["erp"],
-                "pack_sha": receipt["pack_sha"],
-                "release_id": receipt["release_id"],
-                "derived_image_tag": receipt["derived_image_tag"],
-                "derived_image_id": receipt["derived_image_id"],
-                "image_archive_sha256": receipt["image_archive_sha256"],
-                "profile_sha": receipt["profile_sha"],
-                "applied_at": now(),
-                "pre_apply_schema": base_schema_val,
-                "pre_apply_profile_pack": base_pack_val,
-                "base_schema": base_schema_val,
-                "base_profile_pack": base_pack_val,
-                "has_pre_apply_baseline": bool(
-                    old_custom.get("has_pre_apply_baseline", bool(base_schema_val))
-                ),
-                "previous": None,
+                "schema": 1, "active": True, "core_source_commit": plan["source"]["core_source_commit"],
+                "base_erp_image": plan["images"]["erp"], "base_erp_image_id": base_ids["erp"],
+                "pack_sha": receipt["pack_sha"], "release_id": receipt["release_id"],
+                "derived_image_tag": receipt["derived_image_tag"], "derived_image_id": receipt["derived_image_id"],
+                "image_archive_sha256": receipt["image_archive_sha256"], "profile_sha": receipt["profile_sha"],
+                "applied_at": now(), "pre_apply_schema": base_schema_val, "pre_apply_profile_pack": base_pack_val,
+                "base_schema": base_schema_val, "base_profile_pack": base_pack_val,
+                "has_pre_apply_baseline": bool(old_custom.get("has_pre_apply_baseline", bool(base_schema_val))),
+                "previous": old_custom.get("previous") if not target_base_changed else None,
             }
             ids["erp"] = receipt["derived_image_id"]
+    elif not legacy and needs_rehearsal:
+        _rehearse_base_schema_update(previous, plan, old_custom=old_custom, profile_pack=pre_check.get("profile_pack"))
+    needs_migration = bool(not legacy and (needs_rehearsal or (reoverlaid_custom is not None and reoverlaid_custom is not old_custom)))
     if legacy:
         previous["deployment"] = deployment
         write_compose_env(previous, custom_state=old_custom)
@@ -3018,76 +3727,178 @@ def update_instance(args):
     run(compose_cmd("config", "--quiet"))
     if "worker" not in previous["instance"]:
         preserve_legacy_usage()
+    snap_id, snap_dir = _prepare_update_snapshot_dir(previous["plan_hash"])
+    frozen_secrets_bytes = (ETC / "secrets.env").read_bytes()
+    fence_payload: dict[str, Any] = {
+        "schema": 1, "frozen_at": now(), "operation": "freezing", "snapshot_id": snap_id,
+        "snapshot_path": str(snap_dir), "previous_plan_hash": previous["plan_hash"], "target_plan_hash": plan["plan_hash"],
+        "previous_images": previous["images"], "previous_image_ids": previous["image_ids"],
+        "previous_deployment": previous["deployment"], "previous_custom_state": old_custom,
+        "previous_state": previous, "legacy": legacy,
+        "frozen_window": [], "tracked_window": [],
+        "frozen_site_cfg": json.loads(site_config(previous).read_bytes()),
+        "frozen_secrets_hex": frozen_secrets_bytes.hex(),
+        "pre_migration_business": None, "migration_attempted": False,
+        "snapshot_complete": False, "phase": "freezing", "traffic_released": False,
+    }
+    _write_update_fence(fence_payload)
     window = freeze(previous)
-    with tempfile.TemporaryDirectory(dir=BACKUPS) as tmp:
-        stage = Path(tmp)
-        try:
-            meta = snapshot(previous, stage, window, "before-update", upgrade=True, decrypt=not legacy)
-        except Exception:
-            if not legacy and closed_window(previous) == window:
-                resume(previous)
-            raise
-        point = {key: previous[key] for key in ("plan_hash", "source", "images", "image_ids", "image_bundles")}
-        point.update(
-            instance=previous["instance"],
-            deployment=previous["deployment"],
-            schema=meta["ledger"]["schema"],
-            custom_state=old_custom,
-        )
-        candidate = {**previous, **plan, "image_ids": ids, "deployment": deployment,
-                     "rollback_point": None if legacy else point, "status": "installed"}
-        try:
-            if reoverlaid_custom is not None:
-                write_custom_state(reoverlaid_custom)
-            write_compose_env(candidate, custom_state=reoverlaid_custom)
-            if legacy:
-                # Active scripts already disqualify the frozen snapshot. Recreate
-                # the old DB container without its original initialization secrets.
-                start_storage(candidate)
-                candidate["retire_legacy_gateway"] = True
-            else:
-                prepare_runtime_dirs()
-                if reoverlaid_custom is not None:
-                    _refresh_and_verify_apps_txt(expect_customer_pack=True)
-                    if reoverlaid_pack_info is not None:
-                        _run_erpnext_bootstrap(
-                            {
-                                "action": "apply_custom_pack",
-                                "site": candidate["instance"]["erpnext_site"],
-                                "profile_pack": reoverlaid_pack_info["profile_pack"],
-                            },
-                            redact=[],
-                            timeout=600,
-                        )
-            provision(candidate)
-            candidate.pop("retire_legacy_gateway", None)
+    fence_op = str((current_state() or {}).get("operation") or "")
+    frozen_site_cfg = json.loads(site_config(previous).read_bytes())
+    frozen_secrets_bytes = (ETC / "secrets.env").read_bytes()
+    expected_secrets_digest = file_digest(ETC / "secrets.env")
+    tracked_window = _norm_window(window)
+    fence_payload.update(
+        frozen_at=now(),
+        operation=fence_op,
+        frozen_window=_norm_window(window),
+        tracked_window=tracked_window,
+        frozen_site_cfg=frozen_site_cfg,
+        frozen_secrets_hex=frozen_secrets_bytes.hex(),
+        phase="capturing_snapshot",
+    )
+    _write_update_fence(fence_payload)
+    pre_migration_business: dict[str, Any] | None = None
+    try:
+        if needs_migration:
+            pre_migration_business = _run_erpnext_bootstrap(
+                {"action": "business_projection_digest", "site": previous["instance"]["erpnext_site"]},
+                redact=[], timeout=300,
+            )
+        meta = snapshot(previous, snap_dir, window, "before-update", upgrade=True, decrypt=not legacy)
+        if needs_migration:
+            post_snap_check = _run_erpnext_bootstrap(
+                {"action": "business_projection_digest", "site": previous["instance"]["erpnext_site"],
+                 "baseline": pre_migration_business},
+                redact=[], timeout=300,
+            )
+            if (
+                not post_snap_check.get("unchanged")
+                or evidence(previous, whole_database=True) != meta["ledger"]
+                or closed_window(previous) != window
+            ):
+                raise RuntimeError("backup changed during capture")
+    except Exception:
+        shutil.rmtree(snap_dir, ignore_errors=True)
+        if not legacy and not _fence_traffic_released() and closed_window(previous) == window:
+            resume(previous)
+        raise
+    _prune_update_snapshots(keep=2, preserve=snap_dir)
+    fence_payload.update(
+        frozen_at=meta["created_at"],
+        previous_schema=meta["ledger"]["schema"],
+        pre_migration_business=pre_migration_business,
+        snapshot_complete=True,
+        phase="snapshot",
+    )
+    _write_update_fence(fence_payload)
+    point = {key: previous[key] for key in ("plan_hash", "source", "images", "image_ids", "image_bundles")}
+    point.update(instance=previous["instance"], deployment=previous["deployment"], schema=meta["ledger"]["schema"],
+                 custom_state=old_custom, update_snapshot_id=snap_id, update_snapshot_path=str(snap_dir))
+    candidate = {**previous, **plan, "image_ids": ids, "deployment": deployment,
+                 "rollback_point": None if legacy else point, "status": "installed"}
+    migration_attempted = False
+    phase = "snapshot"
+    post_schema = str(meta["ledger"]["schema"])
+    try:
+        if reoverlaid_custom is not None:
+            write_custom_state(reoverlaid_custom)
+        write_compose_env(candidate, custom_state=reoverlaid_custom)
+        if legacy:
+            # Active scripts already disqualify the frozen snapshot. Recreate
+            # the old DB container without its original initialization secrets.
+            start_storage(candidate)
+            candidate["retire_legacy_gateway"] = True
+        else:
+            prepare_runtime_dirs()
+            if ids["redis"] != previous["image_ids"]["redis"]:
+                run(compose_cmd("up", "-d", "--no-deps", "--force-recreate", "redis-cache", "redis-queue"))
+            if needs_migration or reoverlaid_custom is not None:
+                _refresh_and_verify_apps_txt(expect_customer_pack=(reoverlaid_custom is not None))
+            if _norm_window(closed_window(previous)) != tracked_window:
+                raise RuntimeError("write isolation or snapshot changed")
+            if needs_migration:
+                migration_attempted = True
+                phase = "migration"
+                fence_payload.update(phase=phase, migration_attempted=True)
+                _write_update_fence(fence_payload)
+                if reoverlaid_custom is not None and reoverlaid_pack_info is not None:
+                    _run_erpnext_bootstrap({"action": "apply_custom_pack", "site": candidate["instance"]["erpnext_site"],
+                                            "profile_pack": reoverlaid_pack_info["profile_pack"]}, redact=[], timeout=600)
+                else:
+                    _run_erpnext_bootstrap({"action": "migrate_site_closed", "site": candidate["instance"]["erpnext_site"],
+                                            "expect_customer_pack": reoverlaid_custom is not None}, redact=[], timeout=600)
+                post_mig_window = _norm_window(closed_window(previous))
+                if not _window_matches_expected_apply_delta(tracked_window, post_mig_window, frozen_site_cfg,
+                                                            json.loads(site_config(previous).read_bytes())):
+                    raise RuntimeError("write isolation or snapshot changed")
+                tracked_window = post_mig_window
+        if file_digest(ETC / "secrets.env") != expected_secrets_digest:
+            raise RuntimeError("write isolation or snapshot changed")
+        phase = "provision"
+        fence_payload.update(phase=phase, tracked_window=tracked_window)
+        _write_update_fence(fence_payload)
+        provision(candidate)
+        tracked_window[3] = file_digest(ETC / "secrets.env")
+        phase = "pre_traffic"
+        fence_payload.update(phase=phase, tracked_window=tracked_window)
+        _write_update_fence(fence_payload)
+        candidate.pop("retire_legacy_gateway", None)
+        if legacy:
             if evidence(candidate)["schema"] != point["schema"]:
                 raise RuntimeError("schema change needs a forward migration")
-        except Exception as cause:
-            if old_custom is not None:
-                write_custom_state(old_custom)
-            else:
-                clear_custom_state()
-            write_compose_env(previous, custom_state=old_custom)
-            if old_custom is not None:
-                run(compose_cmd("run", "--rm", "-T", "--no-deps", "erp-configurator"), check=False, timeout=180)
-            try:
-                automatic_recovery(previous, stage, window, meta)
-            except Exception as failure:
-                write_state({**previous, "status": "restricted", "reason": "automatic recovery refused or failed"})
-                raise RuntimeError("automatic recovery unsafe or incomplete; restricted for forward repair") from failure
-            resume(previous)
-            raise RuntimeError("upgrade interrupted; unchanged frozen recovery point verified and restored") from cause
-        # Leaving this block permanently ends eligibility for automatic restore.
-        if "worker" not in previous["instance"]:
-            preserve_legacy_usage(copy=True)
-        if transition == "identity_enrichment":
-            write_secure(ETC / "company.json", canonical(plan["company_profile"]) + b"\n")
-        if worker_service(candidate["instance"]) != worker_service(previous["instance"]):
-            stop_worker(previous["instance"])
-        resume(candidate, recreate_erp=reoverlaid_custom is not None and reoverlaid_custom is not old_custom)
+        else:
+            post_schema = str(_verify_closed_pre_traffic_health(
+                candidate, expect_customer_pack=(reoverlaid_custom is not None),
+            )["schema"])
+            if not needs_migration and post_schema != point["schema"]:
+                raise RuntimeError("schema change needs a forward migration")
+    except Exception as cause:
+        _execute_closed_update_recovery(
+            previous=previous,
+            old_custom=old_custom,
+            legacy=legacy,
+            fence_op=fence_op,
+            snap_id=snap_id,
+            snap_dir=snap_dir,
+            meta=meta,
+            base_window=window,
+            tracked_window=tracked_window,
+            phase=phase,
+            migration_attempted=migration_attempted,
+            pre_migration_business=pre_migration_business,
+            frozen_site_cfg=frozen_site_cfg,
+            frozen_secrets_bytes=frozen_secrets_bytes,
+            recreate_erp=not legacy and (needs_migration or reoverlaid_custom != old_custom or ids["erp"] != previous["image_ids"]["erp"]),
+        )
+        raise RuntimeError(f"升级已中止并已确定性恢复至升级前快照 ({snap_dir})") from cause
+    # Leaving this block permanently ends eligibility for automatic restore.
+    schema_migrated = post_schema != meta["ledger"]["schema"]
+    if not legacy:
+        point.update(post_update_schema=post_schema, schema_migrated=schema_migrated, traffic_released=True)
+    candidate["last_update_snapshot"] = {
+        "id": snap_id, "path": str(snap_dir), "pre_schema": meta["ledger"]["schema"],
+        "post_schema": post_schema, "schema_migrated": schema_migrated, "traffic_released": True, "released_at": now(),
+    }
+    if (reoverlaid_custom is not None and old_custom is not None and schema_migrated and not reoverlaid_schema_changed
+            and str(old_custom.get("base_schema") or old_custom.get("pre_apply_schema") or "") == meta["ledger"]["schema"]):
+        reoverlaid_custom = {**reoverlaid_custom, "pre_apply_schema": post_schema, "base_schema": post_schema}
+        write_custom_state(reoverlaid_custom)
+    if "worker" not in previous["instance"]:
+        preserve_legacy_usage(copy=True)
+    if transition == "identity_enrichment":
+        write_secure(ETC / "company.json", canonical(plan["company_profile"]) + b"\n")
+    if worker_service(candidate["instance"]) != worker_service(previous["instance"]):
+        stop_worker(previous["instance"])
+    recreate_erp = ids["erp"] != previous["image_ids"]["erp"] or schema_migrated or (
+        reoverlaid_custom is not None and reoverlaid_custom is not old_custom
+    )
+    fence_payload.update(phase="resuming_candidate", candidate_state=candidate, recreate_erp=recreate_erp)
+    _write_update_fence(fence_payload)
+    resume(candidate, recreate_erp=recreate_erp)
     return {"status": "updated", "health": candidate["health"], "resources": candidate["resources"],
-            "company_profile_transition": transition}
+            "company_profile_transition": transition, "schema_migrated": schema_migrated,
+            "snapshot_id": snap_id, "snapshot_path": str(snap_dir)}
 
 
 def schema_digest(state: dict[str, Any]) -> str:
@@ -3114,8 +3925,13 @@ def rollback_instance(args):
     point_custom = point["custom_state"] if "custom_state" in point else active_custom
     cur_eff = effective_erp_image(current, active_custom)
     point_eff = effective_erp_image(candidate, point_custom)
-    # Pre-check image compatibility, local image presence, and lightweight live schema digest BEFORE
-    # freezing so an evolved schema or missing image aborts cleanly with zero downtime.
+    # Pre-check schema migration lock, image compatibility, local image presence, and lightweight live schema digest
+    # BEFORE freezing so an evolved post-traffic schema or missing image aborts cleanly with zero downtime (Tier 3).
+    if point.get("schema_migrated"):
+        raise RuntimeError(
+            "incompatible ledger schema; rollback refused without downtime "
+            "(已放流恢复营业且表结构已演进，严禁自动倒库冲单；请向前发布修复包，或确认无新单后人工显式执行 restore)"
+        )
     if (
         point_eff["image_ref"] != cur_eff["image_ref"]
         or point_eff["image_id"] != cur_eff["image_id"]
@@ -3129,7 +3945,10 @@ def rollback_instance(args):
         if inspected.returncode != 0 or json.loads(inspected.stdout)[0]["Id"] != expected_id:
             raise RuntimeError("previous program identity unavailable; rollback refused without downtime")
     if schema_digest(current) != point["schema"]:
-        raise RuntimeError("incompatible ledger schema; rollback refused without downtime")
+        raise RuntimeError(
+            "incompatible ledger schema; rollback refused without downtime "
+            "(已放流后检测到数据库表结构已变更，严禁自动倒库冲单)"
+        )
     freeze(current)
     if evidence(current)["schema"] != point["schema"]:
         raise RuntimeError("incompatible ledger; restricted for forward repair")
@@ -5284,14 +6103,58 @@ def _render_ephemeral_compose(
 
 
 class _EphemeralErpStack:
-    def __init__(self, *, project: str, compose_yml: Path, work_root: Path, db_root_password: str) -> None:
+    def __init__(
+        self,
+        *,
+        project: str,
+        compose_yml: Path,
+        work_root: Path,
+        db_root_password: str,
+        mariadb_image: str = "",
+        redis_image: str = "",
+        db_secret_path: Path | None = None,
+    ) -> None:
         self.project = project
         self.compose_yml = compose_yml
         self.work_root = work_root
         self.db_root_password = db_root_password
+        self.mariadb_image = mariadb_image
+        self.redis_image = redis_image
+        self.db_secret_path = db_secret_path
 
     def compose_args(self, *args: str) -> list[str]:
         return ["docker", "compose", "-p", self.project, "-f", str(self.compose_yml), *args]
+
+    def refresh_bench_config(self) -> None:
+        init_script = (
+            "import json; from pathlib import Path; "
+            "bench = Path('/home/frappe/frappe-bench'); "
+            "apps = sorted(p.name for p in (bench / 'apps').iterdir() if p.is_dir() and not p.name.startswith('.')); "
+            "(bench / 'sites/apps.txt').write_text('\\n'.join(apps) + '\\n', encoding='utf-8'); "
+            "cfg_path = bench / 'sites/common_site_config.json'; "
+            "cfg = json.loads(cfg_path.read_text(encoding='utf-8')) if cfg_path.is_file() else {}; "
+            "cfg.update({'db_host': 'db', 'db_port': 3306, 'redis_cache': 'redis://redis-cache:6379', "
+            "'redis_queue': 'redis://redis-cache:6379', 'redis_socketio': 'redis://redis-cache:6379', "
+            "'socketio_port': 9000, 'webserver_host': 'erp', 'webserver_port': 8000, 'server_script_enabled': 0}); "
+            "cfg_path.write_text(json.dumps(cfg, indent=1, sort_keys=True) + '\\n', encoding='utf-8')"
+        )
+        run(
+            self.compose_args(
+                "run", "--rm", "-T", "--no-deps",
+                "--entrypoint", "/home/frappe/frappe-bench/env/bin/python",
+                "erp", "-c", init_script,
+            ),
+            timeout=120,
+        )
+
+    def switch_erp_image(self, erp_image: str) -> None:
+        if self.db_secret_path is None:
+            raise RuntimeError("ephemeral stack missing db_secret_path for image switch")
+        write_secure(
+            self.compose_yml,
+            _render_ephemeral_compose(erp_image, self.mariadb_image, self.redis_image, self.db_secret_path).encode("utf-8"),
+        )
+        self.refresh_bench_config()
 
     def run_bootstrap(
         self,
@@ -5359,6 +6222,9 @@ def ephemeral_erp_stack(
             compose_yml=compose_yml,
             work_root=work_root,
             db_root_password=db_root_password,
+            mariadb_image=mariadb_image,
+            redis_image=redis_image,
+            db_secret_path=db_secret_path,
         )
         body_succeeded = False
         try:
@@ -5366,26 +6232,7 @@ def ephemeral_erp_stack(
                 stack.compose_args("up", "-d", "--wait", "--wait-timeout", "180", "db", "redis-cache"),
                 timeout=240,
             )
-            init_script = (
-                "import json; from pathlib import Path; "
-                "bench = Path('/home/frappe/frappe-bench'); "
-                "apps = sorted(p.name for p in (bench / 'apps').iterdir() if p.is_dir() and not p.name.startswith('.')); "
-                "(bench / 'sites/apps.txt').write_text('\\n'.join(apps) + '\\n', encoding='utf-8'); "
-                "cfg_path = bench / 'sites/common_site_config.json'; "
-                "cfg = json.loads(cfg_path.read_text(encoding='utf-8')) if cfg_path.is_file() else {}; "
-                "cfg.update({'db_host': 'db', 'db_port': 3306, 'redis_cache': 'redis://redis-cache:6379', "
-                "'redis_queue': 'redis://redis-cache:6379', 'redis_socketio': 'redis://redis-cache:6379', "
-                "'socketio_port': 9000, 'webserver_host': 'erp', 'webserver_port': 8000, 'server_script_enabled': 0}); "
-                "cfg_path.write_text(json.dumps(cfg, indent=1, sort_keys=True) + '\\n', encoding='utf-8')"
-            )
-            run(
-                stack.compose_args(
-                    "run", "--rm", "-T", "--no-deps",
-                    "--entrypoint", "/home/frappe/frappe-bench/env/bin/python",
-                    "erp", "-c", init_script,
-                ),
-                timeout=120,
-            )
+            stack.refresh_bench_config()
             yield stack
             body_succeeded = True
         finally:
@@ -6043,6 +6890,24 @@ def _refresh_and_verify_apps_txt(*, expect_customer_pack: bool) -> list[str]:
     return apps
 
 
+def _custom_release_id(
+    core_commit: str,
+    base_erp_id: str,
+    pack_sha: str,
+    active_custom: dict[str, Any] | None,
+) -> str:
+    default_id = f"{core_commit[:12]}-{pack_sha[:12]}"
+    if (
+        isinstance(active_custom, dict)
+        and active_custom.get("release_id") == default_id
+        and active_custom.get("base_erp_image_id")
+        and active_custom.get("base_erp_image_id") != base_erp_id
+    ):
+        prefix12 = hashlib.sha256(f"{core_commit}:{base_erp_id}".encode("utf-8")).hexdigest()[:12]
+        return f"{prefix12}-{pack_sha[:12]}"
+    return default_id
+
+
 def _build_and_smoke_test_custom_pack(
     live_state: dict[str, Any],
     pack_dir: Path,
@@ -6069,13 +6934,14 @@ def _build_and_smoke_test_custom_pack(
         if frozen_info["pack_sha"] != pack_info["pack_sha"]:
             raise RuntimeError("customer-pack changed on disk while starting custom test; retry once editing finishes")
 
-        release_id = f"{core_commit[:12]}-{frozen_info['pack_sha'][:12]}"
-        derived_tag = f"bizhub-erp-custom:{release_id}"
         active_custom = current_custom_state()
+        release_id = _custom_release_id(core_commit, base_erp_id, frozen_info["pack_sha"], active_custom)
+        derived_tag = f"bizhub-erp-custom:{release_id}"
         existing_rel_dir = CUSTOM_RELEASES / release_id
         existing_receipt_path = existing_rel_dir / "receipt.json"
         existing_archive_path = existing_rel_dir / "image.tar.gz"
         reused_existing_archive: str | None = None
+        stage_tag: str | None = None
         if existing_receipt_path.is_file() and not existing_receipt_path.is_symlink() and existing_archive_path.is_file():
             existing_rec = json.loads(existing_receipt_path.read_text(encoding="utf-8"))
             if (
@@ -6090,38 +6956,62 @@ def _build_and_smoke_test_custom_pack(
             ):
                 derived_id = _ensure_custom_image_loaded(existing_rec)
                 reused_existing_archive = str(existing_rec["image_archive_sha256"])
-            else:
-                derived_id = build_custom_erp_image(base_erp_ref, frozen_pack_dir, derived_tag)
-        else:
-            derived_id = build_custom_erp_image(base_erp_ref, frozen_pack_dir, derived_tag)
-
         exported = _run_erpnext_bootstrap(
             {"action": "export_custom_schema", "site": live_state["instance"]["erpnext_site"]},
             redact=[],
             timeout=180,
         )
         try:
+            if reused_existing_archive is None:
+                stage_tag = f"bizhub-erp-custom-stage:{secrets.token_hex(6)}"
+                derived_id = build_custom_erp_image(base_erp_ref, frozen_pack_dir, stage_tag)
+            candidate_erp_tag = stage_tag if stage_tag is not None else derived_tag
+            baseline_erp = (
+                str(effective_erp_image(live_state, active_custom)["image_ref"])
+                if target_plan is not None
+                else candidate_erp_tag
+            )
+            smoke_base = {
+                "action": "smoke_test_custom_pack",
+                "site": "test.bizhub.local",
+                "timezone": plan_for_build["company_profile"]["timezone"],
+                "currency": plan_for_build["company_profile"]["currency"],
+                "custom_fields": exported.get("custom_fields") or [],
+                "property_setters": exported.get("property_setters") or [],
+                "custom_doctypes_defs": exported.get("custom_doctypes_defs") or [],
+                "profile_pack": frozen_info["profile_pack"],
+            }
             with ephemeral_erp_stack(
-                derived_tag,
+                baseline_erp,
                 plan_for_build["images"]["mariadb"],
                 plan_for_build["images"]["redis"],
             ) as stack:
-                smoke = stack.run_bootstrap(
-                    {
-                        "action": "smoke_test_custom_pack",
-                        "site": "test.bizhub.local",
-                        "db_root_password": stack.db_root_password,
-                        "custom_fields": exported.get("custom_fields") or [],
-                        "property_setters": exported.get("property_setters") or [],
-                        "profile_pack": frozen_info["profile_pack"],
-                    },
-                    expose_detail=True,
-                    timeout=900,
-                )
-        except Exception:
-            if reused_existing_archive is None and (not active_custom or active_custom.get("derived_image_tag") != derived_tag):
-                run(["docker", "image", "rm", "-f", derived_tag], check=False, timeout=60)
-            raise
+                if target_plan is not None and baseline_erp != candidate_erp_tag:
+                    had_old_pack = active_custom is not None
+                    prep = stack.run_bootstrap(
+                        {**smoke_base, "phase": "prepare", "db_root_password": stack.db_root_password,
+                         "install_pack_in_prepare": had_old_pack},
+                        expose_detail=True,
+                        timeout=900,
+                    )
+                    stack.switch_erp_image(candidate_erp_tag)
+                    smoke = stack.run_bootstrap(
+                        {**smoke_base, "phase": "migrate_and_verify", "pre_schema": prep["pre_schema"],
+                         "deferred_cf": prep.get("deferred_cf") or [], "pack_already_installed": had_old_pack},
+                        expose_detail=True,
+                        timeout=900,
+                    )
+                else:
+                    smoke = stack.run_bootstrap(
+                        {**smoke_base, "phase": "all", "db_root_password": stack.db_root_password},
+                        expose_detail=True,
+                        timeout=900,
+                    )
+            if stage_tag is not None:
+                run(["docker", "tag", stage_tag, derived_tag], timeout=60)
+        finally:
+            if stage_tag is not None:
+                run(["docker", "image", "rm", "-f", stage_tag], check=False, timeout=60)
 
         preliminary = {
             "schema": 1,
@@ -6149,14 +7039,7 @@ def _build_and_smoke_test_custom_pack(
 
 
 def _prune_custom_snapshots(keep: int = 2) -> None:
-    if not CUSTOM_SNAPSHOTS.is_dir():
-        return
-    entries = sorted(
-        (p for p in CUSTOM_SNAPSHOTS.iterdir() if p.is_dir() and not p.is_symlink()),
-        key=lambda p: p.name,
-    )
-    for stale in entries[:-keep]:
-        shutil.rmtree(stale, ignore_errors=True)
+    _prune_snapshot_root(CUSTOM_SNAPSHOTS, keep)
 
 
 def _window_matches_expected_apply_delta(
@@ -6243,17 +7126,17 @@ def custom_command(args: argparse.Namespace) -> dict[str, Any]:
         state = installed()
         pack_info = validate_customer_pack_dir(target_dir)
         core_commit = str(state["source"]["core_source_commit"])
-        release_id = f"{core_commit[:12]}-{pack_info['pack_sha'][:12]}"
+        inspected_base = run(["docker", "image", "inspect", state["images"]["erp"]], check=False, timeout=60)
+        if inspected_base.returncode != 0:
+            raise RuntimeError("vendor base ERP image is unavailable locally")
+        base_erp_id = str(json.loads(inspected_base.stdout)[0]["Id"])
+        release_id = _custom_release_id(core_commit, base_erp_id, pack_info["pack_sha"], current_custom_state())
         if args.approve and not secrets.compare_digest(f"custom-apply:{state['plan_hash']}:{release_id}", args.approve):
             raise RuntimeError("custom apply approval token did not match")
         receipt_path = CUSTOM_RELEASES / release_id / "receipt.json"
         if not receipt_path.is_file() or receipt_path.is_symlink():
             raise RuntimeError("no verified custom test receipt for current customer-pack; run bizhubctl custom test first")
         receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
-        inspected_base = run(["docker", "image", "inspect", state["images"]["erp"]], check=False, timeout=60)
-        if inspected_base.returncode != 0:
-            raise RuntimeError("vendor base ERP image is unavailable locally")
-        base_erp_id = str(json.loads(inspected_base.stdout)[0]["Id"])
         if (
             receipt.get("core_source_commit") != core_commit
             or receipt.get("base_erp_image") != state["images"]["erp"]
@@ -6524,6 +7407,8 @@ def parser() -> argparse.ArgumentParser:
     restore.add_argument("--plan", type=Path, required=True)
     restore.add_argument("--snapshot", required=True)
     restore.add_argument("--rehearsal", action="store_true")
+    restore.add_argument("--in-place-update-snapshot", action="store_true",
+                         help="explicitly restore a local persistent snapshot from /var/lib/bizhub/update-snapshots/<id>")
     restore.add_argument("--approve", required=True)
     rollback = commands.add_parser("rollback")
     rollback.add_argument("--approve")

@@ -146,15 +146,29 @@ sudo ./bizhubctl custom rollback
 
 ## 通用升级、回退、可选后台工人与卸载
 
-### 1. 升级与回退
+### 1. 升级与回退（四档真实边界与持久冻结快照）
 
 ```bash
 sudo ./bizhubctl update --plan next-plan.json --approve EXACT_PLAN_HASH
 sudo ./bizhubctl rollback --approve rollback:CURRENT_PLAN_HASH
 ```
 
-- 若站点激活了 `customer-pack`，常规无表结构变更的 `bizhubctl update` 会在停站前自动把新底座镜像与已发布 `customer-pack` 重新离线叠层并在临时栈预检，切换时显式重跑 `erp-configurator` 刷新 `sites/apps.txt`。
-- `bizhubctl rollback` 在停站前预检镜像兼容性、本地镜像完整性与实时表结构摘要；不兼容时零停机直接拒绝回退，绝不把旧备份当作日常撤销按钮冲掉新账。
+`bizhubctl update` 全程持有 `/run/bizhub/ctl.lock` 排他锁，按以下顺序安全推进，并严格按**四档真实边界**处置失败或回退（绝不作做不到的“自动回退”虚承诺）：
+
+1. **停站前隔离预演与持久冻结快照流程**：
+   - **前置互斥与跨表结构预演**：停站前先核查无活动维护窗口与在途 `Data Import` 作业；若目标版本涉及底座镜像/表结构变更（或站点激活了 `customer-pack` 需按 `<new_core12>-<pack12>` 重新离线叠层），先在共用三容器临时栈（前置核验 `MemAvailable ≥ 2.5 GiB`、纯内网隔离、子进程超时与 `finally` 彻底销毁）导入现库自定义栏位与属性配置，完整跑通 `bench migrate` 与核心烟测（定制站含真调全部自定义报表 SQL 与 `/ext/<slug>` 页面检查）。
+   - **持久受保护冻结快照（`/var/lib/bizhub/update-snapshots/<id>`）**：进入 `freeze` 停写后，先把升级前完整冻结快照（含整库校验摘要、数据库转储、公私附件、站点配置与 `profile_pack.json`、运行时持久卷及激活的定制包归档）落盘至 `/var/lib/bizhub/update-snapshots/<id>`（目录权限 `0700`，带 `manifest.json` 完整性校验，**自动保留最近 2 份**并清理更早副本），同时写入未放流封闭停写证明（`/var/lib/bizhub/update-fence.json`）。
+   - **封闭期迁移与放流前内网核验**：切换至目标镜像，**显式运行 `erp-configurator` 刷新并核验 `sites/apps.txt`**，以单次迁移容器执行 `bench migrate`，并在**尚未对外开门放流前**于内部网络完成数据库、账本后端、业务运行时及成本栏保护锁核验；全部绿灯后才解除停写放流，并永久落锁“已放流”标记。
+
+2. **升级与回退四档真实边界**：
+   - **第一档（停站前预演或前置检查失败）**：临时栈迁移预演、内存核验或互斥检查任一步失败直接返回报错详情，**正式站 0 秒停机、0 状态污染**。
+   - **第二档（停写封闭期内迁移或放流前内部健康核验失败）**：此时从未对外放流且持有有效封闭停写证明（期间无外部业务写入），安装器自动从 `/var/lib/bizhub/update-snapshots/<id>` 确定性还原数据库、`site_config.json`（含 `bizhub_profile_pack`）与旧 `custom-state.json`，切回旧镜像并显式重跑 `erp-configurator` 刷回 `sites/apps.txt`，重新拉起旧版容器组并通过健康核验后报“升级已中止并已确定性恢复至升级前快照”。
+   - **第三档（已放流恢复营业后发现业务瑕疵）**：一旦解除停写恢复营业，**100% 严禁自动倒库**（防止冲掉放流后新录入的业务单据！）。凡表结构已发生演进，`bizhubctl rollback` 与 `bizhubctl custom rollback` 均在 `freeze` 前零停机拒绝自动倒库；此时只允许向前发布修复版本，或由管理员确认放流后确无新录单据再人工显式执行 `restore`。
+   - **第四档（无表结构变更的常规升级或定制切换）**：当表结构摘要与账本镜像兼容时，`bizhubctl rollback` 与 `bizhubctl custom rollback` 保持秒级切回上一版程序或定制镜像并重刷 `sites/apps.txt`，零动数据库、100% 保留期间全部新单。
+
+3. **受限保护态与人工干预路径**：
+   - 若封闭期内检出非预期的外部写入破坏了隔离证明，或自动还原／旧站拉起健康检查自身失败，安装器**绝不谎报已恢复**，会将站点锁定在 `restricted` 受限保护态（对外流量保持关闭），并在报错信息及 `/var/lib/bizhub/install-state.json` 的 `update_snapshot_path` 字段输出精确持久快照路径 `/var/lib/bizhub/update-snapshots/<id>`。
+   - 人工干预步骤：先排查宿主机磁盘空间、容器状态或异常写入来源，核验 `/var/lib/bizhub/update-snapshots/<id>/manifest.json`（或异地加密 `restic` 仓库最新快照）；确认升级停写后无新增业务单据需要就地恢复该本地持久冻结快照时，执行 `sudo ./bizhubctl restore --in-place-update-snapshot --plan <旧计划.json> --snapshot <SNAPSHOT_ID> --approve restore-local:<OLD_PLAN_HASH>:<SNAPSHOT_ID>`（若需在全新空白目标机从异地备份恢复，则执行 `sudo ./bizhubctl restore --plan <plan.json> --snapshot <RESTIC_64HEX_ID> --approve restore:<PLAN_HASH>:<RESTIC_64HEX_ID>`），恢复核对账本与成本保护锁无误后再运行 `sudo ./bizhubctl verify` 验收。
 
 ### 2. 可选后台工人与资源核验
 

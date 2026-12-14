@@ -909,6 +909,7 @@ def recover(spec):
     credentials = json.loads(config.read_text())
     credentials.pop("bizhub_ai_window", None)
     credentials.pop("bizhub_profile_pack", None)
+    credentials.pop("installed_apps", None)
     credentials.update(saved)
     if saved.get("bizhub_live_books") is True or credentials.get("bizhub_live_books") is True:
         credentials["bizhub_live_books"] = True
@@ -1283,6 +1284,7 @@ CUSTOM_FIELD_EXPORT_KEYS = (
     "read_only", "hidden", "in_list_view", "in_standard_filter", "default",
     "fetch_from", "fetch_if_empty", "permlevel", "precision", "length",
     "non_negative", "unique", "translatable", "allow_on_submit", "no_copy", "print_hide",
+    "is_virtual",
 )
 PROPERTY_SETTER_EXPORT_KEYS = (
     "doctype_or_field", "doc_type", "field_name", "row_name",
@@ -1298,13 +1300,15 @@ def pre_custom_apply_check(spec: dict[str, object]) -> dict[str, object]:
     import frappe
     from frappe.utils.background_jobs import is_job_enqueued
 
+    operation = str(spec.get("operation") or "custom")
+    op_desc = "running update" if operation == "update" else "applying or rolling back a customer pack"
     status_info = manage_ai_access({
         "action": "ai_access_status",
         "site": spec["site"],
         "expected_boot_id": spec.get("expected_boot_id"),
     })
     if status_info.get("window_open"):
-        raise RuntimeError("close the active AI maintenance window before applying or rolling back a customer pack")
+        raise RuntimeError(f"close the active AI maintenance window before {op_desc}")
 
     site = str(spec["site"])
     read_site_db_name(site, sites_dir=SITES_DIR)
@@ -1326,7 +1330,7 @@ def pre_custom_apply_check(spec: dict[str, object]) -> dict[str, object]:
             if row.get("status") == "In Progress" or is_job_enqueued(f"data_import||{row.get('name')}")
         ]
         if in_flight:
-            raise RuntimeError("in-flight Data Import jobs must complete before applying or rolling back a customer pack")
+            raise RuntimeError(f"in-flight Data Import jobs must complete before {op_desc}")
         columns = frappe.db.sql(
             "SELECT TABLE_NAME,COLUMN_NAME,COLUMN_TYPE,IS_NULLABLE,COLUMN_DEFAULT "
             "FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() "
@@ -1334,6 +1338,7 @@ def pre_custom_apply_check(spec: dict[str, object]) -> dict[str, object]:
         )
         if not columns:
             raise RuntimeError("cannot verify schema")
+        pending_schema_sync = _has_pending_schema_sync(frappe, columns)
         installed_apps = list(frappe.get_installed_apps())
         pack_modules = frappe.get_all("Module Def", filters={"app_name": "customer_pack"}, pluck="name") or []
         custom_doctypes = (
@@ -1347,6 +1352,7 @@ def pre_custom_apply_check(spec: dict[str, object]) -> dict[str, object]:
             "installed_apps": installed_apps,
             "custom_doctypes": sorted(custom_doctypes),
             "profile_pack": current_pack,
+            "pending_schema_sync": pending_schema_sync,
         }
     finally:
         frappe.destroy()
@@ -1379,11 +1385,38 @@ def export_custom_schema(spec: dict[str, object]) -> dict[str, object]:
             {k: row.get(k) for k in PROPERTY_SETTER_EXPORT_KEYS if row.get(k) is not None}
             for row in ps_rows
         ]
+        custom_dt_rows = frappe.get_all(
+            "DocType",
+            filters={"custom": 1},
+            fields=["name", "istable"],
+            order_by="istable desc, creation asc",
+        ) or []
+        strip_meta = {"creation", "modified", "modified_by", "owner", "docstatus", "idx", "parent", "parentfield", "parenttype"}
+        custom_dt_defs: list[dict[str, object]] = []
+        for dt_row in custom_dt_rows:
+            dt_name = str(dt_row.get("name") or "").strip()
+            if not dt_name:
+                continue
+            raw_doc = frappe.get_doc("DocType", dt_name).as_dict(no_nulls=True)
+            cleaned_doc: dict[str, object] = {}
+            for k, v in raw_doc.items():
+                if k in strip_meta:
+                    continue
+                if isinstance(v, list):
+                    cleaned_doc[k] = [
+                        {ck: cv for ck, cv in item.items() if ck not in (strip_meta - {"idx"})}
+                        if isinstance(item, dict) else item
+                        for item in v
+                    ]
+                else:
+                    cleaned_doc[k] = v
+            custom_dt_defs.append(cleaned_doc)
         return {
             "status": "ok",
             "site": site,
             "custom_fields": clean_cf,
             "property_setters": clean_ps,
+            "custom_doctypes_defs": custom_dt_defs,
         }
     finally:
         frappe.destroy()
@@ -1476,8 +1509,10 @@ finally:
         if after_cfg.get("bizhub_live_books") != live_before or after_cfg.get("bizhub_profile_pack") != validated_pack:
             raise RuntimeError("profile pack writeback verification failed during custom apply")
         frappe.connect()
+        _sync_custom_field_target_tables(frappe)
         _delete_window_lease_strict(frappe, site)
         frappe.clear_cache()
+        frappe.db.commit()
         cost_issues, blocked_workflows = _verify_post_window_locks(frappe)
         if cost_issues or blocked_workflows:
             raise RuntimeError("post-apply cost or workflow lock verification failed")
@@ -1544,22 +1579,365 @@ def detach_custom_pack(spec: dict[str, object]) -> dict[str, object]:
     return {"status": "ok", "site": site, "installed_apps": installed_after}
 
 
+def _normalize_sql_col_type(raw_type: str) -> str:
+    base = str(raw_type or "").strip().lower().split()[0] if str(raw_type or "").strip() else ""
+    if base == "json":
+        return "longtext"
+    return re.sub(r"^(tiny|small|medium|big)?int\(\d+\)$", lambda m: f"{m.group(1) or ''}int", base)
+
+
+def _has_pending_schema_sync(frappe, columns: object) -> bool:
+    try:
+        from frappe.model import no_value_fields, table_fields
+    except ImportError:
+        no_value_fields = ("Section Break", "Column Break", "Tab Break", "HTML", "Button", "Image", "Fold", "Heading")
+        table_fields = ("Table", "Table MultiSelect")
+    try:
+        from frappe.database.schema import get_definition as frappe_col_def
+    except ImportError:
+        frappe_col_def = None
+    non_col_types = set(no_value_fields) | set(table_fields)
+    col_types_by_table: dict[str, dict[str, str]] = {}
+    for col_row in (columns or []):
+        col_types_by_table.setdefault(str(col_row[0]), {})[str(col_row[1])] = str(col_row[2] or "")
+    dt_cache: dict[str, tuple[bool, bool, bool]] = {}
+    for cf in frappe.get_all(
+        "Custom Field",
+        fields=["dt", "fieldname", "fieldtype", "options", "is_virtual", "length", "precision"],
+    ) or []:
+        dt, fname = str(cf.get("dt") or "").strip(), str(cf.get("fieldname") or "").strip()
+        ftype, opts = str(cf.get("fieldtype") or "").strip(), str(cf.get("options") or "").strip()
+        if not dt or not fname:
+            continue
+        if dt not in dt_cache:
+            vals = frappe.db.get_value("DocType", dt, ["issingle", "is_virtual"], as_dict=True) if frappe.db.exists("DocType", dt) else None
+            dt_cache[dt] = (vals is not None, bool((vals or {}).get("issingle")), bool((vals or {}).get("is_virtual")))
+        exists_dt, is_single, is_virtual_dt = dt_cache[dt]
+        if not exists_dt:
+            return True
+        if ftype in ("Link", "Table", "Table MultiSelect") and opts and not frappe.db.exists("DocType", opts):
+            return True
+        if is_single or is_virtual_dt or bool(cf.get("is_virtual")) or ftype in non_col_types:
+            continue
+        live_type = (col_types_by_table.get(f"tab{dt}") or {}).get(fname)
+        if live_type is None:
+            return True
+        if frappe_col_def is not None:
+            eff_ftype, eff_prec, eff_len, eff_opts = ftype, cf.get("precision"), cf.get("length"), opts
+            if callable(getattr(frappe, "get_meta", None)):
+                try:
+                    eff_df = frappe.get_meta(dt, cached=False).get_field(fname)
+                except Exception:
+                    eff_df = None
+                if eff_df is not None:
+                    if getattr(eff_df, "is_virtual", 0):
+                        continue
+                    eff_ftype = str(getattr(eff_df, "fieldtype", None) or eff_ftype)
+                    eff_prec = getattr(eff_df, "precision", eff_prec)
+                    eff_len = getattr(eff_df, "length", eff_len)
+                    eff_opts = str(getattr(eff_df, "options", None) or eff_opts)
+            try:
+                expected_def = frappe_col_def(eff_ftype, precision=eff_prec, length=eff_len, options=eff_opts)
+            except TypeError:
+                expected_def = frappe_col_def(eff_ftype, precision=eff_prec, length=eff_len)
+            if expected_def and _normalize_sql_col_type(live_type) != _normalize_sql_col_type(expected_def):
+                return True
+    return False
+
+
+MIGRATE_MUTABLE_DOCTYPES = frozenset({
+    "DocType", "DocField", "DocPerm", "DocType Action", "DocType Link", "DocType State",
+    "Custom Field", "Property Setter", "Customize Form", "Customize Form Field",
+    "Client Script", "Server Script", "Module Def", "Patch Log", "Installed Application",
+    "Package", "Package Release", "Package Import", "Workspace", "Workspace Link",
+    "Workspace Shortcut", "Workspace Chart", "Workspace Number Card", "Workspace Quick List",
+    "Workspace Custom Block", "Number Card", "Number Card Link", "Dashboard", "Dashboard Chart",
+    "Dashboard Chart Field", "Dashboard Chart Link", "Dashboard Chart Source", "Custom HTML Block",
+    "Report", "Report Column", "Report Filter", "Page", "Print Format", "Print Style",
+    "Web Form", "Web Form Field", "WebFormListColumn", "Web Template", "Web Template Field",
+    "Portal Menu Item", "Navbar Item", "Onboarding Step", "Onboarding Step Map",
+    "Module Onboarding", "Tour", "Form Tour", "Form Tour Step", "Kanban Board",
+    "Kanban Board Column", "List Filter", "List View Settings", "Desktop Icon",
+    "Role", "Role Profile", "Has Role", "Custom Role", "Custom DocPerm", "DocShare",
+    "User Permission", "User", "User Type", "User Social Login", "User Email",
+    "DefaultValue", "Singles", "Sessions", "OAuth Client", "OAuth Bearer Token",
+    "OAuth Authorization Code", "Scheduled Job Type", "Scheduled Job Log", "Error Log",
+    "Activity Log", "Access Log", "Route History", "Console Log", "View Log",
+    "Energy Point Log", "Notification Settings", "Notification Subscribed Document",
+    "Version", "Deleted Document", "Prepared Report", "RQ Job",
+    "Language", "Translation", "Gender", "Salutation", "Country", "Currency",
+    "Domain", "Active Domain", "Has Domain", "Portal Settings",
+})
+MIGRATE_MUTABLE_RAW_TABLES = frozenset(f"tab{dt}" for dt in MIGRATE_MUTABLE_DOCTYPES)
+
+
+def _collect_protected_raw_tables(frappe) -> set[str]:
+    rows = frappe.db.sql(
+        "SELECT TABLE_NAME FROM information_schema.TABLES "
+        "WHERE TABLE_SCHEMA=DATABASE() AND TABLE_TYPE='BASE TABLE' ORDER BY TABLE_NAME"
+    )
+    out: set[str] = set()
+    for (raw_name,) in (rows or []):
+        t = str(raw_name or "")
+        if (
+            not t
+            or t.startswith("__")
+            or t in MIGRATE_MUTABLE_RAW_TABLES
+            or any(ord(c) < 32 for c in t)
+            or chr(96) in t
+        ):
+            continue
+        out.add(t)
+    return out
+
+
+MIGRATE_MUTABLE_SINGLES = frozenset({
+    "System Settings", "Installed Applications", "Portal Settings", "Website Settings",
+    "Navbar Settings", "Log Settings", "Global Search Settings",
+})
+
+
+def _business_singles_digest(frappe) -> str:
+    placeholders = ", ".join(["%s"] * len(MIGRATE_MUTABLE_SINGLES))
+    rows = frappe.db.sql(
+        f"SELECT doctype, field, value FROM `tabSingles` "
+        f"WHERE doctype NOT IN ({placeholders}) "
+        f"AND field NOT IN ('modified', 'modified_by') "
+        f"ORDER BY doctype, field, value",
+        tuple(sorted(MIGRATE_MUTABLE_SINGLES)),
+    )
+    return hashlib.sha256(json.dumps(rows, default=str).encode("utf-8")).hexdigest()
+
+
+def business_projection_digest(spec: dict[str, object]) -> dict[str, object]:
+    import frappe
+
+    site = str(spec["site"])
+    read_site_db_name(site, sites_dir=SITES_DIR)
+    baseline = spec.get("baseline") if isinstance(spec.get("baseline"), dict) else None
+    os.chdir(SITES_DIR)
+    frappe.init(site=site)
+    frappe.connect()
+    try:
+        files: dict[str, str] = {}
+        for tree in ("public/files", "private/files"):
+            root = SITES_DIR / site / tree
+            for path in sorted(root.rglob("*")):
+                if path.is_symlink():
+                    raise RuntimeError("linked attachment")
+                if path.is_file():
+                    with path.open("rb") as handle:
+                        files[str(path.relative_to(SITES_DIR / site))] = hashlib.file_digest(handle, "sha256").hexdigest()
+        singles_digest = _business_singles_digest(frappe)
+        col_rows = frappe.db.sql(
+            "SELECT TABLE_NAME, COLUMN_NAME, DATA_TYPE FROM information_schema.COLUMNS "
+            "WHERE TABLE_SCHEMA=DATABASE() ORDER BY TABLE_NAME, ORDINAL_POSITION"
+        )
+        cols_by_raw_table: dict[str, list[str]] = {}
+        col_dtypes: dict[tuple[str, str], str] = {}
+        for raw_t, raw_c, raw_dt in col_rows:
+            t_str, c_str = str(raw_t), str(raw_c)
+            if any(ord(ch) < 32 for ch in c_str) or chr(96) in c_str:
+                raise RuntimeError("invalid column identifier")
+            cols_by_raw_table.setdefault(t_str, []).append(c_str)
+            col_dtypes[(t_str, c_str)] = str(raw_dt or "").lower()
+
+        def _hash_projected_raw_table(raw_table: str, proj_cols: list[str]) -> list[object]:
+            if not proj_cols:
+                raise RuntimeError(f"missing projection columns for {raw_table}")
+            q = chr(96)
+            select_exprs = [
+                f"CAST({q}{c}{q} AS CHAR) AS {q}{c}{q}"
+                if col_dtypes.get((raw_table, c)) in ("decimal", "numeric", "newdecimal", "double", "float")
+                else f"{q}{c}{q}"
+                for c in proj_cols
+            ]
+            select_list = ", ".join(select_exprs)
+            order_cols = ", ".join(f"{q}{c}{q}" for c in proj_cols)
+            order_clause = f"{q}name{q}" if "name" in proj_cols else order_cols
+            digest = hashlib.sha256()
+            count = 0
+            submitted = 0
+            for row in frappe.db.sql(
+                f"SELECT {select_list} FROM {q}{raw_table}{q} ORDER BY {order_clause}",
+                as_dict=True,
+                as_iterator=True,
+            ):
+                digest.update(json.dumps(row, default=str, sort_keys=True).encode() + b"\n")
+                count += 1
+                submitted += int(str(row.get("docstatus")) == "1" or row.get("docstatus") == 1)
+            return [count, submitted, digest.hexdigest()]
+
+        current_tables = _collect_protected_raw_tables(frappe)
+        if baseline is None:
+            captured: dict[str, dict[str, object]] = {}
+            for raw_table in sorted(current_tables):
+                t_cols = cols_by_raw_table.get(raw_table) or []
+                if not t_cols:
+                    continue
+                captured[raw_table] = {
+                    "columns": t_cols,
+                    "stats": _hash_projected_raw_table(raw_table, t_cols),
+                }
+            return {"site": site, "files": files, "singles_digest": singles_digest, "tables": captured}
+
+        if (
+            baseline.get("site") != site
+            or baseline.get("files") != files
+            or baseline.get("singles_digest") != singles_digest
+        ):
+            return {"unchanged": False, "mismatch": "files_or_singles"}
+        base_tables = baseline.get("tables")
+        if not isinstance(base_tables, dict) or not base_tables:
+            return {"unchanged": False, "mismatch": "baseline"}
+        for raw_table, entry in sorted(base_tables.items()):
+            if any(ord(ch) < 32 for ch in raw_table) or chr(96) in raw_table:
+                return {"unchanged": False, "mismatch": raw_table}
+            proj_cols = entry.get("columns") if isinstance(entry, dict) else None
+            exp_stats = entry.get("stats") if isinstance(entry, dict) else None
+            live_cols = set(cols_by_raw_table.get(raw_table) or [])
+            if not isinstance(proj_cols, list) or not proj_cols or not set(proj_cols) <= live_cols:
+                return {"unchanged": False, "mismatch": raw_table}
+            if _hash_projected_raw_table(raw_table, [str(c) for c in proj_cols]) != exp_stats:
+                return {"unchanged": False, "mismatch": raw_table}
+        q = chr(96)
+        for extra_table in sorted(current_tables - set(base_tables.keys())):
+            cnt_row = frappe.db.sql(f"SELECT COUNT(*) FROM {q}{extra_table}{q}")
+            if not cnt_row or int(cnt_row[0][0]) != 0:
+                return {"unchanged": False, "mismatch": extra_table}
+        return {"unchanged": True}
+    finally:
+        frappe.destroy()
+
+
+def _assert_closed_site_and_apps(site: str, expect_pack: bool) -> Path:
+    read_site_db_name(site, sites_dir=SITES_DIR)
+    config_path = SITES_DIR / site / "site_config.json"
+    if json.loads(config_path.read_text(encoding="utf-8")).get("maintenance_mode") != 1:
+        raise RuntimeError("closed-window operation requires maintenance_mode=1")
+    apps_txt = SITES_DIR / "apps.txt"
+    apps = [ln.strip() for ln in apps_txt.read_text(encoding="utf-8").splitlines() if ln.strip()] if apps_txt.is_file() else []
+    if not apps or ("customer_pack" in apps) != expect_pack:
+        raise RuntimeError("sites/apps.txt customer_pack entry disagrees with target image overlay state")
+    return config_path
+
+
+def _sync_custom_field_target_tables(frappe) -> None:
+    for dt in sorted({
+        str(r.get("dt") or "").strip()
+        for r in (frappe.get_all("Custom Field", fields=["dt"]) or [])
+        if str(r.get("dt") or "").strip()
+    }):
+        if frappe.db.exists("DocType", dt):
+            dt_vals = frappe.db.get_value("DocType", dt, ["issingle", "is_virtual"], as_dict=True) or {}
+            if not dt_vals.get("issingle") and not dt_vals.get("is_virtual"):
+                frappe.clear_cache(doctype=dt)
+                frappe.db.updatedb(dt)
+
+
+def migrate_site_closed(spec: dict[str, object]) -> dict[str, object]:
+    import frappe
+
+    site = str(spec["site"])
+    config_path = _assert_closed_site_and_apps(site, bool(spec.get("expect_customer_pack")))
+    run_bench(["bench", "--site", site, "migrate"])
+    os.chdir(SITES_DIR)
+    frappe.init(site=site)
+    try:
+        frappe.connect()
+        _sync_custom_field_target_tables(frappe)
+        _delete_window_lease_strict(frappe, site)
+        frappe.clear_cache()
+        frappe.db.commit()
+    finally:
+        frappe.destroy()
+    if json.loads(config_path.read_text(encoding="utf-8")).get("maintenance_mode") != 1:
+        raise RuntimeError("maintenance_mode changed unexpectedly during closed-window migration")
+    return {"status": "migrated", "site": site}
+
+
+def verify_closed_pre_traffic(spec: dict[str, object]) -> dict[str, object]:
+    import frappe
+    import service_access
+    from service_access import _verify_post_window_locks
+
+    site, expect_pack = str(spec["site"]), bool(spec.get("expect_customer_pack"))
+    _assert_closed_site_and_apps(site, expect_pack)
+    if not callable(getattr(service_access, "ledger", None)):
+        raise RuntimeError("ERP service_access:ledger WSGI entrypoint missing")
+    os.chdir(SITES_DIR)
+    frappe.init(site=site)
+    frappe.connect()
+    try:
+        probe = frappe.db.sql("SELECT 1")
+        if not probe or int(probe[0][0]) != 1:
+            raise RuntimeError("pre-traffic MariaDB probe failed")
+        if not frappe.db.exists("Company", spec["legal_name"]):
+            raise RuntimeError("company missing after closed-window migration")
+        company_doc = frappe.get_doc("Company", spec["legal_name"])
+        if company_doc.default_currency != spec["currency"]:
+            raise RuntimeError("company currency mismatch after closed-window migration")
+        for core_dt in ("Company", "Item", "Sales Invoice", "Stock Entry"):
+            if not frappe.get_meta(core_dt).fields:
+                raise RuntimeError(f"pre-traffic metadata load failed for {core_dt}")
+        installed_apps = list(frappe.get_installed_apps())
+        if "erpnext" not in installed_apps or "bizhub_erp" not in installed_apps or ("customer_pack" in installed_apps) != expect_pack:
+            raise RuntimeError("installed_apps state disagrees with target overlay")
+        if frappe.conf.get("server_script_enabled") or frappe.db.exists("Server Script", {"disabled": 0}):
+            raise RuntimeError("Server Script must remain disabled before traffic release")
+        if not frappe.db.get_single_value("System Settings", "enable_mcp"):
+            raise RuntimeError("pre-traffic ERPNext MCP setting check failed")
+        if callable(getattr(frappe.cache, "ping", None)):
+            frappe.cache.ping()
+        cost_issues, blocked_workflows = _verify_post_window_locks(frappe)
+        if cost_issues or blocked_workflows:
+            raise RuntimeError(f"pre-traffic cost or workflow lock check failed: {cost_issues or blocked_workflows}")
+        columns = frappe.db.sql("SELECT TABLE_NAME,COLUMN_NAME,COLUMN_TYPE,IS_NULLABLE,COLUMN_DEFAULT "
+                                "FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() ORDER BY TABLE_NAME,ORDINAL_POSITION")
+        if not columns:
+            raise RuntimeError("cannot verify schema before traffic release")
+        if _has_pending_schema_sync(frappe, columns):
+            raise RuntimeError("pending Custom Field schema sync remained incomplete before traffic release")
+        return {"status": "ok", "site": site, "installed_apps": installed_apps,
+                "schema": hashlib.sha256(json.dumps(columns, default=str).encode()).hexdigest()}
+    finally:
+        frappe.destroy()
+
+
 def smoke_test_custom_pack(spec: dict[str, object]) -> dict[str, object]:
     site = str(spec.get("site") or "test.bizhub.local")
+    phase = str(spec.get("phase") or "all")
+    if phase not in ("all", "prepare", "migrate_and_verify"):
+        raise ValueError(f"unsupported rehearsal phase: {phase!r}")
+    require_customer_pack = bool(spec.get("require_customer_pack", True))
+    install_pack_in_prepare = bool(spec.get("install_pack_in_prepare", False))
+    pack_already_installed = bool(spec.get("pack_already_installed", False))
     db_root_password = str(spec.get("db_root_password") or "")
-    if not db_root_password:
+    if phase in ("all", "prepare") and not db_root_password:
         raise RuntimeError("missing ephemeral MariaDB root password")
     apps_txt = SITES_DIR / "apps.txt"
-    if not apps_txt.is_file() or "customer_pack" not in apps_txt.read_text(encoding="utf-8").splitlines():
+    if phase in ("all", "migrate_and_verify") and require_customer_pack and (
+        not apps_txt.is_file() or "customer_pack" not in apps_txt.read_text(encoding="utf-8").splitlines()
+    ):
         raise RuntimeError("customer_pack is missing from ephemeral sites/apps.txt")
+    if phase == "prepare" and install_pack_in_prepare and (
+        not apps_txt.is_file() or "customer_pack" not in apps_txt.read_text(encoding="utf-8").splitlines()
+    ):
+        raise RuntimeError("customer_pack is missing from baseline ephemeral sites/apps.txt")
     validated_pack = validate_profile_pack(spec.get("profile_pack") or {})
-    admin_password = secrets.token_urlsafe(24)
+    currency = str(spec.get("currency") or "CNY").upper()
+    country = CURRENCY_COUNTRIES.get(currency, "China")
+    timezone_name = str(spec.get("timezone") or "Asia/Shanghai")
 
-    create_site_in_process(site, db_root_password, admin_password)
-    run_bench(["bench", "--site", site, "install-app", "erpnext"])
-    run_bench(["bench", "--site", site, "install-app", "bizhub_erp"])
+    if phase in ("all", "prepare"):
+        admin_password = secrets.token_urlsafe(24)
+        create_site_in_process(site, db_root_password, admin_password)
+        run_bench(["bench", "--site", site, "install-app", "erpnext"])
+        run_bench(["bench", "--site", site, "install-app", "bizhub_erp"])
+        if install_pack_in_prepare:
+            run_bench(["bench", "--site", site, "install-app", "customer_pack"])
 
-    prep_script = r"""
+        prep_script = r"""
 import hashlib, json, os, sys
 import frappe
 from erpnext.accounts.doctype.account.chart_of_accounts.chart_of_accounts import get_charts_for_country
@@ -1576,13 +1954,13 @@ try:
     company = "Smoke Test Co"
     if not frappe.db.exists("Company", company):
         update_genders()
-        charts = get_charts_for_country("China") or ["Standard"]
+        charts = get_charts_for_country(payload["country"]) or ["Standard"]
         chart_name = "Standard" if "Standard" in charts else charts[0]
         setup_complete(frappe._dict({
             "language": "en",
-            "country": "China",
-            "timezone": "Asia/Shanghai",
-            "currency": "CNY",
+            "country": payload["country"],
+            "timezone": payload["timezone"],
+            "currency": payload["currency"],
             "company_name": company,
             "company_abbr": "STC",
             "chart_of_accounts": chart_name,
@@ -1597,6 +1975,51 @@ try:
         if not frappe.db.exists("Role", role_name):
             frappe.get_doc({"doctype": "Role", "role_name": role_name, "desk_access": desk_access}).insert(ignore_permissions=True)
 
+    deferred_dt_fields = []
+    deferred_dt_props = []
+    for dt_def in payload.get("custom_doctypes_defs") or []:
+        dt_name = dt_def.get("name") if isinstance(dt_def, dict) else None
+        if dt_name and not frappe.db.exists("DocType", dt_name):
+            mod_name = dt_def.get("module")
+            if mod_name and not frappe.db.exists("Module Def", mod_name):
+                frappe.get_doc({"doctype": "Module Def", "module_name": mod_name, "custom": 1}).insert(ignore_permissions=True)
+            for perm_row in dt_def.get("permissions") or []:
+                r_name = perm_row.get("role") if isinstance(perm_row, dict) else None
+                if r_name and not frappe.db.exists("Role", r_name):
+                    frappe.get_doc({"doctype": "Role", "role_name": r_name}).insert(ignore_permissions=True)
+            ready_fields = []
+            had_deferred = False
+            for f_item in dt_def.get("fields") or []:
+                if (
+                    isinstance(f_item, dict)
+                    and f_item.get("fieldtype") in ("Link", "Table", "Table MultiSelect")
+                    and f_item.get("options")
+                    and f_item.get("options") != dt_name
+                    and not frappe.db.exists("DocType", f_item["options"])
+                ):
+                    deferred_dt_fields.append((dt_name, f_item))
+                    had_deferred = True
+                else:
+                    ready_fields.append(f_item)
+            insert_def = {**dt_def, "doctype": "DocType", "custom": 1, "fields": ready_fields}
+            if had_deferred:
+                saved_props = {}
+                for p_key in ("title_field", "image_field", "timeline_field", "nsm_parent_field", "default_print_format"):
+                    if insert_def.get(p_key):
+                        saved_props[p_key] = insert_def.pop(p_key)
+                if saved_props:
+                    deferred_dt_props.append((dt_name, saved_props))
+            frappe.get_doc(insert_def).insert(ignore_permissions=True)
+    for dt_name, f_item in deferred_dt_fields:
+        if f_item.get("options") and frappe.db.exists("DocType", f_item["options"]):
+            dt_doc = frappe.get_doc("DocType", dt_name)
+            dt_doc.append("fields", f_item)
+            dt_doc.save(ignore_permissions=True)
+    for dt_name, saved_props in deferred_dt_props:
+        dt_doc = frappe.get_doc("DocType", dt_name)
+        dt_doc.update(saved_props)
+        dt_doc.save(ignore_permissions=True)
+
     deferred_cf = []
     for cf in payload.get("custom_fields") or []:
         dt = cf.get("dt")
@@ -1604,7 +2027,7 @@ try:
         if not dt or not fieldname or not frappe.db.exists("DocType", dt):
             deferred_cf.append(cf)
             continue
-        if cf.get("fieldtype") in ("Link", "Table") and cf.get("options") and not frappe.db.exists("DocType", cf["options"]):
+        if cf.get("fieldtype") in ("Link", "Table", "Table MultiSelect") and cf.get("options") and not frappe.db.exists("DocType", cf["options"]):
             deferred_cf.append(cf)
             continue
         if not frappe.db.exists("Custom Field", {"dt": dt, "fieldname": fieldname}):
@@ -1632,32 +2055,45 @@ try:
         "ORDER BY TABLE_NAME,ORDINAL_POSITION"
     )
     print(json.dumps({
+        "status": "prepared",
         "pre_schema": hashlib.sha256(json.dumps(columns, default=str).encode()).hexdigest(),
         "deferred_cf": deferred_cf,
     }))
 finally:
     frappe.destroy()
 """
-    prep_proc = subprocess.run(
-        [BENCH_PY, "-c", prep_script],
-        cwd=str(BENCH_DIR),
-        input=json.dumps({
-            "site": site,
-            "admin_password": admin_password,
-            "custom_fields": spec.get("custom_fields") or [],
-            "property_setters": spec.get("property_setters") or [],
-        }),
-        text=True,
-        capture_output=True,
-        check=False,
-        timeout=300,
-    )
-    if prep_proc.returncode != 0:
-        detail = (prep_proc.stderr or prep_proc.stdout or f"exit {prep_proc.returncode}").strip()
-        raise RuntimeError(f"smoke test site preparation failed: {detail[-3000:]}")
-    prep_info = json.loads([ln for ln in prep_proc.stdout.splitlines() if ln.strip().startswith("{")][-1])
+        prep_proc = subprocess.run(
+            [BENCH_PY, "-c", prep_script],
+            cwd=str(BENCH_DIR),
+            input=json.dumps({
+                "site": site,
+                "admin_password": admin_password,
+                "country": country,
+                "timezone": timezone_name,
+                "currency": currency,
+                "custom_fields": spec.get("custom_fields") or [],
+                "property_setters": spec.get("property_setters") or [],
+                "custom_doctypes_defs": spec.get("custom_doctypes_defs") or [],
+            }),
+            text=True,
+            capture_output=True,
+            check=False,
+            timeout=300,
+        )
+        if prep_proc.returncode != 0:
+            detail = (prep_proc.stderr or prep_proc.stdout or f"exit {prep_proc.returncode}").strip()
+            raise RuntimeError(f"smoke test site preparation failed: {detail[-3000:]}")
+        prep_info = json.loads([ln for ln in prep_proc.stdout.splitlines() if ln.strip().startswith("{")][-1])
+        if phase == "prepare":
+            return prep_info
+    else:
+        prep_info = {
+            "pre_schema": str(spec["pre_schema"]),
+            "deferred_cf": list(spec.get("deferred_cf") or []),
+        }
 
-    run_bench(["bench", "--site", site, "install-app", "customer_pack"])
+    if require_customer_pack and not pack_already_installed:
+        run_bench(["bench", "--site", site, "install-app", "customer_pack"])
     run_bench(["bench", "--site", site, "migrate"])
 
     verify_script = r"""
@@ -1682,134 +2118,155 @@ frappe.connect()
 try:
     frappe.set_user("Administrator")
     site_cfg_path = Path("/home/frappe/frappe-bench/sites") / site / "site_config.json"
-    update_site_config("bizhub_profile_pack", profile_pack, site_config_path=str(site_cfg_path))
+    if profile_pack:
+        update_site_config("bizhub_profile_pack", profile_pack, site_config_path=str(site_cfg_path))
     installed_apps = list(frappe.get_installed_apps())
-    if "customer_pack" not in installed_apps:
+    require_pack = bool(payload.get("require_customer_pack", True))
+    if require_pack and "customer_pack" not in installed_apps:
         raise RuntimeError("customer_pack is missing from installed_apps after install-app")
 
     for cf in payload.get("deferred_cf") or []:
         dt, fieldname = cf.get("dt"), cf.get("fieldname")
-        if dt and fieldname and frappe.db.exists("DocType", dt) and not frappe.db.exists("Custom Field", {"dt": dt, "fieldname": fieldname}):
+        if not dt or not fieldname or not frappe.db.exists("DocType", dt):
+            raise RuntimeError(f"Custom Field {dt}.{fieldname} targets missing DocType {dt!r}")
+        if cf.get("fieldtype") in ("Link", "Table", "Table MultiSelect") and cf.get("options") and not frappe.db.exists("DocType", cf["options"]):
+            raise RuntimeError(f"Custom Field {dt}.{fieldname} links to missing DocType {cf['options']!r}")
+        if not frappe.db.exists("Custom Field", {"dt": dt, "fieldname": fieldname}):
             frappe.get_doc({"doctype": "Custom Field", **cf}).insert(ignore_permissions=True)
+    for dt in sorted({
+        str(r.get("dt") or "").strip()
+        for r in (frappe.get_all("Custom Field", fields=["dt"]) or [])
+        if str(r.get("dt") or "").strip()
+    }):
+        if frappe.db.exists("DocType", dt):
+            dt_vals = frappe.db.get_value("DocType", dt, ["issingle", "is_virtual"], as_dict=True) or {}
+            if not dt_vals.get("issingle") and not dt_vals.get("is_virtual"):
+                frappe.clear_cache(doctype=dt)
+                frappe.db.updatedb(dt)
     frappe.db.commit()
     frappe.clear_cache()
 
     company = "Smoke Test Co"
-    smoke_user = "smoke-manager@example.invalid"
-    wanted_roles = [
-        r for r in (
-            "Purchase Manager", "Purchase User", "Stock Manager", "Stock User",
-            "Sales Manager", "Accounts Manager", "BizHub 只读查询", "BizHub 所有者",
-        )
-        if frappe.db.exists("Role", r)
-    ]
-    if not frappe.db.exists("User", smoke_user):
-        frappe.get_doc({
-            "doctype": "User",
-            "email": smoke_user,
-            "first_name": "Smoke",
-            "user_type": "System User",
-            "enabled": 1,
-            "send_welcome_email": 0,
-            "roles": [{"role": r} for r in wanted_roles],
-        }).insert(ignore_permissions=True)
-    if not frappe.db.exists("User Permission", {"user": smoke_user, "allow": "Company", "for_value": company}):
-        frappe.get_doc({
-            "doctype": "User Permission",
-            "user": smoke_user,
-            "allow": "Company",
-            "for_value": company,
-            "apply_to_all_doctypes": 1,
-        }).insert(ignore_permissions=True)
-    frappe.db.commit()
+    custom_doctypes = []
+    report_names = set()
+    routes = set()
+    if require_pack:
+        smoke_user = "smoke-manager@example.invalid"
+        wanted_roles = [
+            r for r in (
+                "Purchase Manager", "Purchase User", "Stock Manager", "Stock User",
+                "Sales Manager", "Accounts Manager", "BizHub 只读查询", "BizHub 所有者",
+            )
+            if frappe.db.exists("Role", r)
+        ]
+        if not frappe.db.exists("User", smoke_user):
+            frappe.get_doc({
+                "doctype": "User",
+                "email": smoke_user,
+                "first_name": "Smoke",
+                "user_type": "System User",
+                "enabled": 1,
+                "send_welcome_email": 0,
+                "roles": [{"role": r} for r in wanted_roles],
+            }).insert(ignore_permissions=True)
+        if not frappe.db.exists("User Permission", {"user": smoke_user, "allow": "Company", "for_value": company}):
+            frappe.get_doc({
+                "doctype": "User Permission",
+                "user": smoke_user,
+                "allow": "Company",
+                "for_value": company,
+                "apply_to_all_doctypes": 1,
+            }).insert(ignore_permissions=True)
+        frappe.db.commit()
 
-    app_path = Path(frappe.get_app_path("customer_pack"))
-    modules = [m.strip() for m in (app_path / "modules.txt").read_text(encoding="utf-8").splitlines() if m.strip()]
-    custom_doctypes = frappe.get_all("DocType", filters={"module": ["in", modules]}, pluck="name") if modules else []
-    report_names = set(
-        frappe.get_all("Report", filters={"module": ["in", modules], "disabled": 0}, pluck="name") or []
-    ) if modules else set()
-    for view in profile_pack.get("customViews") or []:
-        for src in view.get("sources") or []:
-            if src.get("kind") == "report":
-                rname = src["report_name"]
-                if not frappe.db.exists("Report", rname):
-                    raise RuntimeError(f"customViews references missing Report: {rname}")
-                report_names.add(rname)
+        app_path = Path(frappe.get_app_path("customer_pack"))
+        modules = [m.strip() for m in (app_path / "modules.txt").read_text(encoding="utf-8").splitlines() if m.strip()]
+        custom_doctypes = frappe.get_all("DocType", filters={"module": ["in", modules]}, pluck="name") if modules else []
+        report_names = set(
+            frappe.get_all("Report", filters={"module": ["in", modules], "disabled": 0}, pluck="name") or []
+        ) if modules else set()
+        for view in profile_pack.get("customViews") or []:
+            for src in view.get("sources") or []:
+                if src.get("kind") == "report":
+                    rname = src["report_name"]
+                    if not frappe.db.exists("Report", rname):
+                        raise RuntimeError(f"customViews references missing Report: {rname}")
+                    report_names.add(rname)
 
-    for rname in sorted(report_names):
-        frappe.set_user(smoke_user)
-        report_out = query_report.run(
-            rname,
-            filters={"company": company},
-            ignore_prepared_report=True,
-            are_default_filters=False,
-        )
-        if not isinstance(report_out, dict) or "columns" not in report_out or "result" not in report_out:
-            raise RuntimeError(f"custom report {rname} did not return columns and result synchronously")
-        cols = report_out.get("columns") or []
-        for col in cols:
-            fname = col.get("fieldname") if isinstance(col, dict) else str(col).split(":", 1)[0]
-            if fname in protected_cost:
-                raise RuntimeError(f"custom report {rname} exposes protected cost field: {fname}")
-        frappe.set_user("Guest")
-        guest_blocked = False
-        try:
-            query_report.run(
+        for rname in sorted(report_names):
+            frappe.set_user(smoke_user)
+            report_out = query_report.run(
                 rname,
                 filters={"company": company},
                 ignore_prepared_report=True,
                 are_default_filters=False,
             )
-        except frappe.PermissionError:
-            guest_blocked = True
-        if not guest_blocked:
-            raise RuntimeError(f"custom report {rname} did not enforce PermissionError against Guest")
+            if not isinstance(report_out, dict) or "columns" not in report_out or "result" not in report_out:
+                raise RuntimeError(f"custom report {rname} did not return columns and result synchronously")
+            cols = report_out.get("columns") or []
+            for col in cols:
+                fname = col.get("fieldname") if isinstance(col, dict) else str(col).split(":", 1)[0]
+                if fname in protected_cost:
+                    raise RuntimeError(f"custom report {rname} exposes protected cost field: {fname}")
+            frappe.set_user("Guest")
+            guest_blocked = False
+            try:
+                query_report.run(
+                    rname,
+                    filters={"company": company},
+                    ignore_prepared_report=True,
+                    are_default_filters=False,
+                )
+            except frappe.PermissionError:
+                guest_blocked = True
+            if not guest_blocked:
+                raise RuntimeError(f"custom report {rname} did not enforce PermissionError against Guest")
 
-    routes = set()
-    www_ext = app_path / "www" / "ext"
-    if www_ext.is_dir():
-        for html_file in sorted(www_ext.rglob("*.html")):
-            rel = html_file.relative_to(app_path / "www").with_suffix("").as_posix()
-            if rel.endswith("/index"):
-                rel = rel[: -len("/index")]
-            routes.add("/" + rel)
-    for view in profile_pack.get("customViews") or []:
-        routes.add(view["route_path"])
+        www_ext = app_path / "www" / "ext"
+        if www_ext.is_dir():
+            for html_file in sorted(www_ext.rglob("*.html")):
+                rel = html_file.relative_to(app_path / "www").with_suffix("").as_posix()
+                if rel.endswith("/index"):
+                    rel = rel[: -len("/index")]
+                routes.add("/" + rel)
+        for view in profile_pack.get("customViews") or []:
+            routes.add(view["route_path"])
 
-    inline_script_re = re.compile(r"<script(?![^>]*\bsrc=)[^>]*>", re.I)
-    for route in sorted(routes):
-        frappe.set_user(smoke_user)
-        set_request(method="GET", path=route)
-        renderer = TemplatePage(path=route.lstrip("/"))
-        if not renderer.can_render():
-            raise RuntimeError(f"extension route {route} has no renderable template under www/ext/")
-        renderer.set_pymodule()
-        if not renderer.pymodule_name:
-            raise RuntimeError(f"extension route {route} is missing its underscore Python controller")
-        pymod = frappe.get_module(renderer.pymodule_name)
-        if getattr(pymod, "no_cache", 0) not in (1, True):
-            raise RuntimeError(f"extension controller {renderer.pymodule_name} must set no_cache = 1")
-        resp = renderer.render()
-        if getattr(resp, "status_code", 200) != 200:
-            raise RuntimeError(f"extension route {route} returned HTTP {resp.status_code}")
-        html = resp.get_data(as_text=True)
-        if "/app/" not in html:
-            raise RuntimeError(f"extension route {route} must include a back link to /app/")
-        if inline_script_re.search(html):
-            raise RuntimeError(f"extension route {route} contains inline <script> incompatible with strict CSP")
+        inline_script_re = re.compile(r"<script(?![^>]*\bsrc=)[^>]*>", re.I)
+        for route in sorted(routes):
+            frappe.set_user(smoke_user)
+            set_request(method="GET", path=route)
+            renderer = TemplatePage(path=route.lstrip("/"))
+            if not renderer.can_render():
+                raise RuntimeError(f"extension route {route} has no renderable template under www/ext/")
+            renderer.set_pymodule()
+            if not renderer.pymodule_name:
+                raise RuntimeError(f"extension route {route} is missing its underscore Python controller")
+            pymod = frappe.get_module(renderer.pymodule_name)
+            if getattr(pymod, "no_cache", 0) not in (1, True):
+                raise RuntimeError(f"extension controller {renderer.pymodule_name} must set no_cache = 1")
+            resp = renderer.render()
+            if getattr(resp, "status_code", 200) != 200:
+                raise RuntimeError(f"extension route {route} returned HTTP {resp.status_code}")
+            html = resp.get_data(as_text=True)
+            if "/app/" not in html:
+                raise RuntimeError(f"extension route {route} must include a back link to /app/")
+            if inline_script_re.search(html):
+                raise RuntimeError(f"extension route {route} contains inline <script> incompatible with strict CSP")
 
-        frappe.set_user("Guest")
-        set_request(method="GET", path=route)
-        guest_page_blocked = False
-        try:
-            TemplatePage(path=route.lstrip("/")).render()
-        except frappe.PermissionError:
-            guest_page_blocked = True
-        if not guest_page_blocked:
-            raise RuntimeError(f"extension route {route} did not enforce PermissionError against Guest")
+            frappe.set_user("Guest")
+            set_request(method="GET", path=route)
+            guest_page_blocked = False
+            try:
+                TemplatePage(path=route.lstrip("/")).render()
+            except frappe.PermissionError:
+                guest_page_blocked = True
+            if not guest_page_blocked:
+                raise RuntimeError(f"extension route {route} did not enforce PermissionError against Guest")
 
     frappe.set_user("Administrator")
+    if not frappe.db.exists("Company", company):
+        raise RuntimeError("rehearsal company missing after migration")
     if frappe.conf.get("server_script_enabled") or frappe.db.exists("Server Script", {"disabled": 0}):
         raise RuntimeError("Server Script must remain disabled during custom pack smoke test")
     cost_issues, blocked_workflows = _verify_post_window_locks(frappe)
@@ -1840,6 +2297,7 @@ finally:
         cwd=str(BENCH_DIR),
         input=json.dumps({
             "site": site,
+            "require_customer_pack": require_customer_pack,
             "profile_pack": validated_pack,
             "protected_cost": sorted(PROTECTED_REPORT_COST_FIELDS),
             "pre_schema": prep_info["pre_schema"],
@@ -1886,6 +2344,14 @@ def main() -> int:
         result = detach_custom_pack(spec)
     elif spec.get("action") == "smoke_test_custom_pack":
         result = smoke_test_custom_pack(spec)
+    elif spec.get("action") == "smoke_test_base_migration":
+        result = smoke_test_custom_pack({**spec, "require_customer_pack": False})
+    elif spec.get("action") == "migrate_site_closed":
+        result = migrate_site_closed(spec)
+    elif spec.get("action") == "verify_closed_pre_traffic":
+        result = verify_closed_pre_traffic(spec)
+    elif spec.get("action") == "business_projection_digest":
+        result = business_projection_digest(spec)
     elif spec.get("action") in ("ensure_readonly_db_user", "provision", "rekey"):
         db_root_password = spec.get("db_root_password") or ""
         result = ensure_readonly_db_user(

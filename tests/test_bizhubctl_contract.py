@@ -481,6 +481,8 @@ def test_fixed_paths_match_contract():
     assert str(cli.APP_DATA).endswith("/var/lib/bizhub/data")
     assert str(cli.BACKUPS).endswith("/var/backups/bizhub")
     assert str(cli.STATE).endswith("/var/lib/bizhub/install-state.json")
+    assert str(cli.UPDATE_SNAPSHOTS).endswith("/var/lib/bizhub/update-snapshots")
+    assert str(cli.UPDATE_FENCE).endswith("/var/lib/bizhub/update-fence.json")
 
 
 def test_single_worker_profile_credentials_limits_and_legacy_refusal(duty_site, monkeypatch):
@@ -2027,3 +2029,474 @@ def test_customer_pack_validation_skeleton_init_and_two_tier_rollback(tmp_path, 
     assert detached and detached[0]["action"] == "detach_custom_pack"
     assert detached[0]["restore_profile_pack"] == {"customFormFields": {"Item": ["custom_drawing_no"]}}
     assert cli.current_custom_state() is None
+
+
+def test_phase5b_update_rehearsal_persistent_snapshots_closed_recovery_and_post_traffic_lock(tmp_path, monkeypatch):
+    import gzip
+    import tarfile
+
+    cli = load_cli()
+    monkeypatch.syspath_prepend(str(ROOT / "deploy"))
+    import erpnext_bootstrap as bootstrap
+
+    # 1) Verify pre_custom_apply_check pending_schema_sync ignores layout/table/single fields and detects missing physical columns or broken Link targets.
+    sites_dir = tmp_path / "boot_sites"
+    (sites_dir / "erp.example.invalid").mkdir(parents=True)
+    (sites_dir / "erp.example.invalid/site_config.json").write_text(json.dumps({"db_name": "db_erp"}), encoding="utf-8")
+    monkeypatch.setattr(bootstrap, "SITES_DIR", sites_dir)
+    monkeypatch.setattr(bootstrap, "manage_ai_access", lambda spec: {"window_open": False})
+
+    custom_fields_state: list[dict[str, Any]] = [
+        {"dt": "Item", "fieldname": "custom_sec", "fieldtype": "Section Break", "options": ""},
+        {"dt": "Selling Settings", "fieldname": "custom_single_flag", "fieldtype": "Check", "options": ""},
+    ]
+    fake_boot_frappe = SimpleNamespace(
+        init=lambda site=None, **kw: None,
+        connect=lambda: None,
+        destroy=lambda: None,
+        get_installed_apps=lambda: ["frappe", "erpnext", "bizhub_erp"],
+        get_all=lambda dt, filters=None, fields=None, pluck=None: (
+            list(custom_fields_state) if dt == "Custom Field" else []
+        ),
+        db=SimpleNamespace(
+            sql=lambda q, *a, **kw: [("tabItem", "name", "varchar(140)", "NO", None), ("tabItem", "item_group", "varchar(140)", "YES", None)],
+            exists=lambda dt, name=None: dt == "DocType" and name in ("Item", "Selling Settings", "UOM"),
+            get_value=lambda dt, name, flds=None, as_dict=False: (
+                {"issingle": 1 if name == "Selling Settings" else 0, "is_virtual": 0}
+            ),
+        ),
+    )
+    monkeypatch.setitem(sys.modules, "frappe", fake_boot_frappe)
+    monkeypatch.setitem(sys.modules, "frappe.utils", SimpleNamespace())
+    monkeypatch.setitem(sys.modules, "frappe.utils.background_jobs", SimpleNamespace(is_job_enqueued=lambda jid: False))
+    monkeypatch.setitem(sys.modules, "frappe.model", SimpleNamespace(
+        no_value_fields=("Section Break", "Column Break", "Tab Break", "HTML", "Button", "Image", "Fold", "Heading"),
+        table_fields=("Table", "Table MultiSelect"),
+    ))
+    try:
+        chk_clean = bootstrap.pre_custom_apply_check({"site": "erp.example.invalid", "operation": "update"})
+        assert chk_clean["pending_schema_sync"] is False
+        custom_fields_state.append({"dt": "Item", "fieldname": "custom_virt_display", "fieldtype": "Data", "options": "", "is_virtual": 1})
+        chk_virt = bootstrap.pre_custom_apply_check({"site": "erp.example.invalid", "operation": "update"})
+        assert chk_virt["pending_schema_sync"] is False
+        custom_fields_state.append({"dt": "Item", "fieldname": "custom_unsynced_col", "fieldtype": "Data", "options": ""})
+        chk_unsynced = bootstrap.pre_custom_apply_check({"site": "erp.example.invalid", "operation": "update"})
+        assert chk_unsynced["pending_schema_sync"] is True
+        custom_fields_state.pop()
+        custom_fields_state.append({"dt": "Item", "fieldname": "custom_broken_link", "fieldtype": "Link", "options": "MissingDocType"})
+        chk_broken = bootstrap.pre_custom_apply_check({"site": "erp.example.invalid", "operation": "update"})
+        assert chk_broken["pending_schema_sync"] is True
+    finally:
+        os.chdir(ROOT)
+
+    # 2) Configure isolated host paths for full update_instance & rollback_instance contract testing.
+    etc_dir = tmp_path / "etc"
+    data_dir = tmp_path / "data"
+    backups_dir = tmp_path / "backups"
+    vols_dir = tmp_path / "volumes"
+    for d in (etc_dir, data_dir, data_dir / "public-status", backups_dir, vols_dir):
+        d.mkdir(parents=True, exist_ok=True)
+    for vname in ("sites", *cli.RUNTIME_VOLUMES):
+        (vols_dir / vname).mkdir(parents=True, exist_ok=True)
+    site_dir = vols_dir / "sites/erp.example.invalid"
+    site_dir.mkdir(parents=True)
+    site_cfg_path = site_dir / "site_config.json"
+    site_cfg_path.write_text(json.dumps({"db_name": "db_erp", "maintenance_mode": 0}), encoding="utf-8")
+
+    monkeypatch.setattr(cli, "ETC", etc_dir)
+    monkeypatch.setattr(cli, "DATA", data_dir)
+    monkeypatch.setattr(cli, "BACKUPS", backups_dir)
+    monkeypatch.setattr(cli, "STATE", data_dir / "install-state.json")
+    monkeypatch.setattr(cli, "CUSTOM_STATE", data_dir / "custom-state.json")
+    monkeypatch.setattr(cli, "CUSTOM_RELEASES", data_dir / "custom-releases")
+    monkeypatch.setattr(cli, "CUSTOM_PACK_ETC", etc_dir / "customer-pack")
+    monkeypatch.setattr(cli, "UPDATE_SNAPSHOTS", data_dir / "update-snapshots")
+    monkeypatch.setattr(cli, "UPDATE_FENCE", data_dir / "update-fence.json")
+    monkeypatch.setattr(cli, "volume", lambda name: vols_dir / name)
+    monkeypatch.setattr(cli.os, "chown", lambda *a: None)
+
+    company = {
+        "profile_id": "example-co",
+        "legal_name": "Example Manufacturing Co",
+        "display_name": "Example",
+        "brand_mark": "EX",
+        "timezone": "Asia/Shanghai",
+        "currency": "CNY",
+        "erpnext_site": "erp.example.invalid",
+        "authority_epoch": 1,
+        "data_authority_mode": "cloud",
+        "data_identity": "deployment:1",
+        "writer_instance_id": "deployment-writer:1",
+    }
+    cli.write_secure(etc_dir / "company.json", cli.canonical(company) + b"\n")
+    cli.ensure_secrets_env()
+    img_ids = {k: f"sha256:{str(idx) * 64}" for idx, k in enumerate(cli.PINNED_IMAGES, 1)}
+    real_deployment = cli.stage_programs()
+    prev_state = {
+        "contract": cli.PLAN_CONTRACT,
+        "status": "installed",
+        "mode": "sample",
+        "operator": "Administrator",
+        "deployment": real_deployment,
+        "plan_hash": "1" * 64,
+        "target": {"fingerprint": "host-fp-1"},
+        "source": {"commit": "a" * 40, "core_source_commit": cli.CORE_SOURCE_COMMIT, "manifest_sha256": cli.REVIEWED_MANIFEST_SHA256},
+        "images": dict(cli.PINNED_IMAGES),
+        "image_ids": dict(img_ids),
+        "image_bundles": {},
+        "instance": {
+            "erpnext_site": "erp.example.invalid",
+            "bind_address": "127.0.0.1",
+            "port": 8080,
+            "access": "loopback",
+            "hostname": "",
+            "worker": "off",
+            "cloud_duty": "off",
+            "resource_limits": cli.resource_limits(1024, 512, 1000, 256),
+        },
+        "company_profile": company,
+        "administrator": {"username": "Administrator"},
+    }
+    cli.write_state(prev_state)
+    next_plan = {
+        **prev_state,
+        "instance": {**prev_state["instance"], "resource_limits": cli.resource_limits(2048, 512, 1000, 256)},
+    }
+    next_plan.pop("status", None)
+    next_plan["plan_hash"] = cli.plan_hash(next_plan)
+    plan_file = tmp_path / "next-plan.json"
+    plan_file.write_bytes(cli.canonical(next_plan) + b"\n")
+
+    monkeypatch.setattr(cli, "require_apply_environment", lambda plan, **kw: None)
+    monkeypatch.setattr(cli, "preflight_result", lambda: {"status": "passed", "checks": {}})
+    monkeypatch.setattr(cli, "target_fingerprint", lambda: "host-fp-1")
+    monkeypatch.setattr(cli, "prepare_images", lambda plan, **kw: dict(img_ids))
+    monkeypatch.setattr(cli, "check_worker_support", lambda plan: None)
+    monkeypatch.setattr(cli, "check_running_ids", lambda *a, **kw: None)
+    monkeypatch.setattr(cli, "_running_erp_boot_id", lambda: "boot-1")
+    monkeypatch.setattr(cli, "wait_db_healthy", lambda *a, **kw: None)
+    monkeypatch.setattr(cli, "wait_healthy", lambda st, **kw: {"status": "ok"})
+    monkeypatch.setattr(cli, "require_container_resources", lambda inst: {"status": "ok"})
+
+    def write_synthetic_snapshot(state, stage, window, label, **kw):
+        erp = stage / "erp"
+        erp.mkdir(exist_ok=True)
+        (erp / "20261214-site_config_backup.json").write_text(json.dumps({"encryption_key": "enc-k"}), encoding="utf-8")
+        with gzip.open(erp / "20261214-database.sql.gz", "wb") as gz:
+            gz.write(b"-- dump\n")
+        for tname in ("20261214-files.tar", "20261214-private-files.tar"):
+            with tarfile.open(erp / tname, "w"):
+                pass
+        meta = {
+            "schema": 3,
+            "label": label,
+            "rehearsal": False,
+            "created_at": "2026-12-14T00:00:00+00:00",
+            "origin": "f" * 64,
+            "operator": "Administrator",
+            "ledger": {
+                "site": "erp.example.invalid",
+                "currency": "CNY",
+                "schema": live_db["schema"],
+                "apps": ["bizhub_erp", "erpnext", "frappe"],
+                "files": {},
+                "coverage": {"tabItem": 111, "settings_digest": "s1"},
+                "rows": {
+                    "File": [0, 0, "h0"],
+                    "Comment": [0, 0, "h1"],
+                    "Communication": list(live_db["comm"]),
+                    "GL Entry": [4, 4, "h2"],
+                    "Stock Ledger Entry": [2, 2, "h3"],
+                    "Stock Entry": list(live_db["se"]),
+                },
+            },
+            "volumes": {v: {} for v in cli.RUNTIME_VOLUMES},
+            "company": company,
+            "images": state["images"],
+            "source": state["source"],
+            "plan_hash": state["plan_hash"],
+        }
+        meta["files"] = cli.fingerprints(stage)
+        cli.write_secure(stage / "manifest.json", cli.canonical(meta))
+        return meta
+
+    freeze_calls: list[str] = []
+    restore_calls: list[Path] = []
+    live_db: dict[str, Any] = {
+        "schema": "schema-v1",
+        "pending_sync": True,
+        "comm": [1, 0, "comm-digest-1"],
+        "se": [2, 2, "se-digest-1"],
+    }
+
+    def fake_freeze(state):
+        freeze_calls.append("freeze")
+        cli.publish("access", {"expires": 0, "ever_live": False, "authority_epoch": 1})
+        cli.write_state({**state, "status": "restricted", "reason": "maintenance in progress", "operation": "op-123"})
+        cli.maintenance(state, True)
+        return fake_closed_window(state)
+
+    def fake_closed_window(state):
+        cfg = cli.site_config(state)
+        if json.loads(cfg.read_bytes()).get("maintenance_mode") != 1:
+            raise RuntimeError("maintenance interrupted")
+        return [
+            cli.file_digest(cli.STATE),
+            cfg.stat().st_ctime_ns,
+            cli.file_digest(cfg),
+            cli.file_digest(cli.ETC / "secrets.env"),
+            cli.file_digest(cli.ETC / "company.json"),
+            "db-started-t0",
+            ("writer-id", "s0", "f0"),
+        ]
+
+    monkeypatch.setattr(cli, "freeze", fake_freeze)
+    monkeypatch.setattr(cli, "closed_window", fake_closed_window)
+    monkeypatch.setattr(cli, "snapshot", write_synthetic_snapshot)
+    id_by_ref = {ref: img_ids[key] for key, ref in cli.PINNED_IMAGES.items()}
+
+    def fake_run(cmd, **kw):
+        if "-c" in cmd:
+            c_idx = cmd.index("-c")
+            if c_idx > 0 and "python" in str(cmd[c_idx - 1]):
+                compile(cmd[c_idx + 1], "<container-python-c>", "exec")
+        return SimpleNamespace(
+            returncode=0,
+            stdout=json.dumps([{"Id": id_by_ref.get(cmd[3], img_ids["erp"])}]) if cmd[:3] == ["docker", "image", "inspect"] else "",
+            stderr="",
+        )
+
+    monkeypatch.setattr(cli, "run", fake_run)
+
+    def fake_refresh_apps(*, expect_customer_pack: bool):
+        apps = ["bizhub_erp", "erpnext", "frappe"] + (["customer_pack"] if expect_customer_pack else [])
+        (vols_dir / "sites/apps.txt").write_text("\n".join(apps) + "\n", encoding="utf-8")
+        return apps
+
+    monkeypatch.setattr(cli, "_refresh_and_verify_apps_txt", fake_refresh_apps)
+    monkeypatch.setattr(cli, "provision", lambda cand, **kw: None)
+
+    # 2A) Tier 1: Pre-freeze ephemeral_erp_stack rehearsal failure -> 0s downtime (freeze never called!).
+    rehearsal_calls: list[bool] = []
+    monkeypatch.setattr(
+        cli,
+        "_run_erpnext_bootstrap",
+        lambda spec, **kw: {"schema": live_db["schema"], "pending_schema_sync": live_db["pending_sync"], "profile_pack": None},
+    )
+    monkeypatch.setattr(
+        cli,
+        "_rehearse_base_schema_update",
+        lambda *a, **kw: rehearsal_calls.append(True) or (_ for _ in ()).throw(
+            RuntimeError("ephemeral smoke_test_base_migration failed: LinkValidationError NonExistentDocType")
+        ),
+    )
+    upd_args = SimpleNamespace(plan=plan_file, approve=next_plan["plan_hash"])
+    with pytest.raises(RuntimeError, match="NonExistentDocType"):
+        cli.update_instance(upd_args)
+    assert rehearsal_calls == [True]
+    assert freeze_calls == []
+    assert cli.current_state()["status"] == "installed"
+    assert not cli.UPDATE_FENCE.exists()
+
+    # 2B) Tier 2: Closed-window bench migrate fails mid-DDL (mutating schema + site_config installed_apps)
+    # -> deterministic restore from /var/lib/bizhub/update-snapshots/<id> while traffic was NEVER released!
+    monkeypatch.setattr(cli, "_rehearse_base_schema_update", lambda *a, **kw: {"status": "ok"})
+
+    def fake_restore_data(stage, state, *, disaster, window=None, restore_volumes=False, manual_quiesced=False):
+        assert not disaster
+        if manual_quiesced:
+            assert restore_volumes is True
+        else:
+            assert window == cli.closed_window(state)
+        restore_calls.append(Path(stage))
+        live_db["schema"] = "schema-v1"
+        live_db["se"] = [2, 2, "se-digest-1"]
+        cfg = json.loads(site_cfg_path.read_text(encoding="utf-8"))
+        cfg.pop("installed_apps", None)
+        site_cfg_path.write_text(json.dumps(cfg), encoding="utf-8")
+
+    monkeypatch.setattr(cli, "restore_data", fake_restore_data)
+    monkeypatch.setattr(
+        cli,
+        "evidence",
+        lambda st, decrypt=True, **kw: {
+            "site": "erp.example.invalid",
+            "currency": "CNY",
+            "schema": live_db["schema"],
+            "apps": ["bizhub_erp", "erpnext", "frappe"],
+            "files": {},
+            "coverage": {"tabItem": 111, "settings_digest": "s1"} if kw.get("whole_database") else {},
+            "rows": {
+                "File": [0, 0, "h0"],
+                "Comment": [0, 0, "h1"],
+                "Communication": list(live_db["comm"]),
+                "GL Entry": [4, 4, "h2"],
+                "Stock Ledger Entry": [2, 2, "h3"],
+                "Stock Entry": list(live_db["se"]),
+            },
+        },
+    )
+
+    def fail_mid_migrate(spec, **kw):
+        act = spec.get("action")
+        if act == "pre_custom_apply_check":
+            return {"schema": live_db["schema"], "pending_schema_sync": True, "profile_pack": None}
+        if act == "business_projection_digest":
+            if spec.get("baseline") is None:
+                return {"site": "erp.example.invalid", "files": {}, "tables": {"Stock Entry": {"columns": ["name", "qty"], "stats": list(live_db["se_proj"])}}}
+            return {"unchanged": live_db["se_proj"] == spec["baseline"]["tables"]["Stock Entry"]["stats"]}
+        if act == "migrate_site_closed":
+            assert cli.UPDATE_FENCE.is_file()
+            assert json.loads(cli.UPDATE_FENCE.read_text(encoding="utf-8"))["traffic_released"] is False
+            # Simulate partial DDL + new NULL column (projected baseline columns remain unchanged!) + installed_apps touch before crash
+            live_db["schema"] = "schema-partial-broken"
+            live_db["se"] = [2, 2, "se-digest-with-new-null-col"]
+            cfg = json.loads(site_cfg_path.read_text(encoding="utf-8"))
+            cfg["installed_apps"] = ["frappe", "erpnext", "bizhub_erp"]
+            site_cfg_path.write_text(json.dumps(cfg), encoding="utf-8")
+            raise RuntimeError("DDL patch crashed halfway")
+        raise AssertionError(f"unexpected bootstrap action: {act}")
+
+    live_db["se_proj"] = [2, 2, "se-proj-digest-1"]
+    monkeypatch.setattr(cli, "_run_erpnext_bootstrap", fail_mid_migrate)
+    with pytest.raises(RuntimeError, match="升级已中止并已确定性恢复至升级前快照") as exc_info:
+        cli.update_instance(upd_args)
+    assert str(exc_info.value.__cause__) == "DDL patch crashed halfway"
+    assert len(restore_calls) == 1
+    first_snap = restore_calls[0]
+    assert first_snap.parent == cli.UPDATE_SNAPSHOTS and first_snap.is_dir()
+    assert (first_snap.stat().st_mode & 0o777) == 0o700
+    assert (cli.UPDATE_SNAPSHOTS.stat().st_mode & 0o777) == 0o700
+    assert live_db["schema"] == "schema-v1"
+    assert cli.current_state()["status"] == "installed" and cli.current_state()["plan_hash"] == prev_state["plan_hash"]
+    assert not cli.UPDATE_FENCE.exists()
+
+    # 2C) Snapshot retention keeps latest 2 COMPLETE verified snapshots and cleans incomplete/corrupt directories without evicting good ones.
+    orphan = cli.UPDATE_SNAPSHOTS / "19990101T000000000000Z-orphan"
+    orphan.mkdir(mode=0o700)
+    corrupt_newer = cli.UPDATE_SNAPSHOTS / "29990101T000000000000Z-corrupt"
+    corrupt_newer.mkdir(mode=0o700)
+    (corrupt_newer / "manifest.json").write_text("{truncated", encoding="utf-8")
+    for target_schema in ("schema-v2", "schema-v3"):
+        current_ph = cli.current_state()["plan_hash"]
+        cand_plan = {
+            **next_plan,
+            "instance": {
+                **next_plan["instance"],
+                "resource_limits": cli.resource_limits(1536 if target_schema == "schema-v2" else 2560, 512, 1000, 256),
+            },
+        }
+        cand_plan["plan_hash"] = cli.plan_hash(cand_plan)
+        assert cand_plan["plan_hash"] != current_ph
+        plan_file.write_bytes(cli.canonical(cand_plan) + b"\n")
+
+        def succeed_migrate(spec, _ts=target_schema, **kw):
+            act = spec.get("action")
+            if act == "pre_custom_apply_check":
+                return {"schema": live_db["schema"], "pending_schema_sync": True, "profile_pack": None}
+            if act == "business_projection_digest":
+                if spec.get("baseline") is None:
+                    return {"site": "erp.example.invalid", "files": {}, "tables": {"Stock Entry": {"columns": ["name", "qty"], "stats": list(live_db["se_proj"])}}}
+                return {"unchanged": True}
+            if act == "migrate_site_closed":
+                live_db["schema"] = _ts
+                return {"status": "migrated"}
+            if act == "verify_closed_pre_traffic":
+                return {"status": "ok", "schema": live_db["schema"], "installed_apps": ["frappe", "erpnext", "bizhub_erp"]}
+            raise AssertionError(act)
+
+        monkeypatch.setattr(cli, "_run_erpnext_bootstrap", succeed_migrate)
+        res = cli.update_instance(SimpleNamespace(plan=plan_file, approve=cand_plan["plan_hash"]))
+        assert res["status"] == "updated" and res["schema_migrated"] is True
+        assert Path(res["snapshot_path"]).is_dir()
+        assert not cli.UPDATE_FENCE.exists()
+
+    retained = sorted(p for p in cli.UPDATE_SNAPSHOTS.iterdir())
+    assert not orphan.exists()
+    assert not corrupt_newer.exists()
+    assert not first_snap.exists()
+    assert len(retained) == 2
+    assert all((p.stat().st_mode & 0o777) == 0o700 and cli._is_complete_snapshot_dir(p) for p in retained)
+
+    # 2D) Tier 3: Once traffic has been released after a schema migration, rollback is strictly forbidden before freeze (0s downtime).
+    freeze_calls.clear()
+    settled_state = cli.current_state()
+    assert settled_state["last_update_snapshot"]["traffic_released"] is True
+    assert settled_state["rollback_point"]["schema_migrated"] is True
+    with pytest.raises(RuntimeError, match="rollback refused without downtime"):
+        cli.rollback_instance(SimpleNamespace(approve=f"rollback:{settled_state['plan_hash']}"))
+    assert freeze_calls == []
+    assert cli.current_state()["status"] == "installed"
+
+    # 2E) If projected business row content mutates (even with identical row & submitted counts!) or maintenance is toggled,
+    # automatic restore is refused -> site enters restricted state, and admin can explicitly recover via --in-place-update-snapshot.
+    pre_fail_plan = {k: v for k, v in settled_state.items() if k in next_plan}
+    pre_fail_plan_file = tmp_path / "pre-fail-plan.json"
+    pre_fail_plan_file.write_bytes(cli.canonical(pre_fail_plan) + b"\n")
+
+    fail_plan = {
+        **next_plan,
+        "instance": {**next_plan["instance"], "resource_limits": cli.resource_limits(3072, 512, 1000, 256)},
+    }
+    fail_plan["plan_hash"] = cli.plan_hash(fail_plan)
+    plan_file.write_bytes(cli.canonical(fail_plan) + b"\n")
+
+    def fail_with_row_content_mutation(spec, **kw):
+        act = spec.get("action")
+        if act == "pre_custom_apply_check":
+            return {"schema": live_db["schema"], "pending_schema_sync": True, "profile_pack": None}
+        if act == "business_projection_digest":
+            if spec.get("baseline") is None:
+                return {"site": "erp.example.invalid", "files": {}, "tables": {"Stock Entry": {"columns": ["name", "qty"], "stats": list(live_db["se_proj"])}}}
+            return {"unchanged": live_db["se_proj"] == spec["baseline"]["tables"]["Stock Entry"]["stats"]}
+        if act == "migrate_site_closed":
+            # Keep exact same total count (2) & submitted count (2), but mutate projected business content digest!
+            live_db["schema"] = "schema-v4-mutated"
+            live_db["se_proj"] = [2, 2, "se-proj-digest-CONTENT-CHANGED"]
+            raise RuntimeError("migration failed after business row content mutation")
+        raise AssertionError(act)
+
+    monkeypatch.setattr(cli, "_run_erpnext_bootstrap", fail_with_row_content_mutation)
+    restore_calls.clear()
+    with pytest.raises(RuntimeError, match="受限保护态") as restricted_exc:
+        cli.update_instance(SimpleNamespace(plan=plan_file, approve=fail_plan["plan_hash"]))
+    assert restore_calls == []
+    restricted_state = cli.current_state()
+    assert restricted_state["status"] == "restricted"
+    assert "--in-place-update-snapshot" in str(restricted_exc.value)
+    assert restricted_state["update_snapshot_path"] in str(restricted_exc.value)
+    assert Path(restricted_state["update_snapshot_path"]).is_dir()
+
+    # Admin explicitly approves in-place restore from the preserved persistent snapshot directory:
+    snap_to_restore = restricted_state["update_snapshot_id"]
+    restored_res = cli.restore_instance(
+        SimpleNamespace(
+            plan=pre_fail_plan_file,
+            snapshot=snap_to_restore,
+            rehearsal=False,
+            in_place_update_snapshot=True,
+            approve=f"restore-local:{pre_fail_plan['plan_hash']}:{snap_to_restore}",
+        )
+    )
+    assert restored_res["status"] == "restored_in_place"
+    assert len(restore_calls) == 1
+    assert cli.current_state()["status"] == "installed"
+    assert not cli.UPDATE_FENCE.exists()
+
+    # 2F) Toggling maintenance(False) then maintenance(True) mid-migration permanently marks UPDATE_FENCE traffic_released=True
+    # and _write_update_fence strictly refuses any attempt to overwrite traffic_released back to False.
+    cli._write_update_fence({"operation": "op-x", "snapshot_id": "s1", "snapshot_path": "/tmp/s1", "traffic_released": False})
+    site_cfg_path.write_text(json.dumps({"maintenance_mode": 1}), encoding="utf-8")
+    cli.maintenance(cli.current_state(), False)
+    cli.maintenance(cli.current_state(), True)
+    assert json.loads(cli.UPDATE_FENCE.read_text(encoding="utf-8"))["traffic_released"] is True
+    with pytest.raises(RuntimeError, match="write isolation or snapshot changed"):
+        cli._write_update_fence({"operation": "op-x", "snapshot_id": "s1", "snapshot_path": "/tmp/s1", "traffic_released": False})
+    with pytest.raises(RuntimeError, match="write isolation or snapshot changed"):
+        cli._verify_unreleased_update_fence("op-x", "s1", Path("/tmp/s1"))
+    cli._clear_update_fence()
+    assert "tabItem Group" not in bootstrap.MIGRATE_MUTABLE_RAW_TABLES
+    assert "tabCustomer Group" not in bootstrap.MIGRATE_MUTABLE_RAW_TABLES
+    assert "Selling Settings" not in bootstrap.MIGRATE_MUTABLE_SINGLES
+    assert bootstrap._normalize_sql_col_type("json") == "longtext"
+    assert "is_virtual" in bootstrap.CUSTOM_FIELD_EXPORT_KEYS
