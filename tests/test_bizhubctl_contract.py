@@ -1174,7 +1174,7 @@ def test_ai_maintenance_account_never_receives_system_manager_and_rekey_revokes_
         delete_doc=lambda *a, **kw: None,
         clear_cache=lambda **kw: None,
         cache=SimpleNamespace(delete_value=lambda k: deleted_cache.append(k)),
-        has_permission=lambda dt, ptype, user=None: False,
+        has_permission=lambda dt, ptype, user=None, **kw: False,
     )
     monkeypatch.setitem(sys.modules, "frappe.permissions", SimpleNamespace(
         add_permission=lambda table, role: perms.__setitem__((table, role, "read"), 1),
@@ -1189,7 +1189,7 @@ def test_ai_maintenance_account_never_receives_system_manager_and_rekey_revokes_
     assert "BizHub AI 维护" in assigned_roles and "BizHub 只读查询" in assigned_roles
     assert "System Manager" not in assigned_roles
     assert ("Custom Field", "BizHub AI 维护", "create") in perms
-    assert ("Data Import", "BizHub AI 维护", "import") in perms
+    assert ("Data Import", "BizHub AI 维护", "create") in perms and ("Translation", "BizHub AI 维护", "import") in perms
     assert ("Company", "BizHub AI 维护", "write") in perms and ("Company", "BizHub AI 维护", "create") not in perms
 
     created.api_key = "old_key"

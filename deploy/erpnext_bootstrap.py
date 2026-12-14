@@ -288,8 +288,8 @@ AI_MAINTENANCE_GRANTS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("Workflow", ("read", "write", "create", "delete", "export")),
     ("Workflow State", ("read", "write", "create", "delete")),
     ("Workflow Action Master", ("read", "write", "create", "delete")),
-    ("Translation", ("read", "write", "create", "delete", "export")),
-    ("Data Import", ("read", "write", "create", "delete", "export", "import")),
+    ("Translation", ("read", "write", "create", "delete", "export", "import")),
+    ("Data Import", ("read", "write", "create", "delete", "export")),
     ("Data Import Log", ("read", "export")),
     ("Client Script", ("read", "write", "create", "delete", "export")),
     ("File", ("read", "write", "create", "delete")),
@@ -422,13 +422,15 @@ def _clear_ai_web_sessions_and_password(frappe, ai_email: str) -> None:
     from frappe.utils.password import remove_encrypted_password
 
     remove_encrypted_password("User", ai_email, fieldname="password")
+    if not (hasattr(frappe, "db") and frappe.db.exists("Sessions", {"user": ai_email})):
+        return
     try:
         from frappe.sessions import clear_sessions
     except ImportError:
         clear_sessions = None
     if callable(clear_sessions):
-        clear_sessions(user=ai_email)
-    elif hasattr(frappe, "db") and callable(getattr(frappe.db, "sql", None)):
+        clear_sessions(user=ai_email, force=True)
+    elif callable(getattr(frappe.db, "sql", None)):
         frappe.db.sql("DELETE FROM `tabSessions` WHERE user = %s", (ai_email,))
 
 
@@ -531,7 +533,11 @@ def _provision_ai_maintenance_account(frappe, site: str, company: str | None, *,
                                fields=["for_value", "apply_to_all_doctypes"])
     if len(permitted) != 1 or not permitted[0].apply_to_all_doctypes or permitted[0].for_value != company:
         raise RuntimeError("missing exclusive company restriction for AI maintenance account")
-    if frappe.has_permission("User", "write", user=ai_email) or frappe.has_permission("System Settings", "write", user=ai_email):
+    if (
+        frappe.has_permission("User", "create", user=ai_email)
+        or frappe.has_permission("User", "write", user=ai_email, ignore_share_permissions=True)
+        or frappe.has_permission("System Settings", "write", user=ai_email)
+    ):
         raise RuntimeError("AI maintenance account unexpectedly gained system administration write access")
 
 
