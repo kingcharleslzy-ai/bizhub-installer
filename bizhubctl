@@ -6963,7 +6963,9 @@ def _build_and_smoke_test_custom_pack(
         )
         try:
             if reused_existing_archive is None:
-                stage_tag = f"bizhub-erp-custom-stage:{secrets.token_hex(6)}"
+                stage_tag = f"bizhub-erp-custom:{secrets.token_hex(6)}-{secrets.token_hex(6)}"
+                if stage_tag == derived_tag:
+                    stage_tag = f"bizhub-erp-custom:{secrets.token_hex(6)}-{secrets.token_hex(6)}"
                 derived_id = build_custom_erp_image(base_erp_ref, frozen_pack_dir, stage_tag)
             candidate_erp_tag = stage_tag if stage_tag is not None else derived_tag
             baseline_erp = (
