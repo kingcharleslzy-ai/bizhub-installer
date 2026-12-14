@@ -56,7 +56,10 @@ description: 按 kingcharleslzy-ai/bizhub-bos 的固定版本，用大白话中�
 在尝试任何登录、配置或导入前，先读取公开状态接口 `GET https://<客户域名>/backup-status.json`（或调 `bizhub-mcp` 的 `bizhub_backup_status`），按返回的 `site_stage` 五态精确引导：
 
 - `"new_install"`：刚装完尚未完成首次异地加密备份。用大白话告知用户：**在配好真实异地 `restic` 加密备份（S3 HTTPS 或 SFTP 独立故障域）并通过恢复演练前，系统锁死在样板只读态，所有写接口（含维护助手通道）一律 `403`**。按同版本 `docs/operations.md` 指导用户把仓库地址与密码文件路径写入仅 `root` 可读（`0600`）的 `/etc/bizhub/restic.env`，初始化仓库并执行 `sudo ./bizhubctl backup`。
-- `"backup_pending_drill"`：已完成异地备份，等待恢复演练激活。在独立干净目标环境完成 `bizhubctl restore` 恢复演练拿到演练回执快照 ID 后，确认 `bizhub-backup.timer` 已启用并运行，在正式机执行：
+- `"backup_pending_drill"`：已完成异地备份，等待恢复演练激活。二选一完成恢复演练拿到演练回执快照 ID：
+  1. **双机异机演练（高标推荐）**：在第二台独立干净机器执行 `bizhubctl restore` 拿到演练回执；
+  2. **单机同机隔离演练（拍板项 1A 便捷路径）**：当单机小客户暂未准备第二台服务器且当前空闲内存 `MemAvailable ≥ 2.5 GiB` 时，在正式机执行 `sudo ./bizhubctl verify-offsite-drill`（从真实异地加密 `restic` 仓拉回最新快照，在同机无端口映射、零挂载正式卷的三容器临时栈内完整还原核验，签发 `drill_mode: "same_host_isolated"` 回执——向客户如实说明：该回执证明异地加密备份可拉回还原，不等同第二台独立机器故障接管，整机灾备切换仍需独立新机）。
+  拿到回执并确认 `bizhub-backup.timer` 已启用且正在运行后，在正式机执行：
   `sudo ./bizhubctl restart --accept-drill <receipt_snapshot_id> --approve activate:<plan_hash>:<receipt_snapshot_id>`
 - `"backup_lease_expired"`：曾激活正式站但最近 24 小时异地备份租约已过期。切勿当成新站重新初始化！先排查 `bizhub-backup.service` 与异地存储连通性，跑通 `sudo ./bizhubctl backup` 续期租约。
 - `"recovered_paused"`：灾备还原后的暂停核对态。须由管理员核清断点并显式批准 `--promote-recovery` 后才恢复写入。
@@ -164,6 +167,19 @@ fetch("/api/method/bizhub_erp.api.desktop_boot", {credentials: "same-origin"}).t
   2. 把预览条数、借贷总额与仓库/往来方汇总用大白话报给企业所有人核对；
   3. 所有人确认无误后，携带完全一致的 `expected_preview_hash` 调用 `POST /api/message-platform/opening/{kind}/apply` 正式入账并回读核平结果（或由所有人在 `/app/opening` 页面亲手点击确认）；
   4. 全部核平后，请所有人关闭维护窗口，外部钥匙立即退回纯只读。
+
+### 第 7 步：中重度定制报表与 `/ext/<slug>` 同源行业专页（`bizhubctl custom` 离线叠层）
+
+仅当第 4～6 步的官方配置与数据库自定义栏位无法满足（例如需要多表关联查询报表、单据钩子或 `/ext/<slug>` 同源行业专属看板）时，才在宿主机使用受控离线 `.pth` 派生叠层（**严禁在包内放 `fixtures/`，栏位与打印模板唯一正本始终在数据库**）：
+
+```bash
+sudo ./bizhubctl custom init      # 拷贝 examples/customer-pack/ 标准骨架到 /etc/bizhub/customer-pack/（自动保留站内已有 profile_pack 配置）
+sudo ./bizhubctl custom test      # 核验空闲内存 ≥ 2.5 GiB，--network=none 断网构建 + 三容器临时栈真跑报表 SQL 与 /ext/ 页面及权限核验（正式站 0 秒停机）
+sudo ./bizhubctl custom apply     # 班后窗口校验回执、留持久快照、显式跑 erp-configurator 刷 sites/apps.txt、迁移并重建 ERP 容器组
+sudo ./bizhubctl custom rollback  # 表结构未变时一键无损切回上一版镜像并保留新单；表结构已变时停站前零停机安全拦截
+```
+
+编写同源专页时，`customer_pack/www/ext/<slug>.html` 必须配套**下划线命名**控制器 `<slug_underscored>.py`（设 `no_cache = 1`、校验登录角色权限、页头带返回 `/app/` 链接、静态脚本与样式放 `public/ext/` 禁内联脚本），并在 `profile_pack.json` 登记 `customViews`。
 
 ---
 

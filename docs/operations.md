@@ -1,83 +1,18 @@
-# Operations
+# 运维与灾备手册（Operations）
 
-Run all commands on the approved Ubuntu 24.04 target from the exact tagged
-checkout. `bizhubctl status` is read-only; mutations require root and, where
-applicable, an exact approval string.
+所有运维命令均在已核验的 Ubuntu 24.04（x86_64）目标主机、固定版本检出目录内执行。`bizhubctl status` 与 `bizhubctl preflight` 为只读检查；其余变更命令均需 `root` 权限并自动获取 `/run/bizhub/ctl.lock` 互斥锁，需要审批令牌的操作必须传入精确审批字符串。
 
-## Generic workers
+---
 
-Use the approved plan to select one optional process. Global background
-loops stay disabled. No provider or group settings are needed for the
-default installation. Keep all settings in root-only `/etc/bizhub/secrets.env`.
-Re-plan after changing groups. Only their digest appears in the plan.
+## 第 0 步：异地加密备份、恢复演练与正式站解锁
 
-| Plan option | Required configuration and limits |
-| --- | --- |
-| `--worker off` | No consumer or paid model source. Use this for recovery. |
-| `--worker cloud_duty_desk` | Same as `--cloud-duty agno_api`. Configure the selected model provider. Only the duty source is enabled. |
-| `--worker collector` | Requires a compatible runtime, comma-separated `WECHAT_GROUPS` and the provisioned ingress identity. Only the wechat source is enabled. |
-| `--worker generic_reader` | Same ingress requirements, independent reader identity and both `SUPERVISOR_CLIPROXY_BASE_URL` and `SUPERVISOR_CLIPROXY_API_KEY`. |
-| `--worker health` | Requires a compatible runtime and the gateway identity. No paid source. |
-| `duty_board_service` | Refused because the dedicated local tool host is absent. |
+新装完的站点默认处于样板只读保护态（`GET /backup-status.json` 返回 `site_stage: "new_install"`），在配通真实异地加密备份并完成恢复演练前，所有业务写接口与维护窗口均拒绝写入。
 
-The current preview.3 images support only the duty adapter. Newer runtimes
-use the registered single-role entry point. Missing prerequisites stop an
-explicit request. The installer never starts every registered role.
-Task, ingress, gateway and reader keys are provisioned separately. Duty
-uses `ERPNEXT_DUTY_TASK_USER` and `ERPNEXT_DUTY_TASK_API_TOKEN` exclusively
-for ledger access. The task identity can claim, ask and advise via a
-comment on an open assignment. Keep its state volume intact when investigating
-a pause. Check assignment, account and model access before retrying.
-Ingress uses `ERPNEXT_INGRESS_USER` and `ERPNEXT_INGRESS_API_TOKEN`.
-Only the reader adds `ERPNEXT_READER_AGENT_API_TOKEN` to this pair.
+### 1. 配置真实异地 `restic` 仓库与定时备份
 
-The company shares `/var/lib/bizhub-runtime/data/agent-team/` with the
-selected worker. Runtime directories belong to 10001:10001. On a cold
-empty installation the installer calls the image's usage initializer when
-available. Upgrades, restarts and recovery never reset usage. Investigate
-a missing or unreadable ledger before enabling a paid worker.
-The approved `BIZHUB_GENERIC_LIMITS` allow 32,768 tokens per request.
-Each source, sender, company and account has daily caps of 100 items,
-64 MiB, 20 requests and 655,360 tokens with one concurrent operation.
-Only the selected source is enabled. Mail stays off.
+在目标机安装发行版自带 `restic`，准备具备独立故障域的 S3 HTTPS 或 SFTP 远端存储（同机目录不算异地备份，密码与访问凭据另存离线副本，严禁放进代码检出目录、容器卷或命令行参数）。
 
-## Public image verification
-
-The existing preview.3 pins retain their original verification path.
-For a new image group, first reconcile the original build workflow, run,
-attempt, merged source commit, successful checks, artifact identity and
-whole download digest. Check the three tar files and manifest against the
-build checksums. Require human review of the file list and scan results
-before public transfer. Preserve the original build fields in
-`install/manifest.json`. Pin its reviewed SHA-256 together with all three
-public archive, OCI, configuration and local image identities and update
-the bootstrap and plan pins together.
-
-First rehearse on the disposable hosted Ubuntu runner using the reserved
-synthetic company. A rehearsal cannot activate business access. After a
-successful run, only a matching fixed public release tag signs the regenerated
-`install/CHECKSUMS.sha256` and image manifest via `actions/attest`.
-An empty dispatch tag rehearses without signing or publishing.
-For signed groups, make GitHub CLI with attestation verification available
-to the installer. It checks both subjects against the public repository,
-release workflow, tag and commit before trusting build metadata. It then
-checks archive bytes, OCI descriptors and layers, the loaded image IDs
-and the runtime's profile, worker factories and reader roles. Any mismatch
-blocks switching. Build checksums alone do not establish public provenance.
-
-## Verify and back up
-
-On the Ubuntu 24.04 x86-64 target install the distribution's `restic` package.
-Have the recovery owner confirm a separate failure domain, retention and access
-on an existing S3 HTTPS or SFTP destination. DNS and routing checks alone
-cannot establish physical independence. Keep a separate offline copy of the
-repository password and host credentials. Never place them in the checkout,
-application volumes, backups or command arguments.
-
-Create /etc/bizhub/restic.env as root with mode 0600. Use plain key=value
-lines. This example uses SFTP with pinned SSH host keys and noninteractive
-key authentication. For S3 use `s3:https://objects.example.org/bucket/site`
-and provision AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY in the protected file.
+以 `root` 创建权限 `0600` 的 `/etc/bizhub/restic.env` 与独立密码文件（`0600`）：
 
 ```ini
 RESTIC_REPOSITORY=sftp:backup@vault.example.org:/srv/offsite/example
@@ -87,10 +22,9 @@ FAILURE_DOMAIN=independent-vault
 RETENTION=30-days
 ```
 
-Set the password file to mode 0600. Initialize a **new** repository once
-with `restic init` using that environment. Enforce retention at the destination.
-The installer never prunes old snapshots. Install the following root-owned
-units under /etc/systemd/system, using the verified checkout's absolute path.
+（若使用 S3 对象存储，填写 `s3:https://objects.example.org/bucket/site` 并在同文件配置 `AWS_ACCESS_KEY_ID` 与 `AWS_SECRET_ACCESS_KEY`。）
+
+初始化新仓库一次（`restic init`），并在 `/etc/systemd/system` 部署定时备份服务与每天两次定时器：
 
 `bizhub-backup.service`
 
@@ -123,93 +57,111 @@ sudo systemctl start bizhub-backup.service
 sudo ./bizhubctl status
 ```
 
-The service runs `bench backup --with-files`, snapshots the session database
-with SQLite's backup API and records persistent volume state. It encrypts the
-set through restic and checks the remote snapshot and repository. Monitor
-`/backup-status.json` and the journal. The recovery point is the last captured
-time, with an unknown gap after it. New business access expires after 24 hours.
+首次异地备份成功后，`/backup-status.json` 的 `site_stage` 进入 `"backup_pending_drill"`。每次正式备份租约有效期为 24 小时；若日后定时备份中断导致超过 24 小时未续期，`site_stage` 会变为 `"backup_lease_expired"`（跑通 `sudo ./bizhubctl backup` 即可恢复租约）。
 
-`status` and `verify` compare both Docker metadata and the running container's
-effective Linux cgroup v2 memory, additional swap, CPU, and PID limits with the
-approved plan. Docker `--memory-swap` is a combined memory-plus-swap ceiling;
-the plan's `swap_mib` and cgroup `memory.swap.max` are the additional swap
-allowance. An unlimited, missing, unreadable, malformed, or mismatched cgroup
-value is a failed verification even when `docker inspect` looks correct. Do not
-hide drift by restarting the container with an ad hoc Docker command.
+### 2. 完成恢复演练并激活正式站（支持双机异机演练与单机隔离演练）
 
-## Restore rehearsal and disaster recovery
+解锁正式站支持以下两种演练方式（二选一拿到演练回执 `RECEIPT_ID`）：
 
-Use a clean isolated host with the same verified installer and images, a new
-approved plan for the same site and company, and all optional workers off. Supply only
-the repository credentials and recovery materials. Never target an active site.
+- **路径甲（高标推荐：第二台独立干净机器异机恢复演练）**：
+  在另一台干净主机上准备好相同版本与公司计划（关闭可选后台工人），从异地仓库拉取快照完整还原：
+  ```bash
+  sudo ./bizhubctl restore --plan recovery.json --snapshot SNAPSHOT_ID \
+    --approve restore:TARGET_PLAN_HASH:SNAPSHOT_ID
+  ```
+  还原主机完成账本、附件、企业参数包（`profile_pack.json`）、定制镜像包与持久会话库完整性对账并重签服务钥匙后，保持在 `recovered_paused` 暂停隔离态，同时把演练回执上传至异地仓库。
+- **路径乙（单机客户便捷路径：同机隔离三容器还原演练）**：
+  对于暂未配备第二台服务器的单机小客户，可在空闲内存 `MemAvailable ≥ 2.5 GiB` 时直接在同机执行：
+  ```bash
+  sudo ./bizhubctl verify-offsite-drill
+  ```
+  命令从真实异地加密 `restic` 仓库拉回最新快照，在无固定容器名、纯内网、零端口映射、零挂载正式卷的临时三容器环境（`db` + `redis-cache` + `erp`）内完整还原核验核心业务单据与总账库存表、附件摘要、表结构、企业参数包、持久会话库及原加密服务凭据可解性与换钥回读，随后彻底销毁临时容器与临时卷（正式站 0 秒停机），签发标注 `drill_mode: "same_host_isolated"`（**仅证异地加密备份可拉回还原，不等同第二台独立机器接管**）的演练回执。
 
-```bash
-sudo ./bizhubctl restore --plan recovery.json --snapshot SNAPSHOT_ID \
-  --approve restore:TARGET_PLAN_HASH:SNAPSHOT_ID
-```
-
-Recovery checks database, public/private attachments, site encryption,
-company, schema, document and account evidence, conversations and budgets.
-It reissues service credentials. The recovered instance stays isolated with
-workers paused. Review the gap, external channel watermarks and outstanding
-payments before authorizing single-instance cutover. A rehearsal is never
-authority to start another writer. Only after independently fencing the failed writer, reconciling the gap and
-configuring the recovery host's backup timer may the operator attest those
-steps on that host with `restart --promote-recovery --approve
-promote-fenced-reconciled:TARGET_PLAN_HASH:SNAPSHOT_ID`. The original writer
-must stay fenced. Mail and external consumption remain paused pending review.
-
-On the original host, after a verified drill
-of its latest scheduled backup, approve business access explicitly.
+拿到任一路径返回的 `RECEIPT_ID` 并确认 `bizhub-backup.timer` 处于启用运行状态后，在正式机显式激活写入租约：
 
 ```bash
 sudo ./bizhubctl restart --accept-drill RECEIPT_ID --approve activate:CURRENT_PLAN_HASH:RECEIPT_ID
 ```
 
-On synthetic sites only, `backup --rehearsal` and `restore --rehearsal` can
-exercise a local simulation. Their receipts cannot enable live access.
+激活后 `site_stage` 切换为 `"live"`。
 
-## Update and rollback
+> **灾难接管硬边界**：`same_host_isolated` 回执仅用于解锁原正式机的日常备份租约，**绝不能用于 `restart --promote-recovery` 灾备接管**。真正的整机故障切换仍必须在第二台独立恢复主机上，先物理隔离故障原机、核清时间窗口差异并配好新机 `bizhub-backup.timer` 后，显式执行：
+> `sudo ./bizhubctl restart --promote-recovery --approve promote-fenced-reconciled:TARGET_PLAN_HASH:SNAPSHOT_ID`
+
+（在合成样板环境上，`backup --rehearsal`、`restore --rehearsal` 与 `verify-offsite-drill --rehearsal` 仅用于本地沙盒演练，其回执不能激活真实业务访问。）
+
+---
+
+## 外部智能助手钥匙、企业纯数据参数与离线故障草稿
+
+### 1. 专用维护钥匙签发与吊销（`bizhubctl ai-access`）
+
+无需暴露管理员密码，按需为本机指定系统用户签发或吊销 `bizhub-ai@<站点>` 的 `0600` 专用钥匙文件（`~/.config/bizhub/ai-token.secret`）：
+
+```bash
+sudo ./bizhubctl ai-access issue --owner ubuntu
+sudo ./bizhubctl ai-access status
+sudo ./bizhubctl ai-access revoke --owner ubuntu
+```
+
+远程办公电脑也可由企业所有人登录网页设置页单次生成保存钥匙，并在网页按需开关限时维护窗口（建站期默认 24 小时、至多 72 小时；已有账务站点默认 2 小时，近 1 小时无异地快照时自动强制秒级在线热备数据库与站点配置）。
+
+### 2. 企业纯数据参数增量更新（`bizhubctl set-profile`）
+
+无需打包代码镜像即可登记日常表单选填自定义栏（`customFormFields`）、同源扩展视图目录（`customViews`）或总管只读问答术语（`customGlossary`，上限 4,000 字）：
+
+```bash
+sudo ./bizhubctl set-profile /path/to/profile-patch.json
+```
+
+命令在 Python 内严格校验纯数据结构（拒绝任何密钥、令牌或内部状态键 `live_books`），与现值增量合并后通过 `frappe.installer.update_site_config` 写回并清理缓存。
+
+### 3. 通用底座纯白名单离线故障草稿（`bizhubctl report-bug`）
+
+```bash
+sudo ./bizhubctl report-bug --module procurement --error-class ValueError --location bizhubctl:1200
+```
+
+命令 `100%` 不联网，仅根据受控模块枚举、异常类名、通用代码相对路径行号与公开镜像摘要在 `/var/lib/bizhub/bug-drafts/` 生成本地 Markdown 草稿，经脱敏扫描确认零敏感类别后供企业所有人审阅复制。
+
+---
+
+## 客户私有扩展包离线叠层（`bizhubctl custom`）
+
+用于承载自定义查询报表、轻量事件钩子、极少数自定义单据及 `/ext/<slug>` 同源行业专属页面（数据库是 `Custom Field`、`Property Setter`、`Print Format` 的唯一正本，严禁在包内放 `fixtures/`）：
+
+```bash
+sudo ./bizhubctl custom init
+sudo ./bizhubctl custom test
+sudo ./bizhubctl custom apply
+sudo ./bizhubctl custom rollback
+```
+
+- **`custom init`**：拷贝 `examples/customer-pack/` 标准骨架至 `/etc/bizhub/customer-pack/`，若站内已有 `bizhub_profile_pack` 则自动合并保留现值。
+- **`custom test`**：核验宿主机空闲内存 `MemAvailable ≥ 2.5 GiB` → `docker build --network=none` 一行 `customer_pack.pth` 断网构建 `bizhub-erp-custom:<core12>-<pack12>` → 启动共用三容器临时栈 → 单向灌入正式库栏位结构 → 安装迁移并真跑全部自定义报表 SQL、`/ext/<slug>` 页面控制器及未登录拒绝测试 → 归档镜像至 `/var/lib/bizhub/custom-releases/` 并签发测试回执（正式站 0 秒停机）。
+- **`custom apply`**：核验测试回执完全匹配且无活动维护窗口与在途 `Data Import` → 停写留存持久快照（`/var/lib/bizhub/custom-snapshots/` 保留最近 2 份） → 更新 `/var/lib/bizhub/custom-state.json`（由 `effective_erp_image()` 统一收口全部 6 处镜像身份核验） → **显式运行 `erp-configurator` 刷新并核验 `sites/apps.txt`** → 单迁移容器安装迁移并写回 `bizhub_profile_pack` → 重建启动全部 ERP 容器并回读成本保护锁。
+- **`custom rollback`**：停站前先比对表结构摘要——**第一档（表结构未变且无新增自定义单据类型）**无损切回上一版镜像、重刷 `sites/apps.txt` 并保留期间全部新单；**第二档（表结构已变）**在停站前零停机安全拦截并提示按“未录新单恢复持久快照、已录新单向前发修复包”处置。
+
+---
+
+## 通用升级、回退、可选后台工人与卸载
+
+### 1. 升级与回退
 
 ```bash
 sudo ./bizhubctl update --plan next-plan.json --approve EXACT_PLAN_HASH
 sudo ./bizhubctl rollback --approve rollback:CURRENT_PLAN_HASH
 ```
 
-Rollback switches one compatible program group and resource limits. Current
-data and credentials stay in place. The sole automatic database restore is
-inside an interrupted update before any writer reopens, after full, unchanged
-readback of records, drafts, cancellations, correspondence, comments, files
-and persistent state. Missing evidence or an incompatible schema leaves the
-site restricted for forward repair. Never use an older backup as an undo button.
+- 若站点激活了 `customer-pack`，常规无表结构变更的 `bizhubctl update` 会在停站前自动把新底座镜像与已发布 `customer-pack` 重新离线叠层并在临时栈预检，切换时显式重跑 `erp-configurator` 刷新 `sites/apps.txt`。
+- `bizhubctl rollback` 在停站前预检镜像兼容性、本地镜像完整性与实时表结构摘要；不兼容时零停机直接拒绝回退，绝不把旧备份当作日常撤销按钮冲掉新账。
 
-## Prebuilt customer-private image
+### 2. 可选后台工人与资源核验
 
-A reviewed customer-owned build may create a derived image from the exact
-public image, but `bizhubctl` does not accept an arbitrary source directory,
-Dockerfile, registry tag, or build command. `plan` accepts only a local public
-image plus its local derived image:
+默认安装不启动外部消息消费或付费模型后台进程（`--worker off`）；如需启用单一已注册角色（`cloud_duty_desk`、`collector`、`generic_reader`、`health`），在计划中指定并在 `/etc/bizhub/secrets.env` 配齐对应通道凭据，各服务号按最小权限独立签发。
 
-```bash
-sudo ./bizhubctl plan \
-  ... \
-  --candidate-core-image sha256:<CORE_IMAGE_ID> \
-  --candidate-image sha256:<DERIVED_IMAGE_ID> \
-  --output private-plan.json
-```
+`bizhubctl status` 与 `bizhubctl verify` 同时核验容器运行状态、`effective_erp_image()` 有效镜像 ID 以及 Linux cgroup v2 的内存、附加交换空间、CPU 与进程数真实上限。
 
-The plan binds both immutable image IDs, the public and private full commits,
-the exact `bizhub-common` digest, extension mode, runtime Profile, and fixed
-import names. It proves that the derived root filesystem starts with every
-public layer and adds at least one private layer, while preserving the public
-entrypoint, command, healthcheck, user, and exposed ports. Install and update
-repeat the inspection immediately before apply. Supplying only one image,
-changing the common digest, pruning either image, or retagging a different image
-fails closed.
+### 3. 卸载（保留全部数据与备份）
 
-## Uninstall
-
-`uninstall` prints a confirmation derived from the installed plan. It stops
-and removes only the application container. `/etc/bizhub`, `/var/lib/bizhub`,
-and `/var/backups/bizhub` remain. Permanent deletion is deliberately outside
-this CLI and requires a separate, customer-owned retention decision.
+`bizhubctl uninstall` 仅停止并移除容器，完整保留 `/etc/bizhub`、`/var/lib/bizhub`、`/var/backups/bizhub` 与命名数据卷；永久销毁数据不在本命令行范围内，须由企业自行按档案留存制度另行决定。

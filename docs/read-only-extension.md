@@ -1,86 +1,64 @@
-# Read-only private extension boundary
+# 私有扩展与只读安全边界（Read-only & Offline Overlay Boundary）
 
-## Purpose
+## 核心原则（始终保留的三条硬底线）
 
-This is the first concrete bridge between the public BizHub core and a
-customer's private repository. It proves that a private derived image is
-actually running a fixed public core artifact without first moving formal
-business writes or customer data.
+1. **通用核心只读不动**：公开基础镜像与通用核心代码由固定发布提交钉死，任何客户私有定制都不得直接修改正在运行的通用容器文件。
+2. **生产运行期严禁热挂载任意未审目录**：Python 模块导入不是安全沙箱。生产环境不接受运行期 `pip` 在线安装、不接受热挂载未审代码目录、不接受任意外部脚本注入，服务端 `server_script_enabled` 始终锁死为关闭。
+3. **默认最小只读权限**：内置只读服务号与外部智能助手专用账号 `bizhub-ai@<站点>` 在平时均处于纯只读状态，且**永不授予 `System Manager` 系统管理员角色**。
 
-It is intentionally not a general plugin system. Private extension code is
-trusted, reviewed application code assembled at image build time; Python import
-is not a security sandbox. The deployment owner must pin and review both source
-commits before building the derived image.
+---
 
-## Runtime contract
+## 两条标准定制路径（按改动轻重分级）
 
-Set `BIZHUB_EXTENSION_MODULES` in the derived image to a comma-separated list of
-fixed Python import names. File paths, URLs, moving package versions and runtime
-installation are not accepted. Each named module exports exactly these public
-entry points:
+### 路径一：七成常见配置与数据导入（零代码包，走官方原语＋限时维护窗口）
 
-```python
-def get_manifest() -> dict: ...
-def build_router() -> fastapi.APIRouter: ...
-```
+公司参数、单据选填/必填自定义栏（`Custom Field`）、打印套打（`Print Format`）、字段带出属性（`Property Setter` `fetch_from`）、非核心履约单据审批流、词条翻译与 CSV 主档批量导入，**一律以数据库为唯一正本，不打包进代码镜像**：
 
-For the first external stage, the manifest must:
+1. 企业所有人在网页本人会话开启限时维护窗口（`POST /api/method/bizhub_ai_window`，必须先通过异地加密备份恢复演练核验有效租约；已有账务站点若近 1 小时无异地快照则强制秒级在线热备数据库与站点配置）。
+2. 外部智能助手凭专用钥匙连接账本原生 `POST /api/v2/mcp`（窗口开启期内放行内置 13 个工具与私有文件上传 `/api/method/upload_file`；窗口关闭或到期立即收回写权，仅保留 5 个发现与只读查询工具）。
+3. 需在日常 `/app/` 新建与编辑抽屉展示选填自定义栏时，通过 `sudo ./bizhubctl set-profile <file.json>` 在 Python 内校验纯数据非密钥结构后增量写入 `bizhub_profile_pack`。
+4. 关窗时自动回读核对 6 个成本与毛利栏位的 `permlevel=1` 保护锁以及四类核心单据无阻断性审批流。
 
-- use `source=customer_private` and a `customer.*` module id;
-- declare a fixed `/api/extensions/...` prefix;
-- use `formal_writer=none`, `preview_required=false`, and an empty `actions`,
-  `import_resources`, and `owns_entities` set;
-- depend only on registered modules and capabilities;
-- list every GET path exactly in `read_apis`.
+### 路径二：中重度定制报表与 `/ext/<slug>` 同源专页（`customer-pack` 离线 `.pth` 派生叠层）
 
-The router may expose only GET/HEAD routes under its prefix. It cannot register
-startup/shutdown handlers, WebSockets, mounts, mutation methods or undeclared
-paths. The core adds administrator authentication to the entire router. A
-validation error fails application import; it never silently disables part of
-an extension.
+当企业确实需要多表关联查询报表、单据校验钩子、全新自定义业务单据或 `/ext/<slug>` 同源行业专属看板时，走宿主机受控离线派生镜像流程，**严禁在 `customer-pack` 内放置 `fixtures/`（避免升级迁移覆盖数据库现有栏位配置）**：
 
-The authenticated system map returns the effective manifest set and:
+1. **初始化标准骨架**：
+   ```bash
+   sudo ./bizhubctl custom init
+   ```
+   从仓库 `examples/customer-pack/` 拷贝纯静态骨架到 `/etc/bizhub/customer-pack/`，并自动合并保留站点已有的 `bizhub_profile_pack` 配置，绝不冲掉既有参数。
+2. **编写报表与同源专页**：
+   - `pyproject.toml` 保持 `dependencies = []`（零外部在线依赖）；
+   - 自定义报表在 `execute()` 内显式核验登录身份、角色、唯一公司范围，严禁输出受保护成本列；
+   - 同源专属页面放在 `customer_pack/www/ext/<slug>.html`，配套**下划线命名**的 Python 控制器 `<slug_underscored>.py`（显式声明 `no_cache = 1` 并核验角色权限，页头保留返回 `/app/` 链接，静态脚本与样式放在 `public/ext/`，严禁内联脚本，目标机零 Node/Vite 编译）；
+   - 在 `profile_pack.json` 登记 `customViews`（含 `view_id`、`title`、`route_path: "/ext/<slug>"`、`nav`、`permissions`、`sources`）与可选 `customGlossary`（上限 4,000 字，仅用于只读问答参考）。
+3. **100% 断网构建与三容器隔离真 SQL 烟测（正式站零停机）**：
+   ```bash
+   sudo ./bizhubctl custom test
+   ```
+   - 先核验宿主机空闲内存 `MemAvailable ≥ 2.5 GiB`（不足则无损退出，保护白天正式业务）；
+   - 使用内置锁死模板执行 `docker build --network=none`，写入一行 `customer_pack.pth`、挂载静态资源链接并预编译字节码，生成 `bizhub-erp-custom:<core12>-<pack12>`；
+   - 启动无固定容器名、纯内网、零端口映射的共用三容器隔离临时栈（`db` + `redis-cache` + `erp`），从正式库单向导出无业务数据的栏位结构灌入空白测试库，执行安装与迁移，**真实调用 `query_report.run` 跑通全部自定义报表 SQL、渲染全部 `/ext/<slug>` 页面并校验未登录访问拦截**；
+   - 验证通过后归档镜像包至 `/var/lib/bizhub/custom-releases/<core12>-<pack12>/` 并签发绑定摘要的测试回执。
+4. **班后窗口切换与 `effective_erp_image()` 单点收口**：
+   ```bash
+   sudo ./bizhubctl custom apply
+   ```
+   核验测试回执匹配、无活动维护窗口与在途导入作业后，停写留存持久快照，通过 `effective_erp_image()` 统一更新运行环境，**显式运行一次 `erp-configurator` 刷新并核验 `sites/apps.txt` 包含 `customer_pack`**，完成单容器安装迁移与参数写回后重建启动全部 ERP 服务容器并回读成本保护锁。日常核验、重启、快照备份、异机恢复与常规无表结构升级均通过同一 `effective_erp_image()` 识别派生镜像身份。
+5. **诚实两档回退**：
+   ```bash
+   sudo ./bizhubctl custom rollback
+   ```
+   - **第一档（表结构未变）**：停站前核验表结构摘要一致且无新增自定义单据类型，切回上一版镜像并显式刷新 `sites/apps.txt`，期间新录业务单据 100% 保留；
+   - **第二档（已变更表结构）**：在停站前零停机直接拦截，提示管理员按“尚未录新单走持久快照恢复、已录新单走向前发修复包”安全处置。
 
-```json
-{
-  "core_identity": {
-    "version": "0.7.0-preview.1",
-    "source_commit": "40-character commit or development"
-  }
-}
-```
+---
 
-Release builds pass the exact planned commit through `BIZHUB_CORE_COMMIT`.
-Derived images should repeat that expected commit and their private extension
-commit in immutable image labels and expose a bounded status readback. They
-must not copy the public core source into the private build context.
+## 应用运行时只读扩展模块契约（`BIZHUB_EXTENSION_MODULES`）
 
-## Agent build and verification sequence
+若独立评审的派生运行时镜像通过 `BIZHUB_EXTENSION_MODULES` 声明只读扩展模块，仍须遵守固定导入名（不接受路径或 URL）、仅暴露只读 `GET`/`HEAD` 路由、`formal_writer=none` 且由核心统一施加管理员认证；任何校验失败直接阻断启动，绝不静默半开。
 
-1. Resolve and verify the public release commit and build its base image with
-   that commit identity.
-2. Resolve and review the private extension commit and manifest.
-3. Build a Dockerfile whose first runtime line is `FROM` the exact local base
-   image; copy only the private extension package.
-4. Set the fixed import name and expected core/private commit environment
-   values in the derived image.
-5. Ask `bizhubctl plan` to inspect the local core and derived images using
-   `--candidate-core-image` and `--candidate-image`; retain both immutable IDs.
-6. Show image, environment, network and file changes to the user and obtain
-   exact-plan approval.
-7. Start with synthetic configuration and an empty/synthetic database.
-8. Authenticate, read `/api/system/modules`, call every declared extension
-   route, and verify the core and private identities.
-9. Confirm unauthenticated access is denied and all mutation methods return
-   method-not-allowed or are absent.
-10. Only after an independent production migration plan may the reference
-   deployment begin dual-read comparison. This extension milestone itself does
-   not authorize real data access or deployment.
+## 刚性停止条件
 
-## Stop conditions
-
-Stop rather than adding a workaround when the extension asks for a write,
-direct SQLite access, another MCP, lifecycle worker, arbitrary URL, Shell,
-runtime package installation, a second authentication system, or a route
-outside its declared prefix. Promote a missing generic capability through the
-public-core review process instead of bypassing the kernel.
+凡遇到要求绕过备份租约、给维护账号授予 `System Manager`、开启服务端动态脚本、直写业务数据库、在目标机在线拉包编译、暴露内部容器端口或绕过唯一写账负责方的请求，必须立即停下拒绝，走正式评审流程解决。

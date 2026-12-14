@@ -1,0 +1,19 @@
+{
+  "doctype": "Report",
+  "is_standard": "Yes",
+  "module": "Customer Pack",
+  "name": "Subcontract Schedule",
+  "prepared_report": 0,
+  "ref_doctype": "Purchase Order",
+  "report_name": "Subcontract Schedule",
+  "report_type": "Script Report",
+  "roles": [
+    {"role": "Purchase User"},
+    {"role": "Purchase Manager"},
+    {"role": "Stock User"},
+    {"role": "Stock Manager"},
+    {"role": "BizHub 只读查询"},
+    {"role": "BizHub 所有者"},
+    {"role": "System Manager"}
+  ]
+}

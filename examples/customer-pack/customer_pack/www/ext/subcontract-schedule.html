@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{ page_title | e }} - BizHub BOS</title>
+  <link rel="stylesheet" href="/assets/customer_pack/ext/subcontract-schedule.css">
+</head>
+<body>
+  <header class="ext-topbar">
+    <a class="ext-back-link" href="{{ back_href | e }}">← 返回工作台 /app/</a>
+    <div class="ext-title-group">
+      <h1 class="ext-title">{{ page_title | e }}</h1>
+      <span class="ext-badge">待收明细 {{ total_pending_lines }} 行</span>
+    </div>
+  </header>
+
+  <main class="ext-main">
+    <section class="ext-toolbar" aria-label="筛选工具栏">
+      <label class="ext-search-label" for="ext-filter-input">快速过滤</label>
+      <input id="ext-filter-input" class="ext-search-input" type="search" placeholder="按采购单号、供应商或物料过滤">
+    </section>
+
+    <section class="ext-card">
+      {% if rows %}
+      <div class="ext-table-wrap">
+        <table class="ext-table" id="ext-schedule-table">
+          <thead>
+            <tr>
+              {% for col in columns %}
+              <th scope="col">{{ col.label | e }}</th>
+              {% endfor %}
+            </tr>
+          </thead>
+          <tbody>
+            {% for row in rows %}
+            <tr data-search="{{ (row.purchase_order ~ ' ' ~ (row.supplier_name or '') ~ ' ' ~ (row.item_code or '') ~ ' ' ~ (row.item_name or '')) | e }}">
+              <td>{{ row.purchase_order | e }}</td>
+              <td>{{ (row.supplier_name or '') | e }}</td>
+              <td>{{ (row.item_code or '') | e }}</td>
+              <td>{{ (row.item_name or '') | e }}</td>
+              <td>{{ (row.schedule_date or '') | e }}</td>
+              <td class="num">{{ row.ordered_qty }}</td>
+              <td class="num">{{ row.received_qty }}</td>
+              <td class="num strong">{{ row.pending_qty }}</td>
+              <td>{{ (row.uom or '') | e }}</td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      {% else %}
+      <p class="ext-empty">当前没有已提交且未收齐的采购排程明细。</p>
+      {% endif %}
+    </section>
+  </main>
+
+  <script type="module" src="/assets/customer_pack/ext/subcontract-schedule.js"></script>
+</body>
+</html>
