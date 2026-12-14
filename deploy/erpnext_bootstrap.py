@@ -226,6 +226,48 @@ def verify_readonly_connection(
         ro_conn.close()
 
 
+# Minimal standard ERPNext v16 DocTypes needed by generic read-only screens & drill-downs.
+# Strictly excludes private/system tables (ToDo, Communication, Comment, User, File, Note, System Settings, etc.).
+VIEWER_READABLE = (
+    "Company",
+    "Sales Order",
+    "Delivery Note",
+    "Sales Invoice",
+    "Purchase Order",
+    "Purchase Receipt",
+    "Purchase Invoice",
+    "Stock Entry",
+    "Payment Entry",
+    "Journal Entry",
+    "Customer",
+    "Supplier",
+    "Item",
+    "Item Group",
+    "Warehouse",
+    "UOM",
+    "Batch",
+    "Bin",
+    "Account",
+    "Bank Account",
+    "Mode of Payment",
+    "GL Entry",
+    "Payment Ledger Entry",
+    "Stock Ledger Entry",
+    "Stock Reconciliation",
+    "Serial and Batch Bundle",
+    "Bank Transaction",
+)
+
+# Generic read-only viewer roles provisioned idempotently on install & upgrade:
+# - "BizHub 只读查看" (TV/big-screen viewer): desk_access=0, allowed via bizhub_erp.api.desktop_boot whitelist.
+# - "BizHub 只读查询" (desktop/mobile viewer, also held by bizhub-readonly): keeps desk_access=1 so
+#   System User viewers pass bizhub_erp.api.desktop_boot without modifying erpnext_apps/.
+READONLY_VIEWER_ROLES = (
+    ("BizHub 只读查看", 0),
+    ("BizHub 只读查询", 1),
+)
+
+
 def service_accounts(spec, *, provision):
     import frappe
     from frappe.core.doctype.user.user import generate_keys
@@ -331,6 +373,31 @@ def service_accounts(spec, *, provision):
                 result[key] = token
             elif key in spec and not secrets.compare_digest(token, spec[key]):
                 raise RuntimeError("wrong service credentials")
+        if provision and spec.get("action") != "rekey":
+            write_actions = ("create", "write", "delete", "submit", "cancel", "amend")
+            for role, desk_access in READONLY_VIEWER_ROLES:
+                if not frappe.db.exists("Role", role):
+                    frappe.get_doc({"doctype": "Role", "role_name": role, "desk_access": desk_access}).insert()
+                if role == "BizHub 只读查看" and frappe.db.get_value("Role", role, "desk_access"):
+                    frappe.db.set_value("Role", role, "desk_access", 0)
+                    frappe.clear_document_cache("Role", role)
+                for table in VIEWER_READABLE:
+                    if not frappe.db.exists("Custom DocPerm", {"parent": table, "role": role, "permlevel": 0, "if_owner": 0}):
+                        add_permission(table, role)
+                    rows = frappe.get_all(
+                        "Custom DocPerm",
+                        filters={"parent": table, "role": role, "permlevel": 0, "if_owner": 0},
+                        fields=["read", *write_actions],
+                    )
+                    if not rows or not all(row.get("read") for row in rows):
+                        raise RuntimeError("missing read-only viewer access")
+                    if any(row.get(action) for row in rows for action in write_actions):
+                        raise RuntimeError("read-only viewer role has write authority")
+            readonly_email = f"bizhub-readonly@{site}"
+            frappe.clear_cache(user=readonly_email)
+            for table in VIEWER_READABLE:
+                if any(frappe.has_permission(table, action, user=readonly_email) for action in write_actions):
+                    raise RuntimeError("service account has business write authority")
         if provision:
             frappe.db.commit()
         return result
@@ -577,9 +644,9 @@ try:
     update_password("Administrator", payload["admin_password"])
 
     # Ensure BizHub roles exist
-    for role_name in ("BizHub 所有者", "BizHub 只读查询"):
+    for role_name, desk_access in (("BizHub 所有者", 1), ("BizHub 只读查询", 1), ("BizHub 只读查看", 0)):
         if not frappe.db.exists("Role", role_name):
-            frappe.get_doc({"doctype": "Role", "role_name": role_name, "desk_access": 1}).insert(ignore_permissions=True)
+            frappe.get_doc({"doctype": "Role", "role_name": role_name, "desk_access": desk_access}).insert(ignore_permissions=True)
 
     # Ensure custom admin username (e.g. 'admin') can log in via /api/method/login
     admin_user = payload["admin_username"]
