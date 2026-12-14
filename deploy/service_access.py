@@ -448,8 +448,10 @@ def ledger(environ, start_response):
                 raise frappe.PermissionError
             profile = frappe.get_doc("User", match[1])
             profile.check_permission("read")
+            # Expose only a boolean indicator of whether an API key exists; never return api_key or touch api_secret.
             data = {"name": profile.name, "enabled": profile.enabled, "full_name": profile.full_name,
-                    "roles": [{"role": row.role} for row in profile.roles]}
+                    "roles": [{"role": row.role} for row in profile.roles],
+                    "has_api_key": bool(str(getattr(profile, "api_key", None) or "").strip())}
             response = Response(frappe.as_json({"data": data}), mimetype="application/json")
         elif roles == {"BizHub 只读查询"} and request.path in (LIST_METHOD, PERMISSION_METHOD):
             response = readonly_method(frappe, request)
