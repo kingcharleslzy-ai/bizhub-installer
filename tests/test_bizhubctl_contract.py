@@ -123,9 +123,13 @@ def test_cli_has_only_bounded_lifecycle_commands():
     assert set(choices) == {
         "preflight", "plan", "install", "verify", "status", "backup",
         "restore", "update", "rollback", "restart", "uninstall", "sample",
-        "ai-access", "set-profile", "report-bug",
+        "ai-access", "set-profile", "report-bug", "verify-offsite-drill", "custom",
     }
     assert "purge" not in choices
+    custom_choices = choices["custom"]._subparsers._group_actions[0].choices
+    assert set(custom_choices) == {"init", "test", "apply", "rollback"}
+    assert "export-fixtures" not in custom_choices
+    assert "build" not in custom_choices
 
 
 def test_network_binding_rules_fail_closed():
@@ -1552,3 +1556,474 @@ def test_root_env_tightening_and_offline_bug_draft(monkeypatch, tmp_path):
             http_status=None,
         ))
     assert "session_cookie" in cli.report_bug_scrub_categories("Cookie: sid=abcdef1234567890")
+
+
+def test_ephemeral_memory_guard_and_isolated_three_container_compose(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    cli = load_cli()
+    low_mem = tmp_path / "meminfo_low"
+    low_mem.write_text("MemTotal:       4194304 kB\nMemAvailable:   2097152 kB\n", encoding="utf-8")
+    with pytest.raises(RuntimeError, match="当前服务器空闲内存不足 2.5 GiB"):
+        cli.require_ephemeral_memory(low_mem)
+
+    ok_mem = tmp_path / "meminfo_ok"
+    ok_mem.write_text("MemTotal:       8388608 kB\nMemAvailable:   3145728 kB\n", encoding="utf-8")
+    assert cli.require_ephemeral_memory(ok_mem) == 3145728 * 1024
+
+    monkeypatch.setattr(cli, "BACKUPS", tmp_path / "backups")
+    (tmp_path / "backups").mkdir()
+    recorded_cmds: list[tuple[list[str], int | None]] = []
+    captured_compose = {"text": ""}
+
+    def fake_run(cmd, *, check=True, input_text=None, env=None, timeout=None):
+        recorded_cmds.append((list(cmd), timeout))
+        if "-f" in cmd:
+            f_idx = cmd.index("-f") + 1
+            yml_path = Path(cmd[f_idx])
+            if yml_path.is_file():
+                captured_compose["text"] = yml_path.read_text(encoding="utf-8")
+        if cmd[:3] in (["docker", "ps", "-aq"], ["docker", "volume", "ls"]):
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+        return SimpleNamespace(returncode=0, stdout='{"status": "ok"}\n', stderr="")
+
+    monkeypatch.setattr(cli, "run", fake_run)
+    with pytest.raises(ValueError, match="boom"):
+        with cli.ephemeral_erp_stack(
+            "bizhub-erp-custom:111111111111-222222222222",
+            cli.PINNED_IMAGES["mariadb"],
+            cli.PINNED_IMAGES["redis"],
+            meminfo_path=ok_mem,
+        ) as stack:
+            assert stack.project.startswith("bizhub-eph-")
+            raise ValueError("boom")
+
+    compose_text = captured_compose["text"]
+    assert "container_name" not in compose_text
+    assert "ports:" not in compose_text
+    assert "internal: true" in compose_text
+    assert "mem_limit: 768m" in compose_text
+    assert "mem_limit: 128m" in compose_text
+    assert "mem_limit: 1024m" in compose_text
+    assert "bizhub-runtime" not in compose_text
+    assert "bizhub-edge" not in compose_text
+    assert all(timeout is not None and timeout > 0 for _, timeout in recorded_cmds)
+    assert any("down" in c and "-v" in c and "--remove-orphans" in c for c, _ in recorded_cmds)
+
+    # Teardown verification must fail closed if docker volume ls exits non-zero
+    def failing_volume_check(cmd, *, check=True, input_text=None, env=None, timeout=None):
+        if cmd[:3] == ["docker", "volume", "ls"]:
+            return SimpleNamespace(returncode=1, stdout="", stderr="daemon error")
+        if cmd[:3] == ["docker", "ps", "-aq"]:
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+        return SimpleNamespace(returncode=0, stdout='{"status": "ok"}\n', stderr="")
+
+    monkeypatch.setattr(cli, "run", failing_volume_check)
+    with pytest.raises(RuntimeError, match="ephemeral stack teardown incomplete"):
+        with cli.ephemeral_erp_stack(
+            "bizhub-erp-custom:111111111111-222222222222",
+            cli.PINNED_IMAGES["mariadb"],
+            cli.PINNED_IMAGES["redis"],
+            meminfo_path=ok_mem,
+        ):
+            pass
+
+
+def test_same_host_isolated_drill_unlocks_accept_drill_but_never_promote_recovery(tmp_path, monkeypatch):
+    cli = load_cli()
+    monkeypatch.setattr(cli, "BACKUPS", tmp_path)
+    origin = "a" * 64
+    snap_id = "b" * 64
+    plan_hash = "c" * 64
+    repo_id = "d" * 64
+    state = {"instance": {"erpnext_site": "erp.example.invalid"}}
+    receipt_payload = {
+        "origin": origin,
+        "target": origin,
+        "drill_mode": "same_host_isolated",
+        "drill_scope_note": cli.SAME_HOST_DRILL_NOTE,
+        "snapshot": snap_id,
+        "site": "erp.example.invalid",
+        "plan_hash": plan_hash,
+        "repository": repo_id,
+        "rehearsal": False,
+    }
+
+    def fake_fetch(env, proof_id, dst):
+        (Path(dst) / "receipt.json").write_text(json.dumps(receipt_payload), encoding="utf-8")
+
+    monkeypatch.setattr(cli, "fetch", fake_fetch)
+    monkeypatch.setattr(cli, "remote_id", lambda env: repo_id)
+
+    verified = cli.verify_drill({}, "e" * 64, state, snap_id, plan_hash, origin, allow_same_host_isolated=True)
+    assert verified["drill_mode"] == "same_host_isolated"
+
+    # Disaster promotion must strictly require a separate host (allow_same_host_isolated=False).
+    with pytest.raises(RuntimeError, match="no matching independent restore drill"):
+        cli.verify_drill({}, "e" * 64, state, snap_id, plan_hash, origin, allow_same_host_isolated=False)
+
+    # Rehearsal receipts can never unlock live business access even in same_host_isolated mode.
+    receipt_payload["rehearsal"] = True
+    with pytest.raises(RuntimeError, match="no matching independent restore drill"):
+        cli.verify_drill({}, "e" * 64, state, snap_id, plan_hash, origin, allow_same_host_isolated=True)
+
+
+def test_effective_erp_image_unifies_all_six_checkpoints(tmp_path, monkeypatch):
+    import gzip
+    import shutil
+    import tarfile
+    from types import SimpleNamespace
+
+    cli = load_cli()
+    monkeypatch.setattr(cli, "ETC", tmp_path / "etc")
+    monkeypatch.setattr(cli, "DATA", tmp_path / "data")
+    monkeypatch.setattr(cli, "STATE", tmp_path / "data/install-state.json")
+    monkeypatch.setattr(cli, "CUSTOM_STATE", tmp_path / "data/custom-state.json")
+    monkeypatch.setattr(cli, "CUSTOM_RELEASES", tmp_path / "data/custom-releases")
+    monkeypatch.setattr(cli, "CUSTOM_PACK_ETC", tmp_path / "etc/customer-pack")
+    (tmp_path / "etc").mkdir()
+    (tmp_path / "data").mkdir()
+
+    base_id = "sha256:" + "1" * 64
+    derived_id = "sha256:" + "2" * 64
+    other_id = "sha256:" + "3" * 64
+    pack_info = cli.validate_customer_pack_dir(cli.repository_root() / "examples/customer-pack")
+    pack_sha = pack_info["pack_sha"]
+    release_id = f"{cli.CORE_SOURCE_COMMIT[:12]}-{pack_sha[:12]}"
+    derived_tag = f"bizhub-erp-custom:{release_id}"
+    rel_dir = cli.CUSTOM_RELEASES / release_id
+    rel_dir.mkdir(parents=True)
+    fake_archive = rel_dir / "image.tar.gz"
+    fake_archive.write_bytes(b"synthetic-archive-bytes")
+    archive_sha = cli.file_digest(fake_archive)
+    cli._copy_clean_pack_tree(cli.repository_root() / "examples/customer-pack", rel_dir / "pack")
+
+    plan = {
+        "plan_hash": "f" * 64,
+        "deployment": "e" * 64,
+        "operator": "Administrator",
+        "source": {"core_source_commit": cli.CORE_SOURCE_COMMIT, "manifest_sha256": cli.REVIEWED_MANIFEST_SHA256},
+        "images": dict(cli.PINNED_IMAGES),
+        "image_bundles": dict(cli.IMAGE_BUNDLES),
+        "image_ids": {
+            "erp": base_id,
+            "runtime": other_id,
+            "edge": other_id,
+            "mariadb": other_id,
+            "redis": other_id,
+        },
+        "instance": {
+            "erpnext_site": "erp.example.invalid",
+            "bind_address": "127.0.0.1",
+            "port": 8080,
+            "worker": "off",
+            "resource_limits": cli.resource_limits(1024, 512, 1000, 256),
+        },
+        "company_profile": {
+            "profile_id": "example-co",
+            "legal_name": "Example Manufacturing Co",
+            "display_name": "Example",
+            "currency": "CNY",
+            "authority_epoch": 1,
+        },
+    }
+    custom_state = {
+        "schema": 1,
+        "active": True,
+        "core_source_commit": cli.CORE_SOURCE_COMMIT,
+        "base_erp_image": cli.PINNED_IMAGES["erp"],
+        "base_erp_image_id": base_id,
+        "pack_sha": pack_sha,
+        "release_id": release_id,
+        "derived_image_tag": derived_tag,
+        "derived_image_id": derived_id,
+        "image_archive_sha256": archive_sha,
+        "profile_sha": pack_info["profile_sha"],
+        "applied_at": "2026-12-14T00:00:00+00:00",
+        "pre_apply_schema": "9" * 64,
+        "pre_apply_profile_pack": None,
+        "previous": None,
+    }
+
+    # Base vs custom resolution
+    base_eff = cli.effective_erp_image(plan, None)
+    assert base_eff["custom"] is False and base_eff["image_ref"] == cli.PINNED_IMAGES["erp"]
+    cust_eff = cli.effective_erp_image(plan, custom_state)
+    assert cust_eff["custom"] is True
+    assert cust_eff["image_ref"] == derived_tag and cust_eff["image_id"] == derived_id
+    assert plan["images"]["erp"] == cli.PINNED_IMAGES["erp"]  # vendor plan never mutated
+
+    # Checkpoint 3: write_compose_env
+    cli.write_custom_state(custom_state)
+    env_file = cli.write_compose_env(plan)
+    env_map = cli.read_env_file(env_file)
+    assert env_map["BIZHUB_ERP_IMAGE"] == derived_tag
+
+    # Checkpoint 2: check_running_ids accepts derived_id for erp-* services when custom_state is active
+    monkeypatch.setattr(
+        cli,
+        "inspect_container",
+        lambda name: {
+            "Image": derived_id if "erp-" in name else other_id,
+            "Config": {"Labels": {"com.docker.compose.project": cli.COMPOSE_PROJECT}},
+        },
+    )
+    cli.check_running_ids(plan["image_ids"], plan=plan)
+
+    # Checkpoint 1: prepare_images loads custom archive and returns derived_id for erp
+    monkeypatch.setattr(cli, "release_manifest", lambda src: None)
+    monkeypatch.setattr(cli, "ensure_bundled_images", lambda p: None)
+
+    def fake_docker_run(cmd, *, check=True, input_text=None, env=None, timeout=None):
+        if cmd[:3] == ["docker", "image", "inspect"]:
+            ref = cmd[3]
+            img_id = derived_id if ref == derived_tag else (base_id if ref == cli.PINNED_IMAGES["erp"] else other_id)
+            return SimpleNamespace(
+                returncode=0,
+                stdout=json.dumps([{"Id": img_id, "RepoDigests": [ref], "Os": "linux", "Architecture": "amd64"}]),
+                stderr="",
+            )
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(cli, "run", fake_docker_run)
+    prepared = cli.prepare_images(plan)
+    assert prepared["erp"] == derived_id
+
+    # Checkpoint 4 & 6: verify_set and _restore_custom_artifacts_from_stage
+    stage = tmp_path / "stage"
+    (stage / "erp").mkdir(parents=True)
+    (stage / "erp/20261214-site_config_backup.json").write_text(json.dumps({"encryption_key": "k"}), encoding="utf-8")
+    with gzip.open(stage / "erp/20261214-database.sql.gz", "wb") as gz:
+        gz.write(b"-- sql\n")
+    for part_name in ("20261214-files.tar", "20261214-private-files.tar"):
+        with tarfile.open(stage / "erp" / part_name, "w"):
+            pass
+    (stage / "custom").mkdir()
+    shutil.copyfile(fake_archive, stage / "custom/image.tar.gz")
+    cli._copy_clean_pack_tree(rel_dir / "pack", stage / "custom/pack")
+    custom_meta = {
+        k: custom_state[k]
+        for k in (
+            "active", "core_source_commit", "base_erp_image", "base_erp_image_id",
+            "pack_sha", "release_id", "derived_image_tag", "derived_image_id",
+            "image_archive_sha256", "profile_sha",
+        )
+    }
+    (stage / "custom/release.json").write_bytes(cli.canonical(custom_meta))
+    meta = {
+        "schema": 3,
+        "ledger": {"site": "erp.example.invalid", "apps": ["bizhub_erp", "customer_pack", "erpnext", "frappe"], "schema": "9" * 64},
+        "company": plan["company_profile"],
+        "images": plan["images"],
+        "source": plan["source"],
+        "volumes": {v: {} for v in cli.RUNTIME_VOLUMES},
+        "custom_pack": custom_meta,
+    }
+    meta["files"] = cli.fingerprints(stage)
+    (stage / "manifest.json").write_bytes(cli.canonical(meta))
+    verified_meta = cli.verify_set(stage, plan)
+    assert verified_meta["custom_pack"]["derived_image_tag"] == derived_tag
+
+    cli.clear_custom_state()
+    shutil.rmtree(cli.CUSTOM_RELEASES)
+    cli._restore_custom_artifacts_from_stage(stage, custom_meta, "9" * 64)
+    assert cli.current_custom_state()["derived_image_id"] == derived_id
+    assert (cli.CUSTOM_PACK_ETC / "profile_pack.json").is_file()
+
+    # Checkpoint 5: rollback_instance pre-freeze compatibility check via effective_erp_image
+    rb_state = {
+        **plan,
+        "status": "installed",
+        "image_ids": {**plan["image_ids"], "erp": derived_id},
+        "rollback_point": {
+            "plan_hash": "a" * 64,
+            "source": plan["source"],
+            "images": plan["images"],
+            "image_ids": {**plan["image_ids"], "erp": derived_id},
+            "image_bundles": plan["image_bundles"],
+            "instance": plan["instance"],
+            "deployment": plan["deployment"],
+            "schema": "9" * 64,
+            "custom_state": custom_state,
+        },
+    }
+    cli.write_state(rb_state)
+    monkeypatch.setattr(cli, "schema_digest", lambda st: "8" * 64)
+    freeze_called = []
+    monkeypatch.setattr(cli, "freeze", lambda st: freeze_called.append(True))
+    with pytest.raises(RuntimeError, match="rollback refused without downtime"):
+        cli.rollback_instance(SimpleNamespace(approve="rollback:" + plan["plan_hash"]))
+    assert freeze_called == []
+
+
+def test_customer_pack_validation_skeleton_init_and_two_tier_rollback(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    cli = load_cli()
+    example_dir = cli.repository_root() / "examples/customer-pack"
+    valid_info = cli.validate_customer_pack_dir(example_dir)
+    assert valid_info["modules"] == ["Customer Pack"]
+    assert valid_info["profile_pack"]["customViews"][0]["route_path"] == "/ext/subcontract-schedule"
+
+    # Reject fixtures/ directory
+    bad_fixtures = tmp_path / "bad_fixtures"
+    cli._copy_clean_pack_tree(example_dir, bad_fixtures)
+    (bad_fixtures / "customer_pack/fixtures").mkdir()
+    (bad_fixtures / "customer_pack/fixtures/custom_field.json").write_text("[]", encoding="utf-8")
+    with pytest.raises(ValueError, match="must not contain fixtures"):
+        cli.validate_customer_pack_dir(bad_fixtures)
+
+    # Reject fixtures assignment in hooks.py
+    bad_hooks = tmp_path / "bad_hooks"
+    cli._copy_clean_pack_tree(example_dir, bad_hooks)
+    with (bad_hooks / "customer_pack/hooks.py").open("a", encoding="utf-8") as fh:
+        fh.write('\nfixtures = ["Custom Field"]\n')
+    with pytest.raises(ValueError, match="must not declare fixtures"):
+        cli.validate_customer_pack_dir(bad_hooks)
+
+    # Reject missing underscore controller or inline <script>
+    bad_page = tmp_path / "bad_page"
+    cli._copy_clean_pack_tree(example_dir, bad_page)
+    (bad_page / "customer_pack/www/ext/subcontract_schedule.py").unlink()
+    with pytest.raises(ValueError, match="underscore controller"):
+        cli.validate_customer_pack_dir(bad_page)
+
+    # custom init preserves existing live bizhub_profile_pack
+    monkeypatch.setattr(cli, "ETC", tmp_path / "etc")
+    monkeypatch.setattr(cli, "DATA", tmp_path / "data")
+    monkeypatch.setattr(cli, "STATE", tmp_path / "data/install-state.json")
+    monkeypatch.setattr(cli, "CUSTOM_STATE", tmp_path / "data/custom-state.json")
+    monkeypatch.setattr(cli, "CUSTOM_PACK_ETC", tmp_path / "etc/customer-pack")
+    (tmp_path / "etc").mkdir()
+    (tmp_path / "data").mkdir()
+    live_cfg = tmp_path / "site_config.json"
+    live_cfg.write_text(
+        json.dumps({"bizhub_profile_pack": {"customFormFields": {"Item": ["custom_drawing_no"]}, "openingZeroConfirmed": True}}),
+        encoding="utf-8",
+    )
+    fake_state = {
+        "status": "installed",
+        "plan_hash": "d" * 64,
+        "images": dict(cli.PINNED_IMAGES),
+        "image_ids": {k: "sha256:" + "1" * 64 for k in cli.PINNED_IMAGES},
+        "source": {"core_source_commit": cli.CORE_SOURCE_COMMIT},
+        "instance": {
+            "erpnext_site": "erp.example.invalid",
+            "bind_address": "127.0.0.1",
+            "port": 8080,
+            "worker": "off",
+            "resource_limits": cli.resource_limits(1024, 512, 1000, 256),
+        },
+        "company_profile": {"legal_name": "Example Co", "display_name": "Example", "profile_id": "example"},
+    }
+    cli.write_state(fake_state)
+    monkeypatch.setattr(cli, "site_config", lambda st: live_cfg)
+    init_res = cli.custom_command(SimpleNamespace(custom_command="init", pack_dir=None, force=False))
+    assert init_res["status"] == "initialized" and init_res["preserved_live_profile"] is True
+    merged_profile = json.loads((cli.CUSTOM_PACK_ETC / "profile_pack.json").read_text(encoding="utf-8"))
+    assert merged_profile["customFormFields"] == {"Item": ["custom_drawing_no"]}
+    assert merged_profile["openingZeroConfirmed"] is True
+    assert merged_profile["customViews"][0]["view_id"] == "ext.subcontract_schedule"
+
+    # Reject <module>/custom/ JSON exports (Frappe sync_customizations) and standard Print Format/Custom Field JSONs
+    bad_custom_json = tmp_path / "bad_custom_json"
+    cli._copy_clean_pack_tree(example_dir, bad_custom_json)
+    (bad_custom_json / "customer_pack/customer_pack/custom").mkdir()
+    (bad_custom_json / "customer_pack/customer_pack/custom/item.json").write_text('{"custom_fields": []}', encoding="utf-8")
+    with pytest.raises(ValueError, match="sole source of truth"):
+        cli.validate_customer_pack_dir(bad_custom_json)
+
+    bad_pf_json = tmp_path / "bad_pf_json"
+    cli._copy_clean_pack_tree(example_dir, bad_pf_json)
+    pf_dir = bad_pf_json / "customer_pack/customer_pack/print_format/custom_pf"
+    pf_dir.mkdir(parents=True)
+    (pf_dir / "custom_pf.json").write_text('{"doctype": "Print Format", "name": "Custom PF"}', encoding="utf-8")
+    with pytest.raises(ValueError, match="Print Format JSON forbidden"):
+        cli.validate_customer_pack_dir(bad_pf_json)
+
+    # _window_matches_expected_apply_delta allows only installed_apps and bizhub_profile_pack changes
+    base_win = ["st_sha", 100, "cfg_sha_1", "sec_sha", "comp_sha", "db_start", ("id1", "s1", "f1")]
+    after_win = ["st_sha", 200, "cfg_sha_2", "sec_sha", "comp_sha", "db_start", ("id1", "s1", "f1")]
+    base_cfg = {"db_name": "db1", "maintenance_mode": 1}
+    assert cli._window_matches_expected_apply_delta(
+        base_win, after_win, base_cfg,
+        {"db_name": "db1", "maintenance_mode": 1, "installed_apps": ["customer_pack"], "bizhub_profile_pack": {}},
+    ) is True
+    assert cli._window_matches_expected_apply_delta(
+        base_win, after_win, base_cfg,
+        {"db_name": "db_tampered", "maintenance_mode": 1, "installed_apps": ["customer_pack"]},
+    ) is False
+
+    # Reject custom init --force on symlinks or unrelated non-empty host directories (never delete victim files!)
+    unrelated_dir = tmp_path / "unrelated_host_dir"
+    unrelated_dir.mkdir()
+    victim = unrelated_dir / "keep.txt"
+    victim.write_text("do-not-delete", encoding="utf-8")
+    with pytest.raises(RuntimeError, match="unrecognized directory"):
+        cli.custom_command(SimpleNamespace(custom_command="init", pack_dir=unrelated_dir, force=True))
+    assert victim.read_text(encoding="utf-8") == "do-not-delete"
+
+    symlink_pack = tmp_path / "symlink_pack"
+    symlink_pack.symlink_to(unrelated_dir)
+    with pytest.raises(ValueError, match="symlink"):
+        cli.custom_command(SimpleNamespace(custom_command="init", pack_dir=symlink_pack, force=True))
+    assert victim.read_text(encoding="utf-8") == "do-not-delete"
+
+    # Tier 2 vs Tier 1 custom rollback
+    pack_sha = valid_info["pack_sha"]
+    rel_id = f"{cli.CORE_SOURCE_COMMIT[:12]}-{pack_sha[:12]}"
+    cli.write_custom_state({
+        "schema": 1,
+        "active": True,
+        "core_source_commit": cli.CORE_SOURCE_COMMIT,
+        "base_erp_image": cli.PINNED_IMAGES["erp"],
+        "base_erp_image_id": "sha256:" + "1" * 64,
+        "pack_sha": pack_sha,
+        "release_id": rel_id,
+        "derived_image_tag": f"bizhub-erp-custom:{rel_id}",
+        "derived_image_id": "sha256:" + "2" * 64,
+        "image_archive_sha256": "3" * 64,
+        "profile_sha": valid_info["profile_sha"],
+        "applied_at": "2026-12-14T00:00:00+00:00",
+        "pre_apply_schema": "a" * 64,
+        "pre_apply_profile_pack": {"customFormFields": {"Item": ["custom_drawing_no"]}},
+        "previous": None,
+    })
+    freeze_calls = []
+    monkeypatch.setattr(cli, "freeze", lambda st: freeze_calls.append("freeze") or ["proof"])
+    monkeypatch.setattr(cli, "_running_erp_boot_id", lambda: "boot-1")
+    monkeypatch.setattr(
+        cli,
+        "_run_erpnext_bootstrap",
+        lambda spec, **kw: {"schema": "b" * 64, "custom_doctypes": ["Custom Work Card"]},
+    )
+    with pytest.raises(RuntimeError, match="第二档回退拦截"):
+        cli.custom_command(SimpleNamespace(custom_command="rollback", approve=None))
+    assert freeze_calls == []  # 0 downtime on Tier-2 schema-changed refusal
+
+    detached = []
+    monkeypatch.setattr(
+        cli,
+        "_run_erpnext_bootstrap",
+        lambda spec, **kw: (
+            {"schema": "a" * 64, "custom_doctypes": []}
+            if spec.get("action") in ("pre_custom_apply_check", "schema_digest")
+            else (detached.append(spec) or {"status": "ok", "installed_apps": ["frappe", "erpnext", "bizhub_erp"]})
+        ),
+    )
+    monkeypatch.setattr(
+        cli,
+        "run",
+        lambda cmd, **kw: SimpleNamespace(
+            returncode=0,
+            stdout=json.dumps([{"Id": "sha256:" + "1" * 64}]),
+            stderr="",
+        ),
+    )
+    monkeypatch.setattr(cli, "_refresh_and_verify_apps_txt", lambda *, expect_customer_pack: ["bizhub_erp", "erpnext", "frappe"])
+    monkeypatch.setattr(cli, "resume", lambda st, **kw: st.update(health={"status": "ok"}))
+    rb_res = cli.custom_command(SimpleNamespace(custom_command="rollback", approve=None))
+    assert rb_res["status"] == "rolled_back" and rb_res["tier"] == 1
+    assert detached and detached[0]["action"] == "detach_custom_pack"
+    assert detached[0]["restore_profile_pack"] == {"customFormFields": {"Item": ["custom_drawing_no"]}}
+    assert cli.current_custom_state() is None

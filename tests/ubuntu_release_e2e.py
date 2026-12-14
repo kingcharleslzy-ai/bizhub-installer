@@ -1245,12 +1245,76 @@ with sqlite3.connect(root/'supervisor_team.db') as db:
             run([str(args.repo / "bizhubctl"), "set-profile", str(prof_file)], cwd=args.repo).stdout
         )
         assert prof_res["status"] == "updated", prof_res
+
+    # Phase 5 E2E: offline .pth customer-pack init (preserving live profile_pack), 3-container isolated SQL/page smoke test,
+    # live apply + /ext/ & static asset & report verification, new voucher during custom overlay, and Tier-1 custom rollback.
+    init_custom = json.loads(run([str(args.repo / "bizhubctl"), "custom", "init"], cwd=args.repo).stdout)
+    assert init_custom["status"] == "initialized" and init_custom["preserved_live_profile"] is True, init_custom
+    init_profile = json.loads(Path("/etc/bizhub/customer-pack/profile_pack.json").read_text(encoding="utf-8"))
+    assert init_profile["customFormFields"] == {"Item": ["item_group"]}, init_profile
+
+    tested_custom = json.loads(run([str(args.repo / "bizhubctl"), "custom", "test"], cwd=args.repo).stdout)
+    assert tested_custom["status"] == "tested" and tested_custom["schema_changed"] is False, tested_custom
+    assert "Subcontract Schedule" in tested_custom["tested_reports"], tested_custom
+    assert "/ext/subcontract-schedule" in tested_custom["tested_routes"], tested_custom
+    assert run(["docker", "ps", "-a", "--filter", "name=bizhub-eph-", "--format", "{{.Names}}"]).stdout.strip() == ""
+
+    applied_custom = json.loads(run([str(args.repo / "bizhubctl"), "custom", "apply"], cwd=args.repo).stdout)
+    assert applied_custom["status"] == "applied", applied_custom
+    assert "customer_pack" in applied_custom["apps_txt"] and "customer_pack" in applied_custom["installed_apps"], applied_custom
+    verify_after_custom = json.loads(run([str(args.repo / "bizhubctl"), "verify"], cwd=args.repo).stdout)
+    assert verify_after_custom["status"] == "ok", verify_after_custom
+
+    # Unactivated public listener (:8081) must still block /ext/ behind auth_request /_access (403).
+    public_ext_status, _ = cli.http_get_text(args.instance_url + "/ext/subcontract-schedule")
+    assert public_ext_status == 403, public_ext_status
+
+    erp_front_base = cli.internal_url("bizhub-erp-frontend", 8080)
+    guest_status, guest_body = cli.http_get_text(erp_front_base + "/ext/subcontract-schedule")
+    assert guest_status in (401, 403) and "ext-schedule-table" not in guest_body, (guest_status, guest_body[:300])
+    erp_direct_api = ErpApi(erp_front_base, admin_user, password)
+    ext_html = erp_direct_api.get_text("/ext/subcontract-schedule")
+    assert "返回工作台 /app/" in ext_html, ext_html[:400]
+    report_run = erp_direct_api.call(
+        "/api/method/frappe.desk.query_report.run",
+        {"report_name": "Subcontract Schedule", "filters": {"company": company}},
+    )
+    assert isinstance(report_run.get("message"), dict) and "columns" in report_run["message"], report_run
+
+    stock_before_custom = query_ledger_and_stock(site, company)["stock"]["RAW-MAT-01"]
+    with sample_edge() as base:
+        api = ErpApi(base, admin_user, password)
+        # Verify static /assets/customer_pack/ serves through the bizhub-edge gateway proxy as well.
+        edge_ext_css = api.get_text("/assets/customer_pack/ext/subcontract-schedule.css")
+        assert ".ext-topbar" in edge_ext_css, edge_ext_css[:200]
+        custom_window_receipt = add_material_receipt(api, company, flow["raw_warehouse"], 2.0)
+
+    rolled_custom = json.loads(run([str(args.repo / "bizhubctl"), "custom", "rollback"], cwd=args.repo).stdout)
+    assert rolled_custom["status"] == "rolled_back" and rolled_custom["tier"] == 1, rolled_custom
+    assert "customer_pack" not in rolled_custom["apps_txt"], rolled_custom
+    verify_after_rb = json.loads(run([str(args.repo / "bizhubctl"), "verify"], cwd=args.repo).stdout)
+    assert verify_after_rb["status"] == "ok", verify_after_rb
+    post_custom_rb_ledger = query_ledger_and_stock(site, company)
+    assert post_custom_rb_ledger["stock"]["RAW-MAT-01"] == stock_before_custom + 2.0, post_custom_rb_ledger
+    with sample_edge() as base:
+        api = ErpApi(base, admin_user, password)
+        assert api.get_doc("Stock Entry", custom_window_receipt)["docstatus"] == 1
+    print("customer-pack offline .pth build, 3-container SQL/page smoke test, apply, and Tier-1 rollback preserved live receipt", flush=True)
+
     volumes = cli.runtime_snapshot()
     ledger = query_ledger_and_stock(site, company)
     saved = json.loads(run([str(args.repo / "bizhubctl"), "backup", "--rehearsal", "--label", "before-update"]).stdout)
     assert saved["status"] == "ok" and cli.installed()["mode"] == "sample"
     b_code, b_payload = cli.http_get_json(args.instance_url + "/backup-status.json")
     assert b_code == 200 and b_payload.get("site_stage") == "backup_pending_drill", (b_code, b_payload)
+
+    same_host_drill = json.loads(
+        run([str(args.repo / "bizhubctl"), "verify-offsite-drill", "--rehearsal"], cwd=args.repo).stdout
+    )
+    assert same_host_drill["status"] == "drill_verified" and same_host_drill["drill_mode"] == "same_host_isolated", same_host_drill
+    assert same_host_drill["snapshot"] == saved["snapshot"] and len(same_host_drill["receipt"]) == 64, same_host_drill
+    assert run(["docker", "ps", "-a", "--filter", "name=bizhub-eph-", "--format", "{{.Names}}"]).stdout.strip() == ""
+    print("same-host isolated 3-container offsite restic drill verified and cleaned up", flush=True)
     # Retain source volumes. A new project gets only the repository and approved plan.
     removed = json.loads(
         run(

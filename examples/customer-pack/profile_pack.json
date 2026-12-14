@@ -1,0 +1,52 @@
+{
+  "customFormFields": {},
+  "customGlossary": "外协排程示例术语：待收数量等于已提交采购订单明细数量减去已收货数量，仅用于排程跟催核对。",
+  "customViews": [
+    {
+      "aliases": [
+        "外协进度",
+        "排程看板"
+      ],
+      "description": "按已提交未收齐采购订单明细汇总交货排程与收货进度。",
+      "hints": {
+        "dimensions": [
+          "供应商",
+          "交货日期",
+          "物料编码"
+        ],
+        "example_questions": [
+          "当前有哪些未收齐的外协采购排程明细"
+        ],
+        "metrics": [
+          "订购数量",
+          "已收数量",
+          "待收数量"
+        ]
+      },
+      "nav": {
+        "group": "业务",
+        "icon": "Waypoints",
+        "label": "外协排程看板",
+        "match": "exact",
+        "module_label": "采购与外协",
+        "order": 120
+      },
+      "permissions": [
+        "procurement.read"
+      ],
+      "route_path": "/ext/subcontract-schedule",
+      "sources": [
+        {
+          "filters": {},
+          "id": "subcontract_schedule",
+          "kind": "report",
+          "params": [],
+          "report_name": "Subcontract Schedule",
+          "title": "外协排程汇总表"
+        }
+      ],
+      "title": "外协排程看板",
+      "view_id": "ext.subcontract_schedule"
+    }
+  ]
+}

@@ -1,0 +1,6 @@
+[project]
+name = "customer_pack"
+version = "0.1.0"
+description = "Customer private report and same-origin extension page overlay for BizHub BOS"
+requires-python = ">=3.11"
+dependencies = []

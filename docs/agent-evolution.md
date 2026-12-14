@@ -1,173 +1,58 @@
-# Customer Agent evolution guide
+# 客户侧智能助手演进指南（Customer Agent Evolution Guide）
 
-This document tells a customer's Agent how to extend a deployed BizHub without
-turning production into a self-modifying system. The Agent may evolve reviewed
-source code and configuration in the customer's private repository; it may not
-rewrite a running instance ad hoc.
+本文档说明客户自己的外部智能助手（Codex、Claude Code、Cursor、Antigravity、WorkBuddy 等）如何在不把生产系统变成“随意自我篡改环境”的前提下，安全代办建站配置、数据导入与受控扩展。
 
-The plugin's [shared Agent contract](../plugins/bizhub-core/skills/bizhub-bootstrap/references/agent-contract.md)
-owns common authority, customer isolation and completion rules. The sections
-below describe extension design and the capabilities of this release.
+基础权限与客户隔离规则以插件内的[共享 Agent 合同](../plugins/bizhub-core/skills/bizhub-bootstrap/references/agent-contract.md)和唯一操作正文 [SKILL.md](../plugins/bizhub-core/skills/bizhub-bootstrap/SKILL.md) 为准。
 
-## Start with the smallest extension
+## 核心演进原则（提案留痕、高危锁死、单写入口）
 
-For each request, choose the first level that can fully solve it:
+- **平时纯只读，开窗可代办**：外部助手使用专用账号 `bizhub-ai@<站点>` 的独立钥匙（文件权限 `0600`，聊天框零密码）。平时仅开放只读查询；**企业所有人在网页本人会话开启限时维护窗口后**，外部助手可经 Frappe `v16.61.0` 原生 13 工具（`POST /api/v2/mcp`）、私有文件上传（`/api/method/upload_file`）以及唯一期初开账负责方，代办公司开关、自定义栏位、打印套打、主档导入与期初库存/应收/应付预览入账。
+- **高危系统权限不开放自主篡改**：`bizhub-ai@<站点>` 永不拥有 `System Manager` 角色，服务端动态脚本 `server_script_enabled` 永久关闭，员工账号密码、角色权限表与系统安全总开关均由账本内核原生拒写；关窗时自动回读校验 6 个成本/毛利字段 `permlevel=1` 保护锁与四类核心单据审批流规则。
+- **确认与留痕不可省**：启用异地加密备份演练解锁、开启限时维护窗口、核对期初余额汇总并凭一致的 `expected_preview_hash` 入账、以及切换 `customer-pack` 定制镜像，均须由企业所有人知情确认并留存正式回读证据。
 
-| Level | Use when | Artifact |
+---
+
+## 先爬最小定制梯子（能用配置绝不发代码包）
+
+每次接到客户需求，按从轻到重的顺序停在最靠前能解决的一级：
+
+| 级别 | 适用场景 | 交付载体与生效方式 |
 | --- | --- | --- |
-| 0: configuration | labels, thresholds, enabled modules, calendars or destinations differ | reviewed profile change |
-| 1: mapping | an external file/API has different fields but maps to an existing BizHub entity or action | customer-private mapping and fixture |
-| 2: one customer Skill | the same Agent workflow repeats and needs consistent discovery or mapping instructions | one narrow private Skill |
-| 3: business module | a new durable entity, owner action, projection, page or scheduled job is required | private build-time module |
+| **第 0 级：标准开关与税率仓库** | 改默认价目表、超收超发容差、负库存开关、税率模板、仓库层级或中文词条 | 限时维护窗口内调原生 `/api/v2/mcp` 更新官方单例设置或主档，正本在数据库 |
+| **第 1 级：自定义栏位与打印套打** | 单据加选填/必填业务栏位、送货单/订单打印模板、`fetch_from` 历史快照固化 | 限时维护窗口内建 `Custom Field` / `Property Setter` / `Print Format`；选填栏通过 `bizhubctl set-profile` 登记 `customFormFields` 在 `/app/` 日常页显示 |
+| **第 2 级：主档与期初批量导入** | 导入几百条货品、客户、供应商、价目表及期初库存、未结应收应付 | 主档走官方 `Data Import` 异步逐单提交与错行导出续办；期初走唯一开账负责方预览核对总额后入账 |
+| **第 3 级：定制报表与 `/ext/` 专页** | 多表关联只读报表、轻量单据校验钩子、极少数全新自定义单据或 `/ext/<slug>` 同源行业专属看板 | 宿主机 `/etc/bizhub/customer-pack/`，经 `bizhubctl custom init -> test -> apply` 离线 `.pth` 派生镜像与三容器隔离真 SQL 烟测后班后切换 |
 
-Do not create a Skill for a single form, a module for a field mapping, or a new
-MCP server for a customer workflow. Reuse the one BizHub MCP and its stable
-server-side permissions.
+不要为了加一个字段去打代码镜像，不要在 `customer-pack` 里导出 `fixtures/`（避免下次迁移覆盖老板在数据库微调的选项），也不要额外部署第三方 MCP 进程。
 
-The current release proves build-time composition for the reviewed private reference
-Profile: its derived image inherits the exact public image and common artifact,
-then adds a non-overlapping private Runtime layer. This does not authorize a
-customer Agent to generate and activate a new writer, migration, scheduled job,
-or UI bundle. Those changes still require a private source review, module tests,
-an immutable image, and a separately approved deployment plan.
+---
 
-## Start with the customer, not the module list
+## 从客户手头最急的一件事开始，一次只问一个问题
 
-An empty customer Workspace is not an invitation to ask for every company rule
-up front. After the protected account and Workspace entry is complete, the Agent
-should explain that an empty system is normal, ask what useful thing the customer
-wants to finish first, and ask only one missing question at a time. It may offer
-two or three ordinary examples such as整理常用客户和产品、记录一笔采购、记录一笔销售，
-or查看库存怎么记录. The customer may answer“不知道”or skip the question.
+新装好的系统是空白账本很正常：
 
-Conversation, files and screenshots first produce a source-linked candidate.
-They do not directly create formal business facts, Profile rules, migrations,
-modules or deployments. Existing business facts still use the typed Owner
-preview/apply/readback contract. A later Agent must read the same bounded
-Workspace progress before asking anything already answered.
+1. **先过第 0 步备份解锁**：读取 `GET /backup-status.json` 检查 `site_stage`。若尚未解锁为 `"live"`，先用大白话带客户配通异地加密 `restic` 备份并完成恢复演练（双机异机恢复演练，或单机客户执行 `sudo ./bizhubctl verify-offsite-drill` 在同机隔离三容器临时栈内拉回远端加密快照完成还原验通），再执行 `restart --accept-drill` 激活正式站。
+2. **问清最先要用起来的一件事**：例如“先把常用货品和客户导进去”“先试开一张销售订单调好送货单打印格式”或“把截至月底的库存和未收未付款录入期初”，一次只问一个缺失事实。
+3. **预览 → 核对 → 执行 → 正式回读**：主档导入用 `get_preview_from_template` 预检列映射和外键，错行用 `export_errored_rows` 单独修补重导；期初库存和应收应付把预览汇总报给客户点头后才调 `apply`，做完当场回读总账与业务单据核平，并提醒客户关闭维护窗口。
 
-The current unreleased Pack A/B/C candidate implements the protected first-entry
-state plus append-only co-build answers/material observations, deterministic
-one-question planning, four customer views, first-value candidates, a bounded
-read-only successor Handoff, and a customer-readable system candidate. The
-system candidate prefers reusable capabilities from the exact active Generic
-Registry and can describe an isolated `customer.*` scaffold when the existing
-modules cannot express a confirmed need. Its upstream Builder is a Catalog-only
-build-time mechanism: it re-verifies the accepted Blueprint for every call and
-returns only a strict in-memory candidate with all execution authorities false.
-It is absent from both Runtime Profiles. Arbitrary file parsing, model inference,
-Runtime Handshake/MCP, customer code materialization, module installation, and
-deployment are not implemented.
+---
 
-## Discovery questions
+## 第 3 级 `customer-pack` 受控演进闭环
 
-Before generating anything, the Agent asks only the questions needed for the
-current level:
+当第 0～2 级确实无法覆盖（如客户需要专属「外协排程看板」页面与聚合报表）时，严格走以下闭环：
 
-1. What user outcome repeats, and who owns the resulting business fact?
-2. Is the target already represented by an existing entity or action in
-   authenticated `GET /api/system-map`?
-3. What is the source of truth, its stable external id, and its evidence?
-4. Is this configuration, transformation, or genuinely new business behavior?
-5. What must preview show before approval?
-6. What exact API and record prove readback?
-7. What must remain after disable, rollback or uninstall?
+1. 执行 `sudo ./bizhubctl custom init` 初始化 `/etc/bizhub/customer-pack/`（自动保留站内已有 `bizhub_profile_pack` 参数）。
+2. 在包内编写自定义报表（`execute()` 显式核角色、唯一公司且不暴露受保护成本列）与 `www/ext/<slug>.html` ＋ 下划线控制器 `<slug_underscored>.py`（`no_cache = 1`、核权限、顶栏附「← 返回工作台 `/app/`」、静态资源放 `public/ext/`），并在 `profile_pack.json` 登记 `customViews`。
+3. 执行 `sudo ./bizhubctl custom test`：离线 `--network=none` 打出 `.pth` 派生镜像，在共用三容器临时栈内灌入正式库栏位结构、真跑报表 SQL 与页面渲染及未登录拦截测试；报错当场修正重测，正式站零停机。
+4. 班后空闲窗口执行 `sudo ./bizhubctl custom apply` 切换上线并回读健康状态与成本锁；如需回退，表结构未变时执行 `sudo ./bizhubctl custom rollback` 即可无损切回上一版镜像并保留全部新单。
 
-If the Agent cannot identify one formal owner and one readback, it stops at a
-design proposal and does not generate executable production code.
+---
 
-## Source evolution loop
+## 晋升回通用底座的判断标准
 
-1. Capture a bounded example and expected result with no secrets or customer
-   payload committed to a public repository.
-2. Read the effective system map and existing contracts.
-3. Select configuration, mapping, Skill, or module using the table above.
-4. Generate the smallest private artifact and synthetic fixtures.
-5. Run schema, dependency, migration, owner, authorization, idempotency,
-   negative-case and readback tests.
-6. Build an immutable candidate pinned to the public core commit and private
-   extension commit.
-7. Show the plan, permissions, database changes, network changes, backup and
-   rollback to the customer.
-8. Apply only after exact-plan approval, then verify the effective system map,
-   health, business readback and audit event.
-9. Promote a repeated generic mechanism back to the public core only after it
-   has no customer names, credentials, paths, seed data or domain assumptions.
+客户定制能力只有同时满足以下条件时，才可脱敏提炼进公开通用底座（否则留在客户自己的 `/etc/bizhub/customer-pack/`）：
 
-## Mapping contract
-
-A mapping or collector must:
-
-- emit the stable resource and idempotency identities required by the selected
-  typed common Owner action;
-- resolve party, product, unit, and location references through the approved
-  master-data catalog; never guess an internal identity from a name;
-- retain a cursor or replay boundary outside formal business tables;
-- preserve raw evidence by reference and digest when required;
-- transform into an existing `master_data`, `inventory`, `procurement`, or
-  `sales` action contract;
-- call preview, present the complete planned action, then apply that exact
-  preview;
-- read back the owning module and audit result;
-- be safe to replay without duplicate facts;
-- never write SQLite, invent a missing relation, or silently coerce an unknown
-  unit, party, product or date.
-
-The separate batch-import, reconcile, and dependency-aware party-bundle
-endpoints remain historical `v0.5`/`v0.6` preview contracts and are not active
-in `v0.7`. If a customer needs them, move the generic contract into the
-canonical common source and publish a new artifact; do not recreate the retired
-legacy public directory.
-
-## Customer Skill contract
-
-Keep at most one active customer workflow Skill until a second one is proven
-necessary. It should contain discovery and mapping instructions, not business
-authority. The Skill may call the existing MCP, but it cannot:
-
-- violate the shared Agent contract or expand the documented MCP permissions;
-- approve its own installation or changes.
-
-Merge or delete overlapping instructions before adding another Skill.
-
-## Business module checklist
-
-A generated private module is incomplete unless it has:
-
-- one manifest matching `bizhub.runtime-module-manifest.v1`;
-- a customer namespace and immutable version;
-- declared dependencies and capabilities with no cycle;
-- owned entities and append-only migrations;
-- one server-side writer per formal record type;
-- typed preview, apply and readback contracts;
-- idempotency and explicit correction semantics;
-- bounded read APIs, health and evidence references;
-- navigation metadata and a UI that uses only public module APIs;
-- synthetic success, replay, tamper, concurrency, permission, migration,
-  rollback and readback tests;
-- a derived image and deployment profile pinned to both source commits and
-  artifact digests.
-
-Runtime hot-install, hot-unload, generated SQL, and production code mutation are
-out of scope. A module update is an ordinary reviewed software release.
-
-For the historical read-only extension seam, see
-[read-only-extension.md](read-only-extension.md). Do not claim that the larger
-module checklist is automatically available to arbitrary customers merely
-because the reviewed private reference Profile can be assembled at build time.
-
-## Generic promotion test
-
-Customer code may move into the public core only when all answers are yes:
-
-- At least two plausible companies can use the same contract without renaming
-  company concepts.
-- The implementation contains no customer identifier, path, credential,
-  endpoint, seed row, field formula or named external-system assumption.
-- Configuration can express legitimate variation without branching by customer
-  name.
-- The reference deployment runs the extracted implementation and passes parity
-  readback.
-- Negative cases fail closed and uninstall retains durable facts.
-
-Otherwise keep it in the customer-private module and improve the documentation.
+- 至少两家不同行业或不同公司的真实场景可直接复用同一契约；
+- 代码与文档不含任何真实企业名称、产品词、人员、路径、凭据、域名或固定公式；
+- 差异完全由纯数据参数表达，不按公司名称写分支；
+- 异常路径默认安全关闭（fail-closed），卸载或回退不丢任何已入账业务事实。
