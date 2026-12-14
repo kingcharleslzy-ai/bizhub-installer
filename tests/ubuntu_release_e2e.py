@@ -1026,6 +1026,195 @@ frappe.destroy()
         print("upgrade interruption", case, "verified", flush=True)
 
 
+def exercise_phase5b_schema_migration_and_fault_injection(
+    cli,
+    repo: Path,
+    base_plan: Path,
+    base_plan_hash: str,
+    update_plan: Path,
+    update_hash: str,
+    site: str,
+    company: str,
+    admin_user: str,
+    password: str,
+    flow: dict,
+) -> None:
+    baseline_ledger = query_ledger_and_stock(site, company)
+    baseline_evidence = cli.evidence(cli.installed())
+    edge_started_0 = cli.inspect_container("bizhub-edge")["State"]["StartedAt"]
+    erp_started_0 = cli.inspect_container("bizhub-erp-backend")["State"]["StartedAt"]
+
+    # 1) Tier 1: Pre-freeze ephemeral_erp_stack schema rehearsal failure -> 0s downtime on live site.
+    stage1_prep = r"""
+import os, sys, frappe
+os.chdir("/home/frappe/frappe-bench/sites")
+frappe.init(site=sys.argv[1]); frappe.connect()
+try:
+    if not frappe.db.exists("Custom Field", "Item-custom_bad_link_5b"):
+        doc = frappe.new_doc("Custom Field")
+        doc.update({
+            "dt": "Item",
+            "fieldname": "custom_bad_link_5b",
+            "label": "Broken Rehearsal Link",
+            "fieldtype": "Link",
+            "options": "NonExistentTargetDocType5B",
+            "insert_after": "item_group",
+        })
+        doc.name = "Item-custom_bad_link_5b"
+        doc.db_insert()
+        frappe.db.commit()
+    frappe.clear_cache()
+finally:
+    frappe.destroy()
+"""
+    run(["docker", "exec", "bizhub-erp-backend", "/home/frappe/frappe-bench/env/bin/python", "-c", stage1_prep, site])
+    try:
+        rehearsal_fail = subprocess.run(
+            [str(repo / "bizhubctl"), "update", "--plan", str(update_plan), "--approve", update_hash],
+            cwd=repo,
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+        assert rehearsal_fail.returncode != 0, rehearsal_fail.stdout
+        combined_err = rehearsal_fail.stdout + rehearsal_fail.stderr
+        assert "NonExistentTargetDocType5B" in combined_err, combined_err[-2500:]
+        assert cli.inspect_container("bizhub-edge")["State"]["StartedAt"] == edge_started_0
+        assert cli.inspect_container("bizhub-erp-backend")["State"]["StartedAt"] == erp_started_0
+        assert cli.current_state()["status"] == "installed"
+        assert run(["docker", "ps", "-a", "--filter", "name=bizhub-eph-", "--format", "{{.Names}}"]).stdout.strip() == ""
+    finally:
+        stage1_clean = (
+            "import os, sys, frappe; os.chdir('/home/frappe/frappe-bench/sites'); "
+            "frappe.init(site=sys.argv[1]); frappe.connect(); "
+            "frappe.db.delete('Custom Field', {'name': 'Item-custom_bad_link_5b'}); "
+            "frappe.db.commit(); frappe.clear_cache(); frappe.destroy()"
+        )
+        run(["docker", "exec", "bizhub-erp-backend", "/home/frappe/frappe-bench/env/bin/python", "-c", stage1_clean, site])
+    print("Phase 5B Tier-1: pre-freeze ephemeral schema rehearsal failure aborted with 0s live downtime", flush=True)
+
+    # 2) Tier 2: Closed-window bench migrate mid-DDL crash -> deterministic snapshot restore from /var/lib/bizhub/update-snapshots/<id>.
+    pending_cf_prep = r"""
+import os, sys, frappe
+os.chdir("/home/frappe/frappe-bench/sites")
+frappe.init(site=sys.argv[1]); frappe.connect()
+try:
+    if not frappe.db.exists("Custom Field", "Item-custom_upgrade_spec_code"):
+        doc = frappe.new_doc("Custom Field")
+        doc.update({
+            "dt": "Item",
+            "fieldname": "custom_upgrade_spec_code",
+            "label": "Upgrade Spec Code",
+            "fieldtype": "Data",
+            "insert_after": "item_group",
+        })
+        doc.name = "Item-custom_upgrade_spec_code"
+        doc.db_insert()
+    frappe.db.sql("UPDATE `tabDocType` SET modified = '2020-01-01 00:00:00' WHERE name = 'Item'")
+    frappe.db.commit()
+    frappe.clear_cache()
+finally:
+    frappe.destroy()
+"""
+    run(["docker", "exec", "bizhub-erp-backend", "/home/frappe/frappe-bench/env/bin/python", "-c", pending_cf_prep, site])
+    assert cli.schema_digest(cli.installed()) == baseline_evidence["schema"]
+
+    orig_bootstrap = cli._run_erpnext_bootstrap
+    fault_state = {"injected": False, "partial_schema": "", "snapshot_dir": None}
+
+    def fault_injecting_bootstrap(spec, **kwargs):
+        if not fault_state["injected"] and spec.get("action") == "migrate_site_closed":
+            fault_state["injected"] = True
+            assert cli.UPDATE_FENCE.is_file()
+            fence_data = json.loads(cli.UPDATE_FENCE.read_text(encoding="utf-8"))
+            assert fence_data["traffic_released"] is False
+            fault_state["snapshot_dir"] = Path(fence_data["snapshot_path"])
+            ddl_script = (
+                "import os, sys, frappe; os.chdir('/home/frappe/frappe-bench/sites'); "
+                "frappe.init(site=sys.argv[1]); frappe.connect(); "
+                "frappe.db.sql_ddl('ALTER TABLE `tabItem` ADD COLUMN `custom_fault_partial_col` varchar(140) DEFAULT NULL'); "
+                "frappe.db.sql_ddl('CREATE TABLE `tabSynthetic Half Migrated` (name varchar(140) PRIMARY KEY)'); "
+                "frappe.destroy()"
+            )
+            run(cli.compose_cmd(
+                "run", "--rm", "-T", "--no-deps",
+                "--entrypoint", "/home/frappe/frappe-bench/env/bin/python",
+                "erp-backend", "-c", ddl_script, site,
+            ))
+            fault_state["partial_schema"] = orig_bootstrap({"action": "schema_digest", "site": site}, redact=[])["schema"]
+            assert fault_state["partial_schema"] != baseline_evidence["schema"]
+            raise RuntimeError("injected mid-migration DDL patch failure")
+        return orig_bootstrap(spec, **kwargs)
+
+    upd_parsed = cli.parser().parse_args(["update", "--plan", str(update_plan), "--approve", update_hash])
+    with patch.object(cli, "_run_erpnext_bootstrap", fault_injecting_bootstrap), \
+            patch.object(cli, "restore_data", wraps=cli.restore_data) as tracked_restore:
+        try:
+            cli.update_instance(upd_parsed)
+        except RuntimeError as exc:
+            assert fault_state["injected"] is True
+            assert "升级已中止并已确定性恢复至升级前快照" in str(exc), exc
+            assert str(exc.__cause__) == "injected mid-migration DDL patch failure", exc.__cause__
+        else:
+            raise AssertionError("mid-migration DDL fault unexpectedly succeeded")
+        assert tracked_restore.call_count == 1
+
+    snap_dir_t2 = fault_state["snapshot_dir"]
+    assert snap_dir_t2 is not None and snap_dir_t2.is_dir()
+    assert (snap_dir_t2.stat().st_mode & 0o777) == 0o700
+    assert cli.verify_set(snap_dir_t2, cli.installed())["ledger"]["schema"] == baseline_evidence["schema"]
+    assert not cli.UPDATE_FENCE.exists()
+    assert cli.current_state()["status"] == "installed" and cli.current_state()["plan_hash"] == base_plan_hash
+    assert cli.schema_digest(cli.installed()) == baseline_evidence["schema"]
+    assert cli.evidence(cli.installed()) == baseline_evidence
+    assert query_ledger_and_stock(site, company) == baseline_ledger
+    print("Phase 5B Tier-2: closed-window mid-DDL failure deterministically restored persistent 0700 snapshot", flush=True)
+
+    # 3) Positive cross-schema forward migration via bizhubctl update + Tier 3 post-traffic rollback refusal.
+    migrated_update = json.loads(
+        run([str(repo / "bizhubctl"), "update", "--plan", str(update_plan), "--approve", update_hash], cwd=repo).stdout
+    )
+    assert migrated_update["status"] == "updated" and migrated_update["schema_migrated"] is True, migrated_update
+    assert run(["docker", "ps", "-a", "--filter", "name=bizhub-eph-", "--format", "{{.Names}}"]).stdout.strip() == ""
+    evolved_schema = cli.schema_digest(cli.installed())
+    assert evolved_schema != baseline_evidence["schema"]
+    snap_entries = [p for p in cli.UPDATE_SNAPSHOTS.iterdir() if p.is_dir()]
+    assert 1 <= len(snap_entries) <= 2, snap_entries
+    assert all((p.stat().st_mode & 0o777) == 0o700 and (p / "manifest.json").is_file() for p in snap_entries)
+
+    with sample_edge() as base:
+        api = ErpApi(base, admin_user, password)
+        api.call("/api/resource/Item/RAW-MAT-01", {"custom_upgrade_spec_code": "SPEC-V2-OK"}, method="PUT")
+        assert api.get_doc("Item", "RAW-MAT-01").get("custom_upgrade_spec_code") == "SPEC-V2-OK"
+        post_migrate_receipt = add_material_receipt(api, company, flow["raw_warehouse"], 1.0)
+
+    # Tier 3: After traffic release with evolved schema, rollback must abort BEFORE freeze with 0s downtime and keep post-upgrade vouchers.
+    edge_started_t3 = cli.inspect_container("bizhub-edge")["State"]["StartedAt"]
+    tier3_rb = subprocess.run(
+        [str(repo / "bizhubctl"), "rollback", "--approve", f"rollback:{update_hash}"],
+        cwd=repo,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert tier3_rb.returncode != 0, tier3_rb.stdout
+    assert "rollback refused without downtime" in (tier3_rb.stdout + tier3_rb.stderr)
+    assert cli.inspect_container("bizhub-edge")["State"]["StartedAt"] == edge_started_t3
+    assert cli.current_state()["status"] == "installed"
+    with sample_edge() as base:
+        api = ErpApi(base, admin_user, password)
+        assert api.get_doc("Stock Entry", post_migrate_receipt)["docstatus"] == 1
+        assert api.get_doc("Item", "RAW-MAT-01").get("custom_upgrade_spec_code") == "SPEC-V2-OK"
+    print("Phase 5B forward schema migration + Tier-3 post-traffic rollback refusal verified", flush=True)
+
+    # Return cleanly to base_plan so subsequent retain-data uninstall & disaster recovery checks match base_plan_hash.
+    realigned = json.loads(
+        run([str(repo / "bizhubctl"), "update", "--plan", str(base_plan), "--approve", base_plan_hash], cwd=repo).stdout
+    )
+    assert realigned["status"] == "updated", realigned
+    assert len([p for p in cli.UPDATE_SNAPSHOTS.iterdir() if p.is_dir()]) == 2
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--repo", type=Path, required=True)
@@ -1157,9 +1346,11 @@ def main() -> None:
     config = cli.ensure_secrets_env()
     config["DEEPSEEK_API_KEY"] = secrets.token_urlsafe(32)
     cli.write_secure(cli.ETC / "secrets.env", cli.format_env_file(config))
-    run([*update_command, "--cloud-duty", "agno_api"], cwd=args.repo)
-    duty_hash = json.loads(update_plan.read_text())["plan_hash"]
-    duty_update = [str(args.repo / "bizhubctl"), "update", "--plan", str(update_plan), "--approve", duty_hash]
+    duty_plan = update_plan.with_name("duty-plan.json")
+    duty_command = [str(duty_plan) if arg == str(update_plan) else arg for arg in update_command] + ["--cloud-duty", "agno_api"]
+    run(duty_command, cwd=args.repo)
+    duty_hash = json.loads(duty_plan.read_text())["plan_hash"]
+    duty_update = [str(args.repo / "bizhubctl"), "update", "--plan", str(duty_plan), "--approve", duty_hash]
     if cli.REVIEWED_MANIFEST_SHA256:
         # The native worker reads its pause switch with the task account, which the
         # ledger only serves after the offsite drill activates access. A sample never
@@ -1300,6 +1491,20 @@ with sqlite3.connect(root/'supervisor_team.db') as db:
         api = ErpApi(base, admin_user, password)
         assert api.get_doc("Stock Entry", custom_window_receipt)["docstatus"] == 1
     print("customer-pack offline .pth build, 3-container SQL/page smoke test, apply, and Tier-1 rollback preserved live receipt", flush=True)
+
+    exercise_phase5b_schema_migration_and_fault_injection(
+        cli,
+        args.repo.resolve(),
+        args.plan.resolve(),
+        args.plan_hash,
+        update_plan,
+        update_hash,
+        site,
+        company,
+        admin_user,
+        password,
+        flow,
+    )
 
     volumes = cli.runtime_snapshot()
     ledger = query_ledger_and_stock(site, company)
