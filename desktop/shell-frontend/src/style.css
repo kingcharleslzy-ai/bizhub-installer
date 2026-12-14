@@ -98,14 +98,16 @@ button { -webkit-app-region: no-drag; }
   isolation: isolate;
 }
 
-.window-drag-region.mac {
+/* 顶部拖动区：高度和右侧让位由主进程的窗口顶栏参数给出（Windows 右侧让出系统按钮，全屏时不渲染）。 */
+.window-drag-region {
   position: fixed;
   z-index: 5;
   top: 0;
   right: 0;
   left: 0;
-  height: 42px;
+  height: 44px;
   -webkit-app-region: drag;
+  app-region: drag;
 }
 
 .workspace-backdrop {

@@ -14,4 +14,10 @@ contextBridge.exposeInMainWorld("bizhubDesktop", {
     ipcRenderer.on("desktop:preferences", handler);
     return () => ipcRenderer.removeListener("desktop:preferences", handler);
   },
+  onWindowChromeChange: (listener) => {
+    if (typeof listener !== "function") return () => {};
+    const handler = (_event, windowChrome) => listener(windowChrome);
+    ipcRenderer.on("desktop:window-chrome", handler);
+    return () => ipcRenderer.removeListener("desktop:window-chrome", handler);
+  },
 });

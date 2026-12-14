@@ -52,6 +52,9 @@ test("remote content uses the hardened WebContentsView boundary", async () => {
     "cloud-preload.cjs",
     'titleBarStyle: "hiddenInset"',
     "trafficLightPosition",
+    'titleBarStyle: "hidden",',
+    "titleBarOverlay: titleBarOverlayForTheme(",
+    "mainWindow.setTitleBarOverlay(titleBarOverlayForTheme(",
     "new Tray(createWindowsTrayIcon())",
     'Menu.setApplicationMenu(null)',
     'autoHideMenuBar: process.platform === "win32"',
@@ -140,7 +143,9 @@ test("login uses an integrated title area and connected workspaces replace the s
   assert.ok(!shell.includes("guest-banner"));
   assert.ok(!shell.includes("先看看样板"));
   assert.ok(!shell.includes("创建本机企业"));
-  assert.ok(shell.includes("state.platform === 'darwin'"));
+  assert.ok(shell.includes("window.bizhubDesktop.onWindowChromeChange(applyWindowChrome)"));
+  assert.ok(shell.includes("chrome.isFullScreen"));
+  assert.match(style, /\.window-drag-region \{[\s\S]*height: 44px;[\s\S]*-webkit-app-region: drag;/);
   assert.ok(!shell.includes("退出并清除保持登录"));
   assert.ok(style.includes("--shell-action: oklch(0.2 0.012 255)"));
   assert.match(style, /html, body, #app \{[\s\S]*overflow: hidden;/);
@@ -159,6 +164,7 @@ test("cloud workspace bridge is narrow, origin-bound, and customer-neutral", asy
     "getPreferences",
     "updatePreferences",
     "onPreferencesChange",
+    "onWindowChromeChange",
     "checkUpdate",
     "switchAccount",
   ]) {
@@ -173,6 +179,11 @@ test("cloud workspace bridge is narrow, origin-bound, and customer-neutral", asy
   assert.match(main, /senderUrl\.origin === workspaceState\.applicationOrigin/);
   assert.match(main, /preload: path\.join\(__dirname, "cloud-preload\.cjs"\)/);
   assert.match(main, /schemaVersion: "bizhub\.desktop-cloud-info\.v1"/);
+  assert.match(main, /windowChrome: publicWindowChrome\(\)/);
+  assert.match(main, /sendWindowChrome\(openedView\.webContents\)/);
+  for (const eventName of ["enter-full-screen", "leave-full-screen"]) {
+    assert.ok(main.includes(`"${eventName}"`), eventName);
+  }
   assert.ok(!containsPrivateMarker(cloudPreload, "profile"));
   assert.ok(!containsPrivateMarker(cloudPreload, "site"));
 });
