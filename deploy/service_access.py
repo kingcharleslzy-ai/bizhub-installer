@@ -948,13 +948,82 @@ def _check_ai_company_target(doctype, docname, *, allow_mutation=True):
     return True
 
 
+def _is_truthy_private_flag(val):
+    if isinstance(val, bool):
+        return val is True
+    if isinstance(val, int):
+        return val == 1
+    if isinstance(val, str):
+        return val.strip().lower() in ("1", "true")
+    return False
+
+
 def _enforce_private_file_flag(frappe, container):
     if not isinstance(container, dict):
         return
     raw_priv = container.get("is_private")
-    if raw_priv is not None and str(raw_priv).strip().lower() in ("0", "false", "no"):
+    if raw_priv is not None and not _is_truthy_private_flag(raw_priv):
         raise frappe.PermissionError
     container["is_private"] = 1
+
+
+def _require_explicit_private_file_doc(frappe, doc_dict, *, is_create):
+    if not isinstance(doc_dict, dict):
+        raise frappe.PermissionError
+    if is_create:
+        if "is_private" not in doc_dict or not _is_truthy_private_flag(doc_dict.get("is_private")):
+            raise frappe.PermissionError
+    elif "is_private" in doc_dict and not _is_truthy_private_flag(doc_dict.get("is_private")):
+        raise frappe.PermissionError
+
+
+def _extract_rest_doc_payload(frappe, request, args):
+    raw_wrapper = args.get("data")
+    if raw_wrapper is not None:
+        if isinstance(raw_wrapper, dict):
+            return raw_wrapper
+        if isinstance(raw_wrapper, str):
+            try:
+                parsed = json.loads(raw_wrapper)
+            except ValueError:
+                raise frappe.PermissionError from None
+            if not isinstance(parsed, dict):
+                raise frappe.PermissionError
+            return parsed
+        raise frappe.PermissionError
+    raw_bytes = request.get_data() if callable(getattr(request, "get_data", None)) else b""
+    if raw_bytes:
+        raw_text = raw_bytes.decode("utf-8", errors="strict") if isinstance(raw_bytes, (bytes, bytearray)) else str(raw_bytes)
+        if raw_text.strip():
+            try:
+                parsed = json.loads(raw_text)
+            except ValueError:
+                raise frappe.PermissionError from None
+            if not isinstance(parsed, dict):
+                raise frappe.PermissionError
+            return parsed
+    get_json = getattr(request, "get_json", None)
+    if callable(get_json):
+        try:
+            body = get_json(silent=True)
+        except TypeError:
+            try:
+                body = get_json()
+            except ValueError:
+                body = None
+        if isinstance(body, dict):
+            if "data" in body and isinstance(body["data"], str):
+                try:
+                    inner = json.loads(body["data"])
+                except ValueError:
+                    raise frappe.PermissionError from None
+                if not isinstance(inner, dict):
+                    raise frappe.PermissionError
+                return inner
+            if "data" in body and isinstance(body["data"], dict):
+                return body["data"]
+            return body
+    return dict(args)
 
 
 def _enforce_private_upload_request(frappe, args, extra_payload=None):
@@ -1010,9 +1079,10 @@ def _validate_ai_payload_targets(frappe, obj, *, method_name="", depth=0):
             if dt_val in AI_FORBIDDEN_TARGET_DOCTYPES:
                 raise frappe.PermissionError
             if dt_val == "File" and dt_key != "reference_doctype":
-                raw_priv = obj.get("is_private")
-                if raw_priv is not None and str(raw_priv).strip().lower() in ("0", "false", "no"):
-                    raise frappe.PermissionError
+                is_insert_like = bool(obj.get("__islocal")) or any(
+                    tok in lowered_method for tok in ("insert", "savedocs")
+                )
+                _require_explicit_private_file_doc(frappe, obj, is_create=is_insert_like)
             if dt_val == "Company":
                 if dt_key == "reference_doctype" or obj.get("__islocal"):
                     raise frappe.PermissionError
@@ -1044,13 +1114,19 @@ def _filter_mcp_readonly_tools(frappe, response):
     return response
 
 
-def _finalize_ai_response(frappe, response, companies_before):
+def _finalize_ai_response(frappe, response, invariants):
     if hasattr(response, "headers") and hasattr(response.headers, "pop"):
         response.headers.pop("Set-Cookie", None)
-    if companies_before is not None and callable(getattr(frappe, "get_all", None)):
-        companies_after = list(frappe.get_all("Company", pluck="name") or [])
-        if companies_after != companies_before:
-            raise frappe.PermissionError
+    if invariants is not None:
+        companies_before, public_files_before = invariants
+        if companies_before is not None and callable(getattr(frappe, "get_all", None)):
+            companies_after = list(frappe.get_all("Company", pluck="name") or [])
+            if companies_after != companies_before:
+                raise frappe.PermissionError
+        db_count = getattr(getattr(frappe, "db", None), "count", None)
+        if public_files_before is not None and callable(db_count):
+            if db_count("File", {"is_private": 0}) != public_files_before:
+                raise frappe.PermissionError
     return response
 
 
@@ -1060,9 +1136,13 @@ def ai_maintenance_request(frappe, request, site, *, mcp):
     if not real_lease and not has_access(synthetic_read=True):
         raise frappe.PermissionError
     window_open = real_lease and (_active_ai_window_lease(frappe, site) is not None)
-    companies_before = (
-        list(frappe.get_all("Company", pluck="name") or [])
-        if window_open and callable(getattr(frappe, "get_all", None)) else None
+    db_count = getattr(getattr(frappe, "db", None), "count", None)
+    invariants = (
+        (
+            list(frappe.get_all("Company", pluck="name") or []) if callable(getattr(frappe, "get_all", None)) else None,
+            db_count("File", {"is_private": 0}) if callable(db_count) else None,
+        )
+        if window_open else None
     )
     args = frappe.form_dict
     if mcp:
@@ -1074,7 +1154,7 @@ def ai_maintenance_request(frappe, request, site, *, mcp):
             resp = frappe.api.handle(request)
             if not window_open and mcp_method in ("tools/list", "server/discover"):
                 resp = _filter_mcp_readonly_tools(frappe, resp)
-            return _finalize_ai_response(frappe, resp, companies_before)
+            return _finalize_ai_response(frappe, resp, invariants)
         params = payload.get("params", {})
         allowed_tools = AI_ALL_NATIVE_MCP_TOOLS if window_open else AI_READONLY_MCP_TOOLS
         if mcp_method != "tools/call" or not isinstance(params, dict) or params.get("name") not in allowed_tools:
@@ -1094,9 +1174,7 @@ def ai_maintenance_request(frappe, request, site, *, mcp):
             if tool_name == "call_document_method" and str(tool_args.get("method") or "") in ("delete", "trash", "on_trash"):
                 raise frappe.PermissionError
         if target_dt == "File" and tool_name in ("create_document", "update_document"):
-            file_data = tool_args.get("data")
-            if isinstance(file_data, dict):
-                _enforce_private_file_flag(frappe, file_data)
+            _require_explicit_private_file_doc(frappe, tool_args.get("data"), is_create=(tool_name == "create_document"))
         if tool_name == "call_method" and _is_upload_method_name(tool_args.get("method")):
             _enforce_private_upload_request(frappe, args, tool_args.get("args") if isinstance(tool_args.get("args"), dict) else tool_args)
         _validate_ai_payload_targets(
@@ -1104,7 +1182,7 @@ def ai_maintenance_request(frappe, request, site, *, mcp):
             tool_args,
             method_name=str(tool_args.get("method") or "") if tool_name in ("call_method", "call_document_method") else "",
         )
-        return _finalize_ai_response(frappe, frappe.api.handle(request), companies_before)
+        return _finalize_ai_response(frappe, frappe.api.handle(request), invariants)
 
     if not window_open:
         if request.method == "GET":
@@ -1139,24 +1217,26 @@ def ai_maintenance_request(frappe, request, site, *, mcp):
         if dt == "Company" and (request.method in ("POST", "DELETE") or (docname and docname != os.environ.get("ERPNEXT_COMPANY"))):
             raise frappe.PermissionError
         if dt == "File" and request.method in ("POST", "PUT", "PATCH"):
-            _enforce_private_upload_request(frappe, args, req_payload)
+            doc_body = _extract_rest_doc_payload(frappe, request, args)
+            _require_explicit_private_file_doc(frappe, doc_body, is_create=(request.method == "POST"))
+            _validate_ai_payload_targets(frappe, doc_body)
         _validate_ai_payload_targets(frappe, req_payload)
         if request.method in ("GET", "POST", "PUT", "PATCH", "DELETE"):
-            return _finalize_ai_response(frappe, frappe.api.handle(request), companies_before)
+            return _finalize_ai_response(frappe, frappe.api.handle(request), invariants)
     if doc_method := re.fullmatch(r"/api/v2/document/([^/]+)/([^/]+)/method/([^/]+)/?", request.path):
         dt, docname, mname = unquote(doc_method[1]), unquote(doc_method[2]), unquote(doc_method[3])
         if not _check_ai_company_target(dt, docname) or (dt == "Company" and mname in ("delete", "trash", "on_trash")):
             raise frappe.PermissionError
         _validate_ai_payload_targets(frappe, req_payload, method_name=mname)
         if request.method in ("GET", "POST"):
-            return _finalize_ai_response(frappe, frappe.api.handle(request), companies_before)
+            return _finalize_ai_response(frappe, frappe.api.handle(request), invariants)
     if re.fullmatch(r"/api/v2/doctype/[^/]+/meta/?", request.path):
         if request.method in ("GET", "POST"):
-            return _finalize_ai_response(frappe, frappe.api.handle(request), companies_before)
+            return _finalize_ai_response(frappe, frappe.api.handle(request), invariants)
     if is_upload_route and request.method == "POST":
         _enforce_private_upload_request(frappe, args, req_payload)
         _validate_ai_payload_targets(frappe, dict(args), method_name="upload_file")
-        return _finalize_ai_response(frappe, frappe.api.handle(request), companies_before)
+        return _finalize_ai_response(frappe, frappe.api.handle(request), invariants)
     if v2_method := re.fullmatch(r"/api/v2/method/(?!bizhub_ai_window(?:/|$))([^/]+)/?", request.path):
         mname = unquote(v2_method[1])
         if _is_upload_method_name(mname):
@@ -1165,7 +1245,7 @@ def ai_maintenance_request(frappe, request, site, *, mcp):
             _enforce_private_upload_request(frappe, args, req_payload)
         _validate_ai_payload_targets(frappe, req_payload, method_name=mname)
         if request.method in ("GET", "POST"):
-            return _finalize_ai_response(frappe, frappe.api.handle(request), companies_before)
+            return _finalize_ai_response(frappe, frappe.api.handle(request), invariants)
     if (request.path in (LIST_METHOD, PERMISSION_METHOD, "/api/method/bizhub_erp.api.desktop_boot")
             or request.path.startswith("/api/method/frappe.core.doctype.data_import.data_import.")):
         _validate_ai_payload_targets(frappe, req_payload, method_name=request.path.removeprefix("/api/method/"))
@@ -1176,7 +1256,7 @@ def ai_maintenance_request(frappe, request, site, *, mcp):
                 if ref_dt in AI_FORBIDDEN_TARGET_DOCTYPES or ref_dt == "Company":
                     raise frappe.PermissionError
         if request.method in ("GET", "POST"):
-            return _finalize_ai_response(frappe, frappe.api.handle(request), companies_before)
+            return _finalize_ai_response(frappe, frappe.api.handle(request), invariants)
     raise frappe.PermissionError
 
 

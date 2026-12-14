@@ -1440,6 +1440,13 @@ def test_five_state_site_stage_and_ai_window_enforcement(monkeypatch, tmp_path):
     v2_up_code, v2_up_body = invoke("/api/v2/method/upload_file", method="POST", user="bizhub-ai@test", auth=True, csrf="")
     assert v2_up_code == 200 and v2_up_body["form"]["is_private"] == 1
     assert invoke("/api/v2/method/upload_file", method="POST", user="bizhub-ai@test", auth=True, csrf="", form={"is_private": "0"})[0] == 403
+    # REST v1/v2 File POST without explicit is_private=1 or PUT with data='{"is_private": 0}' must fail closed 403.
+    assert invoke("/api/resource/File", method="POST", user="bizhub-ai@test", auth=True, csrf="", body={"file_name": "a.csv"})[0] == 403
+    assert invoke("/api/resource/File", method="POST", user="bizhub-ai@test", auth=True, csrf="", body={"file_name": "a.csv", "is_private": 1})[0] == 200
+    assert invoke("/api/resource/File/f1", method="PUT", user="bizhub-ai@test", auth=True, csrf="", form={"data": '{"is_private": 0}'})[0] == 403
+    assert invoke("/api/v2/mcp", user="bizhub-ai@test", auth=True, csrf="", body={
+        "method": "tools/call", "params": {"name": "create_document", "arguments": {"doctype": "File", "data": {"file_name": "a.csv"}}},
+    })[0] == 403
     assert invoke("/api/v2/mcp", user="bizhub-ai@test", auth=True, csrf="", body={
         "method": "tools/call", "params": {"name": "create_document", "arguments": {"doctype": "Company"}},
     })[0] == 403
