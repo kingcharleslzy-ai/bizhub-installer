@@ -35,7 +35,7 @@ function harness({ delayLoad = false } = {}) {
     session: { fromPartition: () => ({ cookies: { remove: async () => {} } }) },
     configureRemoteSession: () => ({}), cloudLogoutCleanupPromise: null, ERPNEXT_SESSION_COOKIE: 'sid',
     app: { isPackaged: true }, mainWindow: { contentView: { addChildView: () => {} } },
-    setWorkspaceBounds: () => {}, sendDesktopPreferences: () => {},
+    setWorkspaceBounds: () => {}, sendDesktopPreferences: () => {}, installContextMenu: () => {},
     loginToErpnext: async (_session, url, _accountId, password) => {
       injections.push({ url, password });
       return { ok: true, accountName: 'synthetic' };
