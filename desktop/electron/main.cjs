@@ -175,6 +175,41 @@ function publicDesktopPreferences() {
   };
 }
 
+const WINDOW_TITLE_BAR_HEIGHT = 44;
+
+function publicWindowChrome() {
+  const isFullScreen = Boolean(mainWindow && !mainWindow.isDestroyed() && mainWindow.isFullScreen());
+  return {
+    platform: process.platform,
+    titleBarStyle: process.platform === "darwin"
+      ? "hiddenInset"
+      : process.platform === "win32" ? "hidden" : "default",
+    titleBarHeight: WINDOW_TITLE_BAR_HEIGHT,
+    isFullScreen,
+    leadingInset: process.platform === "darwin" && !isFullScreen ? 78 : 0,
+    trailingInset: process.platform === "win32" && !isFullScreen ? 138 : 0,
+  };
+}
+
+// Windows 的最小化/最大化/关闭按钮叠在网页顶栏上：底色透明，顶栏颜色就是网页自己的颜色；只随深浅主题换符号颜色。
+function titleBarOverlayForTheme(theme) {
+  return {
+    color: "#00000000",
+    symbolColor: theme === "dark" ? "#e5e7eb" : "#1f2937",
+    height: WINDOW_TITLE_BAR_HEIGHT,
+  };
+}
+
+function sendWindowChrome(webContents) {
+  if (!webContents || webContents.isDestroyed()) return;
+  webContents.send("desktop:window-chrome", publicWindowChrome());
+}
+
+function publishWindowChrome() {
+  if (mainWindow && !mainWindow.isDestroyed()) sendWindowChrome(mainWindow.webContents);
+  sendWindowChrome(workspaceView?.webContents);
+}
+
 function sendDesktopPreferences(webContents) {
   if (!webContents || webContents.isDestroyed()) return;
   webContents.setZoomFactor(desktopPreferences.zoomPercent / 100);
@@ -186,6 +221,9 @@ function applyDesktopPreferences() {
   workspaceState = { ...workspaceState, preferences };
   if (mainWindow && !mainWindow.isDestroyed()) {
     mainWindow.setBackgroundColor(preferences.effectiveTheme === "dark" ? "#15191d" : "#f4f6f8");
+    if (process.platform === "win32" && typeof mainWindow.setTitleBarOverlay === "function") {
+      mainWindow.setTitleBarOverlay(titleBarOverlayForTheme(preferences.effectiveTheme));
+    }
     sendDesktopPreferences(mainWindow.webContents);
     mainWindow.webContents.send("desktop:state", workspaceState);
   }
@@ -623,6 +661,7 @@ async function cloudDesktopInfo() {
     checkIntervalHours: updateConfig.checkIntervalHours,
     update: publicUpdateState(),
     preferences: publicDesktopPreferences(),
+    windowChrome: publicWindowChrome(),
   };
 }
 
@@ -1024,6 +1063,7 @@ async function openWorkspace(
   workspaceView.webContents.on("did-finish-load", () => {
     if (!isActiveView()) return;
     sendDesktopPreferences(openedView.webContents);
+    sendWindowChrome(openedView.webContents);
     if (!authenticationPending) showWorkspace();
   });
   mainWindow.contentView.addChildView(workspaceView);
@@ -1536,7 +1576,7 @@ async function serveShellAsset(request) {
 function installIpcHandlers() {
   ipcMain.handle("desktop:get-state", (event) => {
     requireTrustedShellSender(event);
-    return workspaceState;
+    return { ...workspaceState, windowChrome: publicWindowChrome() };
   });
   ipcMain.handle("desktop:get-preferences", (event) => {
     requireTrustedShellSender(event);
@@ -1813,7 +1853,11 @@ async function createMainWindow() {
     title: "BizHub BOS",
     ...(process.platform === "darwin" ? {
       titleBarStyle: "hiddenInset",
-      trafficLightPosition: { x: 12, y: 13 },
+      trafficLightPosition: { x: 14, y: 15 },
+    } : {}),
+    ...(process.platform === "win32" ? {
+      titleBarStyle: "hidden",
+      titleBarOverlay: titleBarOverlayForTheme(publicDesktopPreferences().effectiveTheme),
     } : {}),
     webPreferences: {
       allowRunningInsecureContent: false,
@@ -1840,6 +1884,14 @@ async function createMainWindow() {
   });
   installContextMenu(mainWindow.webContents);
   mainWindow.on("resize", setWorkspaceBounds);
+  for (const eventName of [
+    "enter-full-screen",
+    "leave-full-screen",
+    "enter-html-full-screen",
+    "leave-html-full-screen",
+  ]) {
+    mainWindow.on(eventName, publishWindowChrome);
+  }
   mainWindow.on("close", (event) => {
     const closeAction = resolveWindowCloseAction(desktopPreferences, {
       quitRequested,

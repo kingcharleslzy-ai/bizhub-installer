@@ -23,8 +23,14 @@ const state = ref({
 const form = reactive({ accountId: "", password: "", remember: true });
 const accountEntryExpanded = ref(false);
 const accountInput = ref(null);
+const windowChrome = ref(null);
 let unsubscribe = () => {};
 let unsubscribePreferences = () => {};
+let unsubscribeWindowChrome = () => {};
+
+function applyWindowChrome(next) {
+  if (next && typeof next === "object") windowChrome.value = next;
+}
 
 function applyDesktopPreferences(next) {
   if (!next) return;
@@ -34,6 +40,20 @@ function applyDesktopPreferences(next) {
 }
 
 const connected = computed(() => state.value.status === "connected");
+// 系统按钮和标题栏都由主进程的窗口顶栏参数决定：苹果左上让红绿灯，Windows 右上让最小化/最大化/关闭，全屏时都不留。
+const dragRegion = computed(() => {
+  const chrome = windowChrome.value || {
+    titleBarStyle: state.value.platform === "darwin" ? "hiddenInset" : "default",
+    titleBarHeight: 44,
+    isFullScreen: false,
+    trailingInset: 0,
+  };
+  if (chrome.titleBarStyle === "default" || chrome.isFullScreen) return null;
+  return {
+    height: `${Number(chrome.titleBarHeight) || 44}px`,
+    right: `${Number(chrome.trailingInset) || 0}px`,
+  };
+});
 const autoLoginPending = computed(() => ["resolving", "authenticating"].includes(state.value.autoLoginStatus));
 const selectedSavedAccount = computed(() => state.value.savedAccounts.find(
   (account) => account.accountId === form.accountId,
@@ -131,6 +151,7 @@ async function expandAccountEntry() {
 
 onMounted(async () => {
   let receivedState = false;
+  unsubscribeWindowChrome = window.bizhubDesktop.onWindowChromeChange(applyWindowChrome);
   unsubscribe = window.bizhubDesktop.onStateChange((next) => {
     receivedState = true;
     state.value = next;
@@ -141,6 +162,7 @@ onMounted(async () => {
     window.bizhubDesktop.getPreferences(),
   ]);
   if (!receivedState) state.value = nextState;
+  if (!windowChrome.value) applyWindowChrome(nextState.windowChrome);
   applyDesktopPreferences(preferences || nextState.preferences);
   syncActiveAccount();
   unsubscribePreferences = window.bizhubDesktop.onPreferencesChange(applyDesktopPreferences);
@@ -149,13 +171,19 @@ onMounted(async () => {
 onBeforeUnmount(() => {
   unsubscribe();
   unsubscribePreferences();
+  unsubscribeWindowChrome();
 });
 </script>
 
 <template>
   <div class="desktop-shell">
     <main v-if="!connected" class="unified-start">
-      <div class="window-drag-region" :class="{ mac: state.platform === 'darwin' }" aria-hidden="true"></div>
+      <div
+        v-if="dragRegion"
+        class="window-drag-region"
+        :style="dragRegion"
+        aria-hidden="true"
+      ></div>
 
       <div class="workspace-backdrop" aria-hidden="true">
         <aside class="preview-sidebar">
