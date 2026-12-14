@@ -998,6 +998,7 @@ async function openWorkspace(
   workspaceView.webContents.on("will-redirect", (event, url) => {
     if (!allowedNavigation(url, profile.allowedOrigins)) event.preventDefault();
   });
+  installContextMenu(workspaceView.webContents);
   workspaceView.webContents.on(
     "did-fail-load",
     (_event, errorCode, errorDescription, validatedUrl, isMainFrame) => {
@@ -1693,6 +1694,81 @@ function installApplicationMenu() {
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
 }
 
+function canNavigateHistory(targetWebContents, direction) {
+  const history = targetWebContents.navigationHistory;
+  const method = direction === "back" ? "canGoBack" : "canGoForward";
+  if (typeof history?.[method] === "function") return Boolean(history[method]());
+  return Boolean(typeof targetWebContents[method] === "function" && targetWebContents[method]());
+}
+
+function navigateHistory(targetWebContents, direction) {
+  if (targetWebContents.isDestroyed()) return;
+  const history = targetWebContents.navigationHistory;
+  const check = direction === "back" ? "canGoBack" : "canGoForward";
+  const action = direction === "back" ? "goBack" : "goForward";
+  if (typeof history?.[action] === "function") {
+    if (history[check]()) history[action]();
+  } else if (typeof targetWebContents[action] === "function" && targetWebContents[check]()) {
+    targetWebContents[action]();
+  }
+}
+
+function buildContextMenuTemplate(targetWebContents, params = {}) {
+  const editFlags = params?.editFlags || {};
+  if (params?.isEditable) {
+    return [
+      { label: "撤销", role: "undo", enabled: Boolean(editFlags.canUndo) },
+      { label: "重做", role: "redo", enabled: Boolean(editFlags.canRedo) },
+      { type: "separator" },
+      { label: "剪切", role: "cut", enabled: Boolean(editFlags.canCut) },
+      { label: "复制", role: "copy", enabled: Boolean(editFlags.canCopy) },
+      { label: "粘贴", role: "paste", enabled: Boolean(editFlags.canPaste) },
+      { label: "全选", role: "selectAll", enabled: Boolean(editFlags.canSelectAll) },
+    ];
+  }
+
+  const template = [];
+  if (typeof params?.selectionText === "string" && params.selectionText.trim().length > 0) {
+    template.push({ label: "复制", role: "copy" }, { type: "separator" });
+  }
+  template.push(
+    {
+      label: "刷新页面",
+      click: () => {
+        if (!targetWebContents.isDestroyed()) targetWebContents.reload();
+      },
+    },
+    {
+      label: "返回上一页",
+      enabled: canNavigateHistory(targetWebContents, "back"),
+      click: () => {
+        navigateHistory(targetWebContents, "back");
+      },
+    },
+    {
+      label: "前进",
+      enabled: canNavigateHistory(targetWebContents, "forward"),
+      click: () => {
+        navigateHistory(targetWebContents, "forward");
+      },
+    },
+  );
+  return template;
+}
+
+function installContextMenu(targetWebContents) {
+  if (!targetWebContents || targetWebContents.isDestroyed()) return;
+  targetWebContents.on("context-menu", (_event, params) => {
+    if (targetWebContents.isDestroyed() || !mainWindow || mainWindow.isDestroyed()) return;
+    const template = buildContextMenuTemplate(targetWebContents, params);
+    if (template.length === 0) return;
+    const popupOptions = { window: mainWindow };
+    if (params?.frame) popupOptions.frame = params.frame;
+    if (params?.menuSourceType) popupOptions.sourceType = params.menuSourceType;
+    Menu.buildFromTemplate(template).popup(popupOptions);
+  });
+}
+
 function showMainWindow() {
   if (!mainWindow || mainWindow.isDestroyed()) return;
   if (mainWindow.isMinimized()) mainWindow.restore();
@@ -1762,6 +1838,7 @@ async function createMainWindow() {
       event.preventDefault();
     }
   });
+  installContextMenu(mainWindow.webContents);
   mainWindow.on("resize", setWorkspaceBounds);
   mainWindow.on("close", (event) => {
     const closeAction = resolveWindowCloseAction(desktopPreferences, {
