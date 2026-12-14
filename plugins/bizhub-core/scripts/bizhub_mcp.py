@@ -3,18 +3,18 @@
 
 from __future__ import annotations
 
-import http.cookiejar
 import ipaddress
 import json
 import os
 import platform
 import shutil
+import stat
 import sys
 from pathlib import Path
 from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.parse import urljoin, urlparse
-from urllib.request import HTTPCookieProcessor, Request, build_opener
+from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 SERVER_INFO = {"name": "bizhub-mcp", "version": "0.8.0"}
 REPOSITORY_URL = "https://github.com/kingcharleslzy-ai/bizhub-bos"
@@ -73,9 +73,9 @@ TOOLS = [
     {"name": "bizhub_bootstrap_questions", "description": "Return one short stage of the BizHub setup interview.", "inputSchema": {"type": "object", "properties": {"stage": {"type": "string", "enum": list(QUESTION_STAGES)}}, "required": ["stage"], "additionalProperties": False}, "annotations": annotations(True)},
     {"name": "bizhub_target_preflight", "description": "Return non-sensitive facts about this host before running bizhubctl preflight on the deployment target.", "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False}, "annotations": annotations(True)},
     {"name": "bizhub_instance_health", "description": "Read health from the one BizHub instance configured in the MCP environment.", "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False}, "annotations": annotations(True)},
+    {"name": "bizhub_backup_status", "description": "Read the five-state site_stage and offsite backup verification status from the configured BizHub instance.", "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False}, "annotations": annotations(True)},
     {"name": "bizhub_resource_query", "description": "Read one bounded ERPNext or Generic BOS resource projection from the configured BizHub instance.", "inputSchema": {"type": "object", "properties": {"resource": {"type": "string", "enum": ["locations", "sales", "procurement", "inventory", "rule_map", "bots", "profile"]}, "limit": {"type": "integer", "minimum": 1, "maximum": 500}}, "required": ["resource"], "additionalProperties": False}, "annotations": annotations(True)},
     {"name": "bizhub_action_preview", "description": "Preview one bounded business edit or action without writing state.", "inputSchema": {"type": "object", "properties": {"action": {"type": "string", "enum": ACTION_NAMES}, "data": {"type": "object"}}, "required": ["action", "data"], "additionalProperties": False}, "annotations": annotations(True)},
-    {"name": "bizhub_action_apply", "description": "Apply exactly one previewed bounded action and return readback.", "inputSchema": {"type": "object", "properties": {"action": {"type": "string", "enum": ACTION_NAMES}, "preview": {"type": "object"}}, "required": ["action", "preview"], "additionalProperties": False}, "annotations": annotations(False)},
 ]
 
 
@@ -118,6 +118,55 @@ def target_preflight() -> dict[str, Any]:
     }
 
 
+class _SameOriginRedirectHandler(HTTPRedirectHandler):
+    def __init__(self, origin: tuple[str, str | None, int | None]) -> None:
+        super().__init__()
+        self.origin = origin
+
+    def redirect_request(self, req: Request, fp: Any, code: int, msg: str, headers: Any, newurl: str) -> Request | None:
+        resolved = urljoin(req.full_url, newurl)
+        parsed = urlparse(resolved)
+        port = parsed.port or (443 if parsed.scheme == "https" else 80)
+        if (parsed.scheme, parsed.hostname, port) != self.origin or parsed.username or parsed.password:
+            raise ValueError("cross-origin or scheme-downgrade redirect is forbidden")
+        return super().redirect_request(req, fp, code, msg, headers, resolved)
+
+
+def read_ai_token(raw_path: str) -> str:
+    if not raw_path:
+        raise ValueError("BIZHUB_AI_TOKEN_FILE must be configured outside tool arguments")
+    if getattr(os, "O_NOFOLLOW", 0) == 0 and Path(raw_path).is_symlink():
+        raise ValueError("BIZHUB_AI_TOKEN_FILE must be a readable regular file and not a symlink")
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    try:
+        fd = os.open(raw_path, flags)
+    except OSError as exc:
+        raise ValueError("BIZHUB_AI_TOKEN_FILE must be a readable regular file and not a symlink") from exc
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            raise ValueError("BIZHUB_AI_TOKEN_FILE must be a regular file")
+        if os.name == "posix":
+            if info.st_mode & 0o077:
+                raise ValueError("BIZHUB_AI_TOKEN_FILE must not be accessible by group or other users (require 0600)")
+            if info.st_uid != os.geteuid():
+                raise ValueError("BIZHUB_AI_TOKEN_FILE must be owned by the current user")
+        if info.st_size <= 0 or info.st_size > 4096:
+            raise ValueError("BIZHUB_AI_TOKEN_FILE has an invalid size")
+        raw_bytes = os.read(fd, 4097)
+        if not raw_bytes or len(raw_bytes) > 4096:
+            raise ValueError("BIZHUB_AI_TOKEN_FILE has an invalid size")
+        token = raw_bytes.decode("utf-8").strip()
+    finally:
+        os.close(fd)
+    if token.lower().startswith("token "):
+        token = token[6:].strip()
+    key, sep, secret = token.partition(":")
+    if not sep or not key or not secret or any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in token):
+        raise ValueError("BIZHUB_AI_TOKEN_FILE must contain one <api_key>:<api_secret> credential")
+    return f"{key}:{secret}"
+
+
 class InstanceClient:
     def __init__(self) -> None:
         raw = os.getenv("BIZHUB_INSTANCE_URL", "").strip().rstrip("/")
@@ -131,26 +180,20 @@ class InstanceClient:
                 raise ValueError("plain HTTP is allowed only for an explicit private or loopback IP") from exc
             if not (address.is_private or address.is_loopback):
                 raise ValueError("plain HTTP is forbidden for public instance addresses")
+        port = parsed.port or (443 if parsed.scheme == "https" else 80)
         self.base = raw + "/"
-        self.username = os.getenv("BIZHUB_ADMIN_USERNAME", "").strip()
-        self.password_file = Path(os.getenv("BIZHUB_ADMIN_PASSWORD_FILE", ""))
-        self.opener = build_opener(HTTPCookieProcessor(http.cookiejar.CookieJar()))
-        self.authenticated = False
+        self.token_file = os.getenv("BIZHUB_AI_TOKEN_FILE", "").strip()
+        self.opener = build_opener(_SameOriginRedirectHandler((parsed.scheme, parsed.hostname, port)))
 
     def request(self, path: str, payload: dict[str, Any] | None = None, *, authenticate: bool = True) -> Any:
-        if not path.startswith("/api/") or "://" in path:
+        if not (path.startswith("/api/") or path == "/backup-status.json") or "://" in path:
             raise ValueError("MCP endpoint is outside the fixed BizHub API")
-        if authenticate and not self.authenticated:
-            if not self.username or not self.password_file.is_file() or self.password_file.is_symlink():
-                raise ValueError("instance username and password file must be configured outside tool arguments")
-            if os.name == "posix" and self.password_file.stat().st_mode & 0o077:
-                raise ValueError("instance password file must not be readable by group or other users")
-            password = self.password_file.read_text(encoding="utf-8").rstrip("\r\n")
-            self.request("/api/method/login", {"usr": self.username, "pwd": password}, authenticate=False)
-            self.authenticated = True
+        token = read_ai_token(self.token_file) if authenticate else None
         body = json.dumps(payload).encode() if payload is not None else None
         request = Request(urljoin(self.base, path.lstrip("/")), data=body, method="POST" if body is not None else "GET")
         request.add_header("Accept", "application/json")
+        if token is not None:
+            request.add_header("Authorization", f"token {token}")
         if body is not None:
             request.add_header("Content-Type", "application/json")
             request.add_header("X-BizHub-Request", "1")
@@ -197,6 +240,9 @@ def handle_tool_call(params: Any) -> dict[str, Any]:
         if name == "bizhub_instance_health":
             error = validate_arguments(arguments, set())
             return error or tool_result(instance_client().request("/api/health", authenticate=False))
+        if name == "bizhub_backup_status":
+            error = validate_arguments(arguments, set())
+            return error or tool_result(instance_client().request("/backup-status.json", authenticate=False))
         if name == "bizhub_resource_query":
             error = validate_arguments(arguments, {"resource", "limit"}, {"resource"})
             if error:
@@ -213,16 +259,14 @@ def handle_tool_call(params: Any) -> dict[str, Any]:
             }
             endpoint = endpoints.get(arguments["resource"])
             return tool_result(instance_client().request(endpoint)) if endpoint else error_result("unknown_resource")
-        if name in {"bizhub_action_preview", "bizhub_action_apply"}:
-            required = {"action", "data"} if name.endswith("preview") else {"action", "preview"}
+        if name == "bizhub_action_preview":
+            required = {"action", "data"}
             error = validate_arguments(arguments, required, required)
             if error:
                 return error
-            body_key = "data" if name.endswith("preview") else "preview"
-            if arguments["action"] not in ACTION_NAMES or not isinstance(arguments[body_key], dict):
+            if arguments["action"] not in ACTION_NAMES or not isinstance(arguments["data"], dict):
                 return error_result("invalid_action_input")
-            suffix = "preview" if name.endswith("preview") else "apply"
-            return tool_result(instance_client().request(f"/api/business-edits/{suffix}", {"action": arguments["action"], **arguments[body_key]}))
+            return tool_result(instance_client().request("/api/business-edits/preview", {"action": arguments["action"], **arguments["data"]}))
         return error_result("unknown_tool", requested_tool=name, allowed_tools=[tool["name"] for tool in TOOLS])
     except (KeyError, TypeError, ValueError) as exc:
         return error_result("operation_failed", detail=str(exc))

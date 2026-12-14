@@ -5,6 +5,7 @@ import argparse
 import csv
 import email
 import email.policy
+import errno
 import io
 import struct
 import zipfile
@@ -15,10 +16,13 @@ import getpass
 import hashlib
 import ipaddress
 import json
+import math
 import os
 import platform
+import pwd
 import re
 import secrets
+import stat
 import fcntl
 import sqlite3
 import gzip
@@ -123,6 +127,7 @@ def run(
     check: bool = True,
     input_text: str | None = None,
     env: dict[str, str] | None = None,
+    timeout: int | None = None,
 ) -> subprocess.CompletedProcess[str]:
     if env is None and command[:2] == ["docker", "compose"]:
         # Shell variables take precedence over --env-file. Only the approved
@@ -132,7 +137,7 @@ def run(
             if not k.startswith(("BIZHUB_", "ERPNEXT_", "COMPOSE_", "SUPERVISOR_CLIPROXY_"))
             and k not in {"SECRET_KEY", "DB_ROOT_PASSWORD", "WECHAT_GROUPS", *MODEL_KEYS}
         }
-    return subprocess.run(command, check=check, text=True, input=input_text, capture_output=True, env=env)
+    return subprocess.run(command, check=check, text=True, input=input_text, capture_output=True, env=env, timeout=timeout)
 
 
 def repository_root() -> Path:
@@ -471,6 +476,10 @@ def make_plan(args: argparse.Namespace) -> dict[str, Any]:
         raise ValueError("currency must be a three-letter uppercase code")
     if not 3 <= len(admin_username) <= 80:
         raise ValueError("administrator username must contain 3 to 80 characters")
+    if admin_username.split("@", 1)[0].strip().lower() in {
+        "bizhub-readonly", "bizhub-task", "bizhub-ingress", "bizhub-direct", "bizhub-gateway", "bizhub-ai",
+    }:
+        raise ValueError("administrator username cannot use a reserved service identity")
     try:
         ZoneInfo(args.timezone)
     except ZoneInfoNotFoundError as exc:
@@ -645,6 +654,13 @@ def ensure_directories() -> None:
         os.chmod(path, 0o750)
         if os.geteuid() == 0:
             os.chown(path, 0, 0)
+    status = DATA / "public-status"
+    status.mkdir(parents=True, exist_ok=True)
+    os.chmod(status, 0o755)
+    lock_file = status / "ctl.lock"
+    if not lock_file.exists():
+        write_secure(lock_file, b"")
+    os.chmod(lock_file, 0o644)
 
 
 def write_secure(path: Path, content: bytes) -> None:
@@ -1340,7 +1356,12 @@ def _scrub_secrets(text: str, values: list[str]) -> str:
     return cleaned
 
 
-def _run_erpnext_bootstrap(spec: dict[str, Any], *, redact: list[str]) -> dict[str, Any]:
+def _run_erpnext_bootstrap(
+    spec: dict[str, Any],
+    *,
+    redact: list[str],
+    timeout: int | None = None,
+) -> dict[str, Any]:
     bootstrap_script = repository_root() / "deploy/erpnext_bootstrap.py"
     proc = run(
         compose_cmd(
@@ -1353,6 +1374,7 @@ def _run_erpnext_bootstrap(spec: dict[str, Any], *, redact: list[str]) -> dict[s
         ),
         check=False,
         input_text=json.dumps(spec),
+        timeout=timeout,
     )
     if proc.returncode != 0:
         # Only the exception class and phase can cross the secret-bearing subprocess boundary.
@@ -1733,7 +1755,10 @@ def internal_url(container, port):
 
 def publish_access(state):
     synthetic = state.get("synthetic", False) and state["mode"] == "sample"
+    ever_live = bool(state.get("mode") == "live" or state.get("receipt") or state.get("ever_live"))
+    epoch = state.get("company_profile", {}).get("authority_epoch", 1)
     publish("access", {"expires": state.get("expires", 0) if state["mode"] == "live" else 0,
+                       "ever_live": ever_live, "authority_epoch": epoch,
                        "synthetic": synthetic, "sample_direct": synthetic and ROOT != Path("/")
                        and state["company_profile"]["profile_id"] == "qingyu-sample"
                        and state["instance"]["bind_address"] == "127.0.0.1"
@@ -1981,7 +2006,9 @@ def freeze(state):
     if (ROOT / SAMPLE_MARKER).exists():
         check_running_ids(state["image_ids"])
     # Persist restriction before the first stop, including across reboot.
-    publish("access", {"expires": 0})
+    ever_live = bool(state.get("mode") == "live" or state.get("receipt") or state.get("ever_live"))
+    epoch = state.get("company_profile", {}).get("authority_epoch", 1)
+    publish("access", {"expires": 0, "ever_live": ever_live, "authority_epoch": epoch})
     write_state({**state, "status": "restricted", "reason": "maintenance in progress", "operation": secrets.token_hex(16)})
     run(compose_cmd("stop", "-t", "130", "bizhub-edge"))
     # SIGINT is handled by Python even on older deployments where bench
@@ -2051,10 +2078,110 @@ def runtime_snapshot(stage=None):
     return inventory
 
 
+FORBIDDEN_PROFILE_KEYS = frozenset({
+    "live_books", "bizhub_live_books", "bizhub_ai_window", "ai_window", "encryption_key",
+    "backup_encryption_key", "db_name", "db_password", "db_user", "db_host", "db_port",
+    "admin_password", "root_password", "api_key", "api_secret", "secret", "secrets",
+    "secret_key", "password", "passwd", "token", "access_token", "refresh_token",
+    "private_key", "cookie", "sid", "server_script_enabled", "maintenance_mode",
+    "pause_scheduler", "mute_emails", "developer_mode",
+})
+FORBIDDEN_PROFILE_SUBSTRINGS = (
+    "apikey", "apisecret", "secret", "password", "passwd", "token", "privatekey",
+    "cookie", "encryptionkey", "livebooks", "aiwindow",
+)
+SECRET_SCAN_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("private_key", re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----")),
+    ("api_token", re.compile(r"\bsk-[A-Za-z0-9_-]{8,}\b")),
+    ("github_token", re.compile(r"\bgh[pousr]_[A-Za-z0-9_]{12,}\b")),
+    ("cloud_access_key", re.compile(r"\bAKIA[0-9A-Z]{16}\b")),
+    ("auth_header", re.compile(r"(?i)\b(?:bearer|token)\s+[A-Za-z0-9:._~+/=-]{8,}")),
+    ("session_cookie", re.compile(r"(?i)\bsid=[A-Za-z0-9._~+/=-]{8,}")),
+    ("credential_assignment", re.compile(r"(?i)(?:api[_-]?key|api[_-]?secret|password|secret[_-]?key)\s*[:=]\s*[\"']?[^\s\"',}]{4,}")),
+    ("url_credentials", re.compile(r"https?://[^/\s:@]+:[^/\s@]+@")),
+)
+
+
+def validate_profile_pack(data: Any, *, allow_null_patch: bool = False) -> dict[str, Any]:
+    if not isinstance(data, dict):
+        raise ValueError("profile pack must be a JSON object")
+    if len(json.dumps(data, ensure_ascii=False).encode("utf-8")) > 256 * 1024:
+        raise ValueError("profile pack exceeds 256 KiB")
+
+    def walk(node: Any, path: str, depth: int) -> None:
+        if depth > 12:
+            raise ValueError(f"profile pack nesting too deep at {path}")
+        if isinstance(node, dict):
+            for raw_key, item in node.items():
+                if not isinstance(raw_key, str) or not raw_key.strip() or len(raw_key) > 140:
+                    raise ValueError(f"invalid profile pack key at {path}")
+                snake_key = re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", raw_key.strip())
+                normalized = re.sub(r"[^a-z0-9]+", "_", snake_key.lower()).strip("_")
+                collapsed = re.sub(r"[^a-z0-9]+", "", raw_key.strip().lower())
+                if (
+                    raw_key.strip().lower() in FORBIDDEN_PROFILE_KEYS
+                    or normalized in FORBIDDEN_PROFILE_KEYS
+                    or any(sub in collapsed for sub in FORBIDDEN_PROFILE_SUBSTRINGS)
+                ):
+                    raise ValueError(f"forbidden secret or internal state key in profile pack: {raw_key}")
+                if any(ord(ch) < 32 or ord(ch) == 127 for ch in raw_key):
+                    raise ValueError(f"control character in profile pack key at {path}")
+                for category, pattern in SECRET_SCAN_PATTERNS:
+                    if pattern.search(raw_key):
+                        raise ValueError(f"secret material ({category}) rejected in profile pack")
+                walk(item, f"{path}.{raw_key}", depth + 1)
+        elif isinstance(node, list):
+            if len(node) > 512:
+                raise ValueError(f"profile pack list too long at {path}")
+            for idx, item in enumerate(node):
+                if item is None:
+                    raise ValueError(f"null list item not allowed in profile pack at {path}[{idx}]")
+                walk(item, f"{path}[{idx}]", depth + 1)
+        elif isinstance(node, str):
+            if any(ord(ch) < 32 and ch not in "\n\r\t" for ch in node):
+                raise ValueError(f"control character in profile pack string at {path}")
+            for category, pattern in SECRET_SCAN_PATTERNS:
+                if pattern.search(node):
+                    raise ValueError(f"secret material ({category}) rejected in profile pack")
+        elif isinstance(node, bool) or isinstance(node, int):
+            return
+        elif isinstance(node, float):
+            if not math.isfinite(node):
+                raise ValueError(f"non-finite float in profile pack at {path}")
+        elif node is None:
+            if not allow_null_patch or depth < 1:
+                raise ValueError(f"null value not allowed in profile pack at {path}")
+        else:
+            raise ValueError(f"unsupported profile pack value type at {path}")
+
+    walk(data, "profile_pack", 0)
+    custom_fields = data.get("customFormFields")
+    if custom_fields is not None:
+        if not isinstance(custom_fields, dict):
+            raise ValueError("customFormFields must be an object mapping DocType to field names")
+        for dt, fields in custom_fields.items():
+            if fields is None and allow_null_patch:
+                continue
+            if not isinstance(fields, list) or not all(
+                isinstance(f, str) and re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,139}", f) for f in fields
+            ):
+                raise ValueError(f"invalid customFormFields entry for {dt}")
+    glossary = data.get("customGlossary")
+    if glossary is not None and not (allow_null_patch and glossary is None):
+        if not isinstance(glossary, str) or len(glossary) > 4000:
+            raise ValueError("customGlossary must be a string of at most 4000 characters")
+    return data
+
+
 def parts(folder):
     result = {}
     cohort = set()
     for item in folder.iterdir():
+        if item.name == "profile_pack.json":
+            if not item.is_file() or item.is_symlink() or not item.stat().st_size:
+                raise RuntimeError("invalid profile_pack backup component")
+            validate_profile_pack(json.loads(item.read_bytes().decode("utf-8"), parse_constant=reject_json_constant))
+            continue
         m = re.fullmatch(r"([\w.-]+?)-(database|private-files|files|site_config_backup)(-enc)?\.(sql\.gz|tar|tgz|tar\.gz|json)", item.name)
         if not m or not item.is_file() or item.is_symlink() or not item.stat().st_size:
             raise RuntimeError("invalid backup component")
@@ -2109,8 +2236,10 @@ def snapshot(state, stage, window, label, *, upgrade=False, decrypt=True, rehear
     ledger = evidence(state, decrypt=decrypt, whole_database=upgrade)
     erp = stage / "erp"
     erp.mkdir()
-    owner = site_config(state).stat()
+    site_cfg_path = site_config(state)
+    owner = site_cfg_path.stat()
     os.chown(erp, owner.st_uid, owner.st_gid)
+    live_site_cfg = json.loads(site_cfg_path.read_bytes())
     run(compose_cmd("run", "-T", "--rm", "--no-deps", "-v", f"{erp}:/snapshot",
                     "--entrypoint", "bench", "erp-backend", "--site", state["instance"]["erpnext_site"],
                     "backup", "--with-files", "--ignore-backup-conf", "--backup-path", "/snapshot"))
@@ -2118,7 +2247,16 @@ def snapshot(state, stage, window, label, *, upgrade=False, decrypt=True, rehear
     saved = json.loads(config.read_bytes())
     # Keep site encryption, never the source DB login or application/API credentials.
     keep = {"encryption_key", "backup_encryption_key", "time_zone", "language", "limits", "max_file_size"}
-    config.write_bytes(canonical({k: saved[k] for k in keep if k in saved}))
+    sanitized_cfg = {k: saved[k] for k in keep if k in saved}
+    if live_site_cfg.get("bizhub_live_books") is True or saved.get("bizhub_live_books") is True:
+        sanitized_cfg["bizhub_live_books"] = True
+    config.write_bytes(canonical(sanitized_cfg))
+    raw_pack = live_site_cfg.get("bizhub_profile_pack")
+    if raw_pack is not None:
+        validated_pack = validate_profile_pack(raw_pack)
+        pack_file = erp / "profile_pack.json"
+        write_secure(pack_file, canonical(validated_pack))
+        os.chown(pack_file, owner.st_uid, owner.st_gid)
     volumes = runtime_snapshot(stage)
     meta = {"schema": 3, "label": label, "rehearsal": rehearsal, "created_at": start, "origin": target_fingerprint(),
             "operator": state["operator"], "ledger": ledger, "volumes": volumes, "company": json.loads((ETC / "company.json").read_bytes()),
@@ -2143,6 +2281,15 @@ def restore_data(stage, state, *, disaster, window=None):
             shutil.copyfile(path, target)
             os.chown(target, owner.st_uid, owner.st_gid)
             spec[key] = "/recovery/" + path.name
+        saved_pack = stage / "erp" / "profile_pack.json"
+        if saved_pack.exists():
+            if saved_pack.is_symlink() or not saved_pack.is_file():
+                raise RuntimeError("invalid profile_pack file in backup")
+            validate_profile_pack(json.loads(saved_pack.read_bytes().decode("utf-8"), parse_constant=reject_json_constant))
+            target_pack = work / "profile_pack.json"
+            shutil.copyfile(saved_pack, target_pack)
+            os.chown(target_pack, owner.st_uid, owner.st_gid)
+            spec["profile_pack"] = "/recovery/profile_pack.json"
         root = ensure_secrets_env()["DB_ROOT_PASSWORD"]
         if not disaster and (not window or closed_window(state) != window):
             raise RuntimeError("maintenance proof expired before restore")
@@ -2306,7 +2453,8 @@ def backup_instance(args):
         state["backup"] = result
         if state["mode"] == "live":
             state["expires"] = datetime.fromisoformat(meta["created_at"]).timestamp() + 86400
-            publish("access", {"expires": state["expires"]})
+            state["ever_live"] = True
+            publish_access(state)
         write_state(state)
         publish_backup(state)
         return result
@@ -2409,7 +2557,7 @@ def accept_drill(state, proof_id):
         raise RuntimeError("backup expired")
     run(["systemctl", "is-enabled", "--quiet", "bizhub-backup.timer"])
     run(["systemctl", "is-active", "--quiet", "bizhub-backup.timer"])
-    state.update(mode="live", synthetic=False, repository=point["repository"], expires=expires, receipt=proof_id)
+    state.update(mode="live", ever_live=True, synthetic=False, repository=point["repository"], expires=expires, receipt=proof_id)
 
 
 def promote_recovery(args):
@@ -2434,7 +2582,7 @@ def promote_recovery(args):
     credentials = read_env_file(ETC / "secrets.env")
     if not credentials.get("ERPNEXT_INGRESS_API_TOKEN") or not credentials.get("ERPNEXT_DIRECT_API_TOKEN"):
         provision(state)
-    state.update(status="installed", mode="live", expires=expires, gap="operator reconciled")
+    state.update(status="installed", mode="live", ever_live=True, expires=expires, gap="operator reconciled")
     if proof:  # Older recoveries have no saved receipt and stay unverified.
         state.update(receipt=proof, backup={"snapshot": state["restored_from"], "repository": state["repository"],
                      "status": "ok", "rehearsal": False, "recovery_point": state["recovery_point"]})
@@ -2449,7 +2597,7 @@ def promote_recovery(args):
     write_state(state)
     if proof:
         publish_backup(state)
-    publish("access", {"expires": expires})
+    publish_access(state)
     return {"status": "promoted", "mode": "live", "outbound_connectors": "paused"}
 
 
@@ -2572,6 +2720,14 @@ def update_instance(args):
             "company_profile_transition": transition}
 
 
+def schema_digest(state: dict[str, Any]) -> str:
+    return str(_run_erpnext_bootstrap(
+        {"action": "schema_digest", "site": state["instance"]["erpnext_site"]},
+        redact=[],
+        timeout=180,
+    )["schema"])
+
+
 def rollback_instance(args):
     current = installed()
     point = current.get("rollback_point")
@@ -2584,14 +2740,19 @@ def rollback_instance(args):
                  "rolled_back_from": current["plan_hash"]}
     candidate.pop("rollback_point")
     check_worker_support(candidate)
-    freeze(current)
-    if (evidence(current)["schema"] != point["schema"]
-            or point["images"]["erp"] != current["images"]["erp"]
-            or point["images"]["mariadb"] != current["images"]["mariadb"]):
-        raise RuntimeError("incompatible ledger; restricted for forward repair")
+    # Pre-check image compatibility, local image presence, and lightweight live schema digest BEFORE
+    # freezing so an evolved schema or missing image aborts cleanly with zero downtime.
+    if point["images"]["erp"] != current["images"]["erp"] or point["images"]["mariadb"] != current["images"]["mariadb"]:
+        raise RuntimeError("incompatible ledger images; rollback refused without downtime")
     for key, ref in point["images"].items():
-        if json.loads(run(["docker", "image", "inspect", ref]).stdout)[0]["Id"] != point["image_ids"][key]:
-            raise RuntimeError("previous program identity unavailable; restricted for forward repair")
+        inspected = run(["docker", "image", "inspect", ref], check=False, timeout=60)
+        if inspected.returncode != 0 or json.loads(inspected.stdout)[0]["Id"] != point["image_ids"][key]:
+            raise RuntimeError("previous program identity unavailable; rollback refused without downtime")
+    if schema_digest(current) != point["schema"]:
+        raise RuntimeError("incompatible ledger schema; rollback refused without downtime")
+    freeze(current)
+    if evidence(current)["schema"] != point["schema"]:
+        raise RuntimeError("incompatible ledger; restricted for forward repair")
     stop_worker(current["instance"])
     resume(candidate)
     return {"status": "rolled_back", "plan_hash": candidate["plan_hash"], "health": candidate["health"],
@@ -4278,6 +4439,371 @@ def sample_command(args: argparse.Namespace) -> dict[str, Any]:
     return export_try_bundle(args)
 
 
+BUG_REPORT_MODULES = (
+    "installer",
+    "backup_restore",
+    "opening",
+    "sales",
+    "procurement",
+    "inventory",
+    "accounting",
+    "attention",
+    "supervisor",
+    "frontend",
+    "frontend.list",
+    "frontend.form",
+    "mobile",
+    "desktop",
+    "mcp",
+)
+BUG_LOCATION_RE = re.compile(
+    r"^(?:bizhubctl|deploy|plugins|frontend|shared-frontend|backend|desktop|mobile)(?:/[A-Za-z0-9._-]+)*:\d{1,6}$"
+)
+BUG_ERROR_CLASS_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_.]{1,95}$")
+
+
+def enforce_root_env_boundary(command: str = "") -> None:
+    sample_mode = (ROOT / SAMPLE_MARKER).is_file() and not (ROOT / SAMPLE_MARKER).is_symlink()
+    if os.geteuid() != 0 and not sample_mode:
+        return
+    if any(os.environ.get(key) for key in ("DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CONFIG",
+                                           "DOCKER_CERT_PATH", "DOCKER_TLS_VERIFY")):
+        raise RuntimeError("root and sample projects require the local default Docker daemon; unset DOCKER_* environment variables")
+    if os.geteuid() == 0 and ROOT != Path("/"):
+        disposable_ci = (
+            os.getenv("GITHUB_ACTIONS") == "true"
+            and os.getenv("RUNNER_ENVIRONMENT") == "github-hosted"
+            and os.getenv("GITHUB_REPOSITORY") == PUBLIC_REPOSITORY
+        )
+        root_safe = (
+            not ROOT.is_symlink()
+            and (not ROOT.exists() or (ROOT.stat().st_uid == 0 and not (ROOT.stat().st_mode & 0o022)))
+        )
+        if not root_safe or not (sample_mode or disposable_ci):
+            raise RuntimeError("BIZHUBCTL_ROOT override is forbidden for root outside isolated sample projects")
+    if sample_mode or command != "sample":
+        os.environ["DOCKER_HOST"] = "unix:///var/run/docker.sock"
+
+
+def acquire_ctl_locks(host_run: Path = Path("/run")) -> list[Any]:
+    handles: list[Any] = []
+    candidates: list[Path] = []
+    if host_run.is_dir() and not host_run.is_symlink():
+        host_bizhub = host_run / "bizhub"
+        host_bizhub.mkdir(parents=True, exist_ok=True)
+        os.chmod(host_bizhub, 0o755)
+        candidates.extend([host_run / "bizhubctl.lock", host_bizhub / "ctl.lock"])
+    if ROOT != Path("/"):
+        scoped_run = ROOT / "run/bizhub"
+        scoped_run.mkdir(parents=True, exist_ok=True)
+        os.chmod(scoped_run, 0o755)
+        candidates.extend([ROOT / "run/bizhubctl.lock", scoped_run / "ctl.lock"])
+    status_dir = DATA / "public-status"
+    if DATA.is_dir():
+        status_dir.mkdir(parents=True, exist_ok=True)
+        os.chmod(status_dir, 0o755)
+        candidates.append(status_dir / "ctl.lock")
+    for lock_path in dict.fromkeys(candidates):
+        fd = os.open(lock_path, os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0), 0o644)
+        os.fchmod(fd, 0o644)
+        handle = os.fdopen(fd, "r+")
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        handles.append(handle)
+    return handles
+
+
+def _resolve_ai_token_target(owner: str | None, output: Path | None) -> tuple[Path, int, int]:
+    uid, gid = os.geteuid(), os.getegid()
+    if owner:
+        if not re.fullmatch(r"[a-z_][a-z0-9_-]{0,31}\$?", owner):
+            raise ValueError("invalid local username for --owner")
+        pw = pwd.getpwnam(owner)
+        home = Path(pw.pw_dir)
+        if not home.is_absolute() or home.is_symlink() or not home.is_dir():
+            raise RuntimeError("target owner home directory must be an existing non-symlink directory")
+        uid, gid = pw.pw_uid, pw.pw_gid
+        target = Path(output) if output else (home / ".config/bizhub/ai-token.secret")
+    elif output:
+        target = Path(output)
+    else:
+        target = ETC / "ai-token.secret"
+    if not target.is_absolute():
+        raise ValueError("token output path must be absolute")
+    return target, uid, gid
+
+
+def _open_pinned_parent_dir_fd(target: Path, uid: int, gid: int, *, create_missing: bool) -> int:
+    if not target.is_absolute() or len(target.parts) < 2:
+        raise ValueError("token path must be an absolute file path")
+    dir_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)
+    nofollow = getattr(os, "O_NOFOLLOW", 0)
+    dfd = os.open("/", dir_flags)
+    try:
+        for idx, part in enumerate(target.parts[1:-1]):
+            if part in ("", ".", ".."):
+                raise ValueError("token path cannot contain relative directory segments")
+            try:
+                child = os.open(part, dir_flags | nofollow, dir_fd=dfd)
+            except FileNotFoundError:
+                if not create_missing:
+                    os.close(dfd)
+                    return -1
+                os.mkdir(part, 0o700, dir_fd=dfd)
+                child = os.open(part, dir_flags | nofollow, dir_fd=dfd)
+                os.fchmod(child, 0o700)
+                if os.geteuid() == 0:
+                    os.fchown(child, uid, gid)
+            except OSError as exc:
+                if exc.errno in (errno.ELOOP, errno.ENOTDIR):
+                    st = os.stat(part, dir_fd=dfd, follow_symlinks=False)
+                    if (
+                        stat.S_ISLNK(st.st_mode)
+                        and sys.platform == "darwin"
+                        and idx == 0
+                        and part in ("var", "tmp", "etc")
+                        and st.st_uid == 0
+                    ):
+                        child = os.open(part, dir_flags, dir_fd=dfd)
+                    elif stat.S_ISLNK(st.st_mode):
+                        raise RuntimeError(f"refusing symlink in token directory path: {part}") from None
+                    else:
+                        raise RuntimeError(f"non-directory component in token path: {part}") from None
+                else:
+                    raise
+            os.close(dfd)
+            dfd = child
+        parent_stat = os.fstat(dfd)
+        if not stat.S_ISDIR(parent_stat.st_mode):
+            raise RuntimeError("token parent path is not a directory")
+        if os.geteuid() == 0 and uid != 0 and parent_stat.st_uid not in (0, uid):
+            raise RuntimeError("refusing to write AI token into directory owned by a third user")
+        return dfd
+    except Exception:
+        os.close(dfd)
+        raise
+
+
+def _write_user_token_file(target: Path, token: str, uid: int, gid: int) -> None:
+    if target.name in ("", ".", ".."):
+        raise ValueError("invalid token file name")
+    dfd = _open_pinned_parent_dir_fd(target, uid, gid, create_missing=True)
+    try:
+        try:
+            existing = os.stat(target.name, dir_fd=dfd, follow_symlinks=False)
+            if stat.S_ISLNK(existing.st_mode) or stat.S_ISDIR(existing.st_mode):
+                raise RuntimeError("refusing symlink or directory at token file path")
+        except FileNotFoundError:
+            pass
+        tmp_name = f".{target.name}.{secrets.token_hex(8)}.tmp"
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+        fd = os.open(tmp_name, flags, 0o600, dir_fd=dfd)
+        try:
+            os.fchmod(fd, 0o600)
+            if os.geteuid() == 0:
+                os.fchown(fd, uid, gid)
+            os.write(fd, (token + "\n").encode("utf-8"))
+        except Exception:
+            os.close(fd)
+            try:
+                os.unlink(tmp_name, dir_fd=dfd)
+            except FileNotFoundError:
+                pass
+            raise
+        os.close(fd)
+        os.replace(tmp_name, target.name, src_dir_fd=dfd, dst_dir_fd=dfd)
+    finally:
+        os.close(dfd)
+
+
+def _unlink_user_token_file(target: Path, uid: int, gid: int) -> bool:
+    dfd = _open_pinned_parent_dir_fd(target, uid, gid, create_missing=False)
+    if dfd < 0:
+        return False
+    try:
+        try:
+            info = os.stat(target.name, dir_fd=dfd, follow_symlinks=False)
+        except FileNotFoundError:
+            return False
+        if stat.S_ISLNK(info.st_mode) or not stat.S_ISREG(info.st_mode):
+            raise RuntimeError(f"refusing symlink or non-regular file at token path: {target}")
+        os.unlink(target.name, dir_fd=dfd)
+        return True
+    finally:
+        os.close(dfd)
+
+
+def _running_erp_boot_id() -> str:
+    if not container_running(ERP_BACKEND_CONTAINER):
+        return "__stopped__"
+    probe = run(
+        [
+            "docker", "exec", ERP_BACKEND_CONTAINER,
+            "/home/frappe/frappe-bench/env/bin/python", "-c",
+            "import sys; sys.path.insert(0, '/opt/bizhub-access'); import service_access; print(service_access._CONTAINER_BOOT_ID)",
+        ],
+        check=False,
+        timeout=15,
+    )
+    val = (probe.stdout or "").strip() if probe.returncode == 0 else ""
+    return val if val else "__stopped__"
+
+
+def ai_access_command(args: argparse.Namespace) -> dict[str, Any]:
+    state = installed()
+    site = state["instance"]["erpnext_site"]
+    sub = args.ai_access_command
+    if sub == "status":
+        return _run_erpnext_bootstrap(
+            {"action": "ai_access_status", "site": site, "expected_boot_id": _running_erp_boot_id()},
+            redact=[],
+            timeout=180,
+        )
+    if sub == "issue":
+        target, uid, gid = _resolve_ai_token_target(args.owner, args.output)
+        res = _run_erpnext_bootstrap({
+            "action": "ai_access_issue",
+            "site": site,
+            "legal_name": state["company_profile"]["legal_name"],
+        }, redact=[], timeout=180)
+        token = str(res.pop("ai_api_token", "")).strip()
+        if not re.fullmatch(r"[^:\s]+:[^:\s]+", token):
+            raise RuntimeError("bootstrap helper returned an invalid AI token")
+        _write_user_token_file(target, token, uid, gid)
+        return {"status": "issued", "user": res["user"], "token_file": str(target), "mode": "0600"}
+    if sub == "revoke":
+        res = _run_erpnext_bootstrap({"action": "ai_access_revoke", "site": site}, redact=[], timeout=180)
+        removed: list[str] = []
+        candidates: list[tuple[Path, int, int]] = [(ETC / "ai-token.secret", os.geteuid(), os.getegid())]
+        if args.owner or args.output:
+            candidates.append(_resolve_ai_token_target(args.owner, args.output))
+        seen: set[Path] = set()
+        for path, uid, gid in candidates:
+            if path in seen:
+                continue
+            seen.add(path)
+            if _unlink_user_token_file(path, uid, gid):
+                removed.append(str(path))
+        return {"status": "revoked", "user": res["user"], "removed_files": removed}
+    raise ValueError(f"unsupported ai-access command: {sub}")
+
+
+def set_profile_command(args: argparse.Namespace) -> dict[str, Any]:
+    state = installed()
+    if getattr(os, "O_NOFOLLOW", 0) == 0 and Path(args.profile_file).is_symlink():
+        raise ValueError("profile JSON must not be a symlink")
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    try:
+        fd = os.open(args.profile_file, flags)
+    except OSError as exc:
+        raise ValueError("profile JSON must be a readable regular file (not a symlink)") from exc
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            raise ValueError("profile JSON must be a regular file")
+        if info.st_size <= 0 or info.st_size > 256 * 1024:
+            raise ValueError("profile JSON size must be between 1 byte and 256 KiB")
+        chunks: list[bytes] = []
+        remaining = 256 * 1024 + 1
+        while remaining > 0:
+            chunk = os.read(fd, min(65536, remaining))
+            if not chunk:
+                break
+            chunks.append(chunk)
+            remaining -= len(chunk)
+        raw_bytes = b"".join(chunks)
+        if not raw_bytes or len(raw_bytes) > 256 * 1024:
+            raise ValueError("profile JSON size must be between 1 byte and 256 KiB")
+        raw_text = raw_bytes.decode("utf-8")
+    finally:
+        os.close(fd)
+    patch = json.loads(raw_text, parse_constant=reject_json_constant)
+    validate_profile_pack(patch, allow_null_patch=True)
+    return _run_erpnext_bootstrap({
+        "action": "set_profile",
+        "site": state["instance"]["erpnext_site"],
+        "patch": patch,
+    }, redact=[], timeout=180)
+
+
+def report_bug_scrub_categories(text: str) -> list[str]:
+    categories: list[str] = []
+    markers = private_markers()
+    folded = text.casefold()
+    for _, marker in markers.items():
+        offset = folded.find(marker["prefix"])
+        while offset >= 0:
+            candidate = folded[offset:offset + marker["length"]]
+            if hashlib.sha256(candidate.encode("utf-8")).hexdigest() == marker["sha256"]:
+                categories.append("private_marker")
+                break
+            offset = folded.find(marker["prefix"], offset + 1)
+    for category, pattern in SECRET_SCAN_PATTERNS:
+        if pattern.search(text):
+            categories.append(category)
+    for pattern, reason in (
+        (re.compile(r"(?<!\d)1[3-9]\d{9}(?!\d)"), "phone_number"),
+        (re.compile(r"(?<![0-9A-Z])[0-9A-HJ-NP-RTUWXY]{2}\d{6}[0-9A-HJ-NP-RTUWXY]{10}(?![0-9A-Z])"), "tax_id"),
+        (re.compile(r"[A-Za-z0-9._%+-]+@(?![A-Za-z0-9.-]*\.invalid\b)[A-Za-z0-9.-]+\.[A-Za-z]{2,}"), "email_address"),
+    ):
+        if pattern.search(text):
+            categories.append(reason)
+    return list(dict.fromkeys(categories))
+
+
+def report_bug_command(args: argparse.Namespace) -> dict[str, Any]:
+    if args.module not in BUG_REPORT_MODULES:
+        raise ValueError(f"unsupported module: {args.module}")
+    if not BUG_ERROR_CLASS_RE.fullmatch(args.error_class):
+        raise ValueError("error-class must be a pure exception/error identifier without message text")
+    location = args.location or "unspecified:0"
+    if args.location and (".." in args.location or not BUG_LOCATION_RE.fullmatch(args.location)):
+        raise ValueError("location must be a generic relative repository path and line number (<path>:<line>)")
+    if args.http_status is not None and not (400 <= args.http_status <= 599):
+        raise ValueError("http-status must be between 400 and 599")
+    state = current_state() or {}
+    images = state.get("images") if isinstance(state.get("images"), dict) else PINNED_IMAGES
+    image_lines = [
+        f"- `{name}`: `{images.get(name, PINNED_IMAGES[name])}`"
+        for name in ("erp", "runtime", "edge")
+    ]
+    status_line = f"- HTTP 状态码：`{args.http_status}`\n" if args.http_status is not None else ""
+    draft = (
+        f"# 通用底座故障草稿（本地人工复核后提交）\n\n"
+        f"- 公开安装器版本：`v{VERSION}`\n"
+        f"- 通用底座提交：`{CORE_SOURCE_COMMIT}`\n"
+        f"- 受影响模块：`{args.module}`\n"
+        f"- 异常类名：`{args.error_class}`\n"
+        f"- 通用代码位置：`{location}`\n"
+        f"{status_line}"
+        f"\n## 公开基础镜像摘要\n\n"
+        + "\n".join(image_lines)
+        + "\n\n## 合成数据复现步骤（请仅用虚构样本如 Example Company / RAW-MAT-01 填写）\n\n"
+        "1. 在干净通用版环境中进入对应模块页面或接口。\n"
+        "2. 使用虚构测试主档与合成金额触发该操作。\n"
+        "3. 观察到上述异常类名与代码行号（请勿粘贴真实企业名、人员、单号、金额或令牌）。\n"
+    )
+    findings = report_bug_scrub_categories(draft)
+    if findings:
+        raise ValueError("bug draft blocked by sensitive categories: " + ", ".join(findings))
+    drafts_dir = DATA / "bug-drafts"
+    drafts_dir.mkdir(parents=True, exist_ok=True)
+    os.chmod(drafts_dir, 0o750)
+    if os.geteuid() == 0:
+        os.chown(drafts_dir, 0, 0)
+    stamp = datetime.now(UTC).strftime("%Y%m%d-%H%M%S")
+    slug = args.module.replace(".", "-")
+    draft_path = drafts_dir / f"{stamp}-{slug}-{secrets.token_hex(3)}.md"
+    write_secure(draft_path, draft.encode("utf-8"))
+    return {
+        "status": "draft_created",
+        "path": str(draft_path),
+        "module": args.module,
+        "error_class": args.error_class,
+        "location": location,
+        "network_used": False,
+    }
+
+
 def parser() -> argparse.ArgumentParser:
     root = argparse.ArgumentParser(prog="bizhubctl", description="BizHub single-instance ERPNext + Generic BOS installer")
     root.add_argument("--version", action="version", version=VERSION)
@@ -4337,6 +4863,22 @@ def parser() -> argparse.ArgumentParser:
     uninstall_parser = commands.add_parser("uninstall")
     uninstall_parser.add_argument("--retain-data", action="store_true", default=True)
     uninstall_parser.add_argument("--approve")
+    ai_access = commands.add_parser("ai-access", help="manage dedicated bizhub-ai token without administrator password")
+    ai_access_sub = ai_access.add_subparsers(dest="ai_access_command", required=True)
+    ai_issue = ai_access_sub.add_parser("issue")
+    ai_issue.add_argument("--owner", help="local OS username to own ~/.config/bizhub/ai-token.secret (0600)")
+    ai_issue.add_argument("--output", type=Path, help="explicit absolute path for the 0600 token file")
+    ai_revoke = ai_access_sub.add_parser("revoke")
+    ai_revoke.add_argument("--owner", help="also remove ~/.config/bizhub/ai-token.secret for this OS user")
+    ai_revoke.add_argument("--output", type=Path, help="also remove this explicit token file")
+    ai_access_sub.add_parser("status")
+    set_profile = commands.add_parser("set-profile", help="validate and incrementally merge pure-data bizhub_profile_pack")
+    set_profile.add_argument("profile_file", type=Path)
+    report_bug = commands.add_parser("report-bug", help="generate a pure-whitelist offline Markdown bug draft")
+    report_bug.add_argument("--module", choices=BUG_REPORT_MODULES, required=True)
+    report_bug.add_argument("--error-class", required=True)
+    report_bug.add_argument("--location", help="generic relative source path and line (<path>:<line>)")
+    report_bug.add_argument("--http-status", type=int)
     sample = commands.add_parser("sample", help="fictional sample packs: verify, isolated init, public try bundle")
     sample_commands = sample.add_subparsers(dest="sample_command", required=True)
     verify_pack = sample_commands.add_parser("verify-pack")
@@ -4364,17 +4906,15 @@ def parser() -> argparse.ArgumentParser:
 
 def main() -> None:
     args = parser().parse_args()
+    locks: list[Any] = []
     try:
-        if (ROOT / SAMPLE_MARKER).exists():
-            if any(os.environ.get(key) for key in ("DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CONFIG")):
-                raise RuntimeError("sample projects require the local default Docker daemon")
-            os.environ["DOCKER_HOST"] = "unix:///var/run/docker.sock"
-        if args.command in ("install", "update", "rollback", "backup", "restore", "restart", "uninstall"):
+        enforce_root_env_boundary(args.command)
+        if args.command in ("install", "update", "rollback", "backup", "restore", "restart", "uninstall",
+                            "ai-access", "set-profile", "report-bug"):
             if os.geteuid() != 0:
                 raise RuntimeError("root required")
             os.umask(0o077)
-            lock = Path("/run/bizhubctl.lock").open("a")
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            locks = acquire_ctl_locks()
         if args.command == "preflight":
             result = preflight_result()
         elif args.command == "plan":
@@ -4410,6 +4950,12 @@ def main() -> None:
             result = update_instance(args)
         elif args.command == "rollback":
             result = rollback_instance(args)
+        elif args.command == "ai-access":
+            result = ai_access_command(args)
+        elif args.command == "set-profile":
+            result = set_profile_command(args)
+        elif args.command == "report-bug":
+            result = report_bug_command(args)
         elif args.command == "sample":
             result = sample_command(args)
         else:

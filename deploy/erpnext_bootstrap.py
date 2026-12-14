@@ -10,12 +10,14 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import re
 import secrets
 import string
 import subprocess
 import sys
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -267,6 +269,271 @@ READONLY_VIEWER_ROLES = (
     ("BizHub 只读查询", 1),
 )
 
+AI_MAINTENANCE_ROLE = "BizHub AI 维护"
+AI_MAINTENANCE_USER_ROLES = (
+    "BizHub 只读查询",
+    AI_MAINTENANCE_ROLE,
+    "Sales Manager",
+    "Purchase Manager",
+    "Stock Manager",
+    "Accounts Manager",
+    "Item Manager",
+    "Sales Master Manager",
+    "Purchase Master Manager",
+)
+AI_MAINTENANCE_GRANTS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("Custom Field", ("read", "write", "create", "delete", "export", "print")),
+    ("Property Setter", ("read", "write", "create", "delete", "export", "print")),
+    ("Print Format", ("read", "write", "create", "delete", "export", "print")),
+    ("Workflow", ("read", "write", "create", "delete", "export")),
+    ("Workflow State", ("read", "write", "create", "delete")),
+    ("Workflow Action Master", ("read", "write", "create", "delete")),
+    ("Translation", ("read", "write", "create", "delete", "export")),
+    ("Data Import", ("read", "write", "create", "delete", "export", "import")),
+    ("Data Import Log", ("read", "export")),
+    ("Client Script", ("read", "write", "create", "delete", "export")),
+    ("File", ("read", "write", "create", "delete")),
+    ("Company", ("read", "write")),
+    ("Selling Settings", ("read", "write")),
+    ("Buying Settings", ("read", "write")),
+    ("Stock Settings", ("read", "write")),
+    ("Accounts Settings", ("read", "write")),
+    ("Tax Category", ("read", "write", "create", "delete")),
+    ("Sales Taxes and Charges Template", ("read", "write", "create", "delete")),
+    ("Purchase Taxes and Charges Template", ("read", "write", "create", "delete")),
+)
+RESERVED_SERVICE_SLUGS = frozenset({
+    "bizhub-readonly", "bizhub-task", "bizhub-ingress", "bizhub-direct", "bizhub-gateway", "bizhub-ai",
+})
+FORBIDDEN_PROFILE_KEYS = frozenset({
+    "live_books", "bizhub_live_books", "bizhub_ai_window", "ai_window", "encryption_key",
+    "backup_encryption_key", "db_name", "db_password", "db_user", "db_host", "db_port",
+    "admin_password", "root_password", "api_key", "api_secret", "secret", "secrets",
+    "secret_key", "password", "passwd", "token", "access_token", "refresh_token",
+    "private_key", "cookie", "sid", "server_script_enabled", "maintenance_mode",
+    "pause_scheduler", "mute_emails", "developer_mode",
+})
+FORBIDDEN_PROFILE_SUBSTRINGS = (
+    "apikey", "apisecret", "secret", "password", "passwd", "token", "privatekey",
+    "cookie", "encryptionkey", "livebooks", "aiwindow",
+)
+PROFILE_SECRET_PATTERNS = (
+    re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----"),
+    re.compile(r"\bsk-[A-Za-z0-9_-]{8,}\b"),
+    re.compile(r"\bgh[pousr]_[A-Za-z0-9_]{12,}\b"),
+    re.compile(r"\bAKIA[0-9A-Z]{16}\b"),
+    re.compile(r"(?i)\b(?:bearer|token)\s+[A-Za-z0-9:._~+/=-]{8,}"),
+    re.compile(r"(?i)\bsid=[A-Za-z0-9._~+/=-]{8,}"),
+    re.compile(r"https?://[^/\s:@]+:[^/\s@]+@"),
+)
+
+
+def validate_profile_pack(data: object, *, allow_null_patch: bool = False) -> dict[str, object]:
+    if not isinstance(data, dict):
+        raise ValueError("profile pack must be a JSON object")
+    encoded = json.dumps(data, ensure_ascii=False)
+    if len(encoded.encode("utf-8")) > 256 * 1024:
+        raise ValueError("profile pack exceeds 256 KiB")
+
+    def walk(node: object, path: str, depth: int) -> None:
+        if depth > 12:
+            raise ValueError(f"profile pack nesting too deep at {path}")
+        if isinstance(node, dict):
+            for raw_key, item in node.items():
+                if not isinstance(raw_key, str) or not raw_key.strip() or len(raw_key) > 140:
+                    raise ValueError(f"invalid profile pack key at {path}")
+                snake_key = re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", raw_key.strip())
+                normalized = re.sub(r"[^a-z0-9]+", "_", snake_key.lower()).strip("_")
+                collapsed = re.sub(r"[^a-z0-9]+", "", raw_key.strip().lower())
+                if (
+                    raw_key.strip().lower() in FORBIDDEN_PROFILE_KEYS
+                    or normalized in FORBIDDEN_PROFILE_KEYS
+                    or any(sub in collapsed for sub in FORBIDDEN_PROFILE_SUBSTRINGS)
+                ):
+                    raise ValueError(f"forbidden secret or internal state key in profile pack: {raw_key}")
+                if any(ord(ch) < 32 or ord(ch) == 127 for ch in raw_key):
+                    raise ValueError(f"control character in profile pack key at {path}")
+                for pattern in PROFILE_SECRET_PATTERNS:
+                    if pattern.search(raw_key):
+                        raise ValueError(f"secret material rejected in profile pack at {path}")
+                walk(item, f"{path}.{raw_key}", depth + 1)
+        elif isinstance(node, list):
+            if len(node) > 512:
+                raise ValueError(f"profile pack list too long at {path}")
+            for idx, item in enumerate(node):
+                if item is None:
+                    raise ValueError(f"null list item not allowed in profile pack at {path}[{idx}]")
+                walk(item, f"{path}[{idx}]", depth + 1)
+        elif isinstance(node, str):
+            if any(ord(ch) < 32 and ch not in "\n\r\t" for ch in node):
+                raise ValueError(f"control character in profile pack string at {path}")
+            for pattern in PROFILE_SECRET_PATTERNS:
+                if pattern.search(node):
+                    raise ValueError(f"secret material rejected in profile pack at {path}")
+        elif isinstance(node, bool) or isinstance(node, int):
+            return
+        elif isinstance(node, float):
+            if not math.isfinite(node):
+                raise ValueError(f"non-finite float in profile pack at {path}")
+        elif node is None:
+            if not allow_null_patch or depth < 1:
+                raise ValueError(f"null value not allowed in profile pack at {path}")
+        else:
+            raise ValueError(f"unsupported profile pack type at {path}")
+
+    walk(data, "profile_pack", 0)
+    custom_fields = data.get("customFormFields")
+    if custom_fields is not None:
+        if not isinstance(custom_fields, dict):
+            raise ValueError("customFormFields must be an object mapping DocType to field names")
+        for dt, fields in custom_fields.items():
+            if fields is None and allow_null_patch:
+                continue
+            if not isinstance(fields, list) or not all(
+                isinstance(f, str) and re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,139}", f) for f in fields
+            ):
+                raise ValueError(f"invalid customFormFields entry for {dt}")
+    glossary = data.get("customGlossary")
+    if glossary is not None and not (allow_null_patch and glossary is None):
+        if not isinstance(glossary, str) or len(glossary) > 4000:
+            raise ValueError("customGlossary must be a string of at most 4000 characters")
+    return data
+
+
+def _merge_profile_dict(base: dict[str, object], patch: dict[str, object]) -> dict[str, object]:
+    merged = dict(base)
+    for key, value in patch.items():
+        if value is None:
+            merged.pop(key, None)
+        elif isinstance(value, dict) and isinstance(merged.get(key), dict):
+            merged[key] = _merge_profile_dict(merged[key], value)  # type: ignore[arg-type]
+        else:
+            merged[key] = value
+    return merged
+
+
+def merge_profile_pack(existing: object, patch: dict[str, object]) -> dict[str, object]:
+    validate_profile_pack(patch, allow_null_patch=True)
+    base = dict(validate_profile_pack(existing)) if isinstance(existing, dict) else {}
+    return validate_profile_pack(_merge_profile_dict(base, patch))
+
+
+def _clear_ai_web_sessions_and_password(frappe, ai_email: str) -> None:
+    from frappe.utils.password import remove_encrypted_password
+
+    remove_encrypted_password("User", ai_email, fieldname="password")
+    try:
+        from frappe.sessions import clear_sessions
+    except ImportError:
+        clear_sessions = None
+    if callable(clear_sessions):
+        clear_sessions(user=ai_email)
+    elif hasattr(frappe, "db") and callable(getattr(frappe.db, "sql", None)):
+        frappe.db.sql("DELETE FROM `tabSessions` WHERE user = %s", (ai_email,))
+
+
+def _delete_window_lease_strict(frappe, site: str) -> None:
+    key = f"bizhub:ai_window:{site}"
+    gen_key = f"bizhub:ai_window_gen:{site}"
+    cache = getattr(frappe, "cache", None)
+    if cache is None:
+        return
+    if callable(getattr(cache, "ping", None)):
+        cache.ping()
+    if callable(getattr(cache, "set_value", None)):
+        cache.set_value(gen_key, secrets.token_hex(8))
+    if callable(getattr(cache, "make_key", None)) and callable(getattr(cache, "delete", None)):
+        cache.delete(cache.make_key(key))
+    if callable(getattr(cache, "delete_value", None)):
+        cache.delete_value(key)
+    if callable(getattr(cache, "get_value", None)) and cache.get_value(key) is not None:
+        raise RuntimeError("failed to clear AI maintenance window lease")
+
+
+def _provision_ai_maintenance_account(frappe, site: str, company: str | None, *, action: str = "provision") -> None:
+    """Provision bizhub-ai@<site> outside the zero-write service-account loop. Never grant System Manager."""
+    from frappe.permissions import add_permission, update_permission_property
+    from frappe.utils.password import remove_encrypted_password
+
+    ai_email = f"bizhub-ai@{site}"
+    if action == "rekey":
+        # Preserve Has Role / User Permission / Custom DocPerm digests during recovery verification;
+        # only clear any external AI API credentials, interactive sessions, and transient window lease.
+        if frappe.db.exists("User", ai_email):
+            roles = {row.role for row in frappe.get_doc("User", ai_email).roles}
+            if "System Manager" in roles or "BizHub 所有者" in roles:
+                raise RuntimeError("AI maintenance account must never hold owner or System Manager roles")
+            frappe.db.set_value("User", ai_email, "api_key", None, update_modified=False)
+            remove_encrypted_password("User", ai_email, fieldname="api_secret")
+            _clear_ai_web_sessions_and_password(frappe, ai_email)
+            frappe.clear_cache(user=ai_email)
+        _delete_window_lease_strict(frappe, site)
+        return
+
+    if not company:
+        raise RuntimeError("company is required to provision AI maintenance account")
+    if not frappe.db.exists("Role", AI_MAINTENANCE_ROLE):
+        frappe.get_doc({"doctype": "Role", "role_name": AI_MAINTENANCE_ROLE, "desk_access": 1}).insert()
+    for table, ptypes in AI_MAINTENANCE_GRANTS:
+        if not frappe.db.exists("DocType", table):
+            continue
+        if not frappe.db.exists("Custom DocPerm", {"parent": table, "role": AI_MAINTENANCE_ROLE, "permlevel": 0, "if_owner": 0}):
+            add_permission(table, AI_MAINTENANCE_ROLE)
+        for ptype in ptypes:
+            if not frappe.db.get_value("Custom DocPerm", {"parent": table, "role": AI_MAINTENANCE_ROLE, "permlevel": 0, "if_owner": 0}, ptype):
+                update_permission_property(table, AI_MAINTENANCE_ROLE, 0, ptype, 1)
+
+    wanted_roles = [role for role in AI_MAINTENANCE_USER_ROLES if frappe.db.exists("Role", role)]
+    if AI_MAINTENANCE_ROLE not in wanted_roles or "BizHub 只读查询" not in wanted_roles:
+        raise RuntimeError("missing required AI maintenance or read-only viewer role")
+    if not frappe.db.exists("User", ai_email):
+        frappe.get_doc({
+            "doctype": "User",
+            "email": ai_email,
+            "first_name": "bizhub-ai",
+            "username": "bizhub-ai",
+            "user_type": "System User",
+            "enabled": 1,
+            "send_welcome_email": 0,
+            "roles": [{"role": role} for role in wanted_roles],
+        }).insert()
+    else:
+        ai_doc = frappe.get_doc("User", ai_email)
+        current_roles = {row.role for row in ai_doc.roles}
+        if "System Manager" in current_roles or "BizHub 所有者" in current_roles:
+            raise RuntimeError("reserved AI maintenance identity conflicts with an existing administrator account")
+        if AI_MAINTENANCE_ROLE not in current_roles:
+            raise RuntimeError("reserved AI maintenance identity conflicts with a pre-existing user account")
+        if not ai_doc.enabled or current_roles != set(wanted_roles):
+            ai_doc.enabled = 1
+            ai_doc.user_type = "System User"
+            ai_doc.set("roles", [{"role": role} for role in wanted_roles])
+            ai_doc.save()
+    _clear_ai_web_sessions_and_password(frappe, ai_email)
+
+    if not frappe.db.exists("User Permission", {"user": ai_email, "allow": "Company", "for_value": company}):
+        for stale in frappe.get_all("User Permission", filters={"user": ai_email, "allow": "Company"}, pluck="name"):
+            frappe.delete_doc("User Permission", stale, force=True)
+        frappe.get_doc({
+            "doctype": "User Permission",
+            "user": ai_email,
+            "allow": "Company",
+            "for_value": company,
+            "apply_to_all_doctypes": 1,
+        }).insert()
+    frappe.clear_cache(user=ai_email)
+
+    verified = frappe.get_doc("User", ai_email)
+    verified_roles = {row.role for row in verified.roles}
+    if not verified.enabled or "System Manager" in verified_roles or verified_roles != set(wanted_roles):
+        raise RuntimeError("AI maintenance role boundary check failed")
+    permitted = frappe.get_all("User Permission", filters={"user": ai_email, "allow": "Company"},
+                               fields=["for_value", "apply_to_all_doctypes"])
+    if len(permitted) != 1 or not permitted[0].apply_to_all_doctypes or permitted[0].for_value != company:
+        raise RuntimeError("missing exclusive company restriction for AI maintenance account")
+    if frappe.has_permission("User", "write", user=ai_email) or frappe.has_permission("System Settings", "write", user=ai_email):
+        raise RuntimeError("AI maintenance account unexpectedly gained system administration write access")
+
 
 def service_accounts(spec, *, provision):
     import frappe
@@ -276,7 +543,7 @@ def service_accounts(spec, *, provision):
     from service_access import READABLE
 
     site = spec["site"]
-    read_site_db_name(site)
+    read_site_db_name(site, sites_dir=SITES_DIR)
     os.chdir(SITES_DIR)
     frappe.init(site=site)
     frappe.connect()
@@ -399,6 +666,7 @@ def service_accounts(spec, *, provision):
                 if any(frappe.has_permission(table, action, user=readonly_email) for action in write_actions):
                     raise RuntimeError("service account has business write authority")
         if provision:
+            _provision_ai_maintenance_account(frappe, site, spec.get("legal_name"), action=spec.get("action") or "provision")
             frappe.db.commit()
         return result
     finally:
@@ -411,7 +679,7 @@ def evidence(spec):
     from frappe.utils.password import get_decrypted_password
 
     site = spec["site"]
-    read_site_db_name(site)
+    read_site_db_name(site, sites_dir=SITES_DIR)
     os.chdir(SITES_DIR)
     frappe.init(site=site)
     frappe.connect()
@@ -491,17 +759,45 @@ def evidence(spec):
         frappe.destroy()
 
 
+def schema_digest(spec: dict[str, object]) -> dict[str, str]:
+    import frappe
+
+    site = str(spec["site"])
+    read_site_db_name(site, sites_dir=SITES_DIR)
+    os.chdir(SITES_DIR)
+    frappe.init(site=site)
+    frappe.connect()
+    try:
+        columns = frappe.db.sql(
+            "SELECT TABLE_NAME,COLUMN_NAME,COLUMN_TYPE,IS_NULLABLE,COLUMN_DEFAULT "
+            "FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() "
+            "ORDER BY TABLE_NAME,ORDINAL_POSITION"
+        )
+        if not columns:
+            raise RuntimeError("cannot verify schema")
+        return {"site": site, "schema": hashlib.sha256(json.dumps(columns, default=str).encode()).hexdigest()}
+    finally:
+        frappe.destroy()
+
+
 def recover(spec):
     import frappe
     from frappe.commands.site import restore
+    from frappe.installer import update_site_config
 
     site = spec["site"]
-    read_site_db_name(site)
+    read_site_db_name(site, sites_dir=SITES_DIR)
     os.chdir(SITES_DIR)
     config = SITES_DIR / site / "site_config.json"
     saved = json.loads(Path(spec["config"]).read_text())
     if not saved.get("encryption_key"):
         raise RuntimeError("missing site encryption key")
+    profile_pack = None
+    if spec.get("profile_pack"):
+        pack_path = Path(spec["profile_pack"])
+        if pack_path.is_symlink() or not pack_path.is_file():
+            raise RuntimeError("invalid profile_pack recovery file")
+        profile_pack = validate_profile_pack(json.loads(pack_path.read_text(encoding="utf-8")))
     args = [spec["db"], "--db-root-username", "root", "--db-root-password", spec["db_root_password"],
             "--with-public-files", spec["public"], "--with-private-files", spec["private"]]
     if spec["db"].endswith("-enc.sql.gz"):
@@ -509,12 +805,130 @@ def recover(spec):
     restore.main(args=args, obj=frappe._dict(sites=[site], force=False, verbose=False, profile=False),
                  standalone_mode=False)
     credentials = json.loads(config.read_text())
+    credentials.pop("bizhub_ai_window", None)
+    credentials.pop("bizhub_profile_pack", None)
     credentials.update(saved)
+    if saved.get("bizhub_live_books") is True or credentials.get("bizhub_live_books") is True:
+        credentials["bizhub_live_books"] = True
+    else:
+        credentials.pop("bizhub_live_books", None)
     credentials.update(maintenance_mode=1, server_script_enabled=0)
     if spec["disaster"]:
         credentials.update(mute_emails=1, pause_scheduler=1)
     config.write_text(json.dumps(credentials))
+    frappe.init(site=site)
+    try:
+        if profile_pack is not None:
+            update_site_config("bizhub_profile_pack", profile_pack, site_config_path=str(config))
+        frappe.connect()
+        _delete_window_lease_strict(frappe, site)
+    finally:
+        frappe.destroy()
     return {"status": "ok"}
+
+
+def manage_ai_access(spec: dict[str, object]) -> dict[str, object]:
+    import frappe
+    from frappe.utils.password import get_decrypted_password, remove_encrypted_password, set_encrypted_password
+    from service_access import _current_authority_epoch, has_access
+
+    site = str(spec["site"])
+    action = spec["action"]
+    read_site_db_name(site, sites_dir=SITES_DIR)
+    os.chdir(SITES_DIR)
+    frappe.init(site=site)
+    frappe.connect()
+    try:
+        ai_email = f"bizhub-ai@{site}"
+        if action == "ai_access_issue":
+            _provision_ai_maintenance_account(frappe, site, str(spec["legal_name"]), action="provision")
+            api_key = str(frappe.db.get_value("User", ai_email, "api_key") or "").strip()
+            if not api_key:
+                api_key = frappe.generate_hash(length=15)
+                frappe.db.set_value("User", ai_email, "api_key", api_key, update_modified=False)
+            api_secret = secrets.token_hex(24)
+            set_encrypted_password("User", ai_email, api_secret, fieldname="api_secret")
+            frappe.clear_cache(user=ai_email)
+            frappe.db.commit()
+            return {"status": "ok", "user": ai_email, "ai_api_token": f"{api_key}:{api_secret}"}
+        if action == "ai_access_revoke":
+            if frappe.db.exists("User", ai_email):
+                frappe.db.set_value("User", ai_email, "api_key", None, update_modified=False)
+                remove_encrypted_password("User", ai_email, fieldname="api_secret")
+                _clear_ai_web_sessions_and_password(frappe, ai_email)
+                frappe.clear_cache(user=ai_email)
+            _delete_window_lease_strict(frappe, site)
+            frappe.db.commit()
+            return {"status": "revoked", "user": ai_email}
+        if action == "ai_access_status":
+            exists = bool(frappe.db.exists("User", ai_email))
+            api_key = str(frappe.db.get_value("User", ai_email, "api_key") or "").strip() if exists else ""
+            has_secret = bool(api_key and get_decrypted_password("User", ai_email, fieldname="api_secret", raise_exception=False))
+            lease = frappe.cache.get_value(f"bizhub:ai_window:{site}")
+            gen_now = frappe.cache.get_value(f"bizhub:ai_window_gen:{site}") or 0
+            expires_at = lease.get("expires_at") if isinstance(lease, dict) else None
+            expected_boot_id = spec.get("expected_boot_id")
+            boot_ok = (
+                expected_boot_id is None
+                or (expected_boot_id != "__stopped__" and isinstance(lease, dict)
+                    and lease.get("container_boot_id") == expected_boot_id)
+            )
+            window_open = bool(
+                has_access()
+                and boot_ok
+                and isinstance(lease, dict)
+                and lease.get("site") == site
+                and lease.get("authority_epoch") == _current_authority_epoch()
+                and lease.get("gen", 0) == gen_now
+                and type(expires_at) in (int, float)
+                and math.isfinite(expires_at)
+                and time.time() < expires_at
+            )
+            return {
+                "status": "ok",
+                "user": ai_email,
+                "account_present": exists,
+                "has_api_key": has_secret,
+                "window_open": window_open,
+                "window_expires_at": expires_at if window_open else None,
+                "live_books": bool(frappe.conf.get("bizhub_live_books")),
+            }
+        raise ValueError(f"unsupported ai_access action: {action}")
+    finally:
+        frappe.destroy()
+
+
+def update_profile_pack(spec: dict[str, object]) -> dict[str, object]:
+    import frappe
+    from frappe.installer import update_site_config
+
+    site = str(spec["site"])
+    read_site_db_name(site, sites_dir=SITES_DIR)
+    os.chdir(SITES_DIR)
+    config_path = SITES_DIR / site / "site_config.json"
+    frappe.init(site=site)
+    try:
+        before = json.loads(config_path.read_text(encoding="utf-8"))
+        live_before = before.get("bizhub_live_books")
+        patch = spec.get("patch")
+        if not isinstance(patch, dict):
+            raise ValueError("profile patch must be a JSON object")
+        merged = merge_profile_pack(before.get("bizhub_profile_pack"), patch)
+        update_site_config("bizhub_profile_pack", merged, site_config_path=str(config_path))
+        after = json.loads(config_path.read_text(encoding="utf-8"))
+        if live_before is True and after.get("bizhub_live_books") is not True:
+            update_site_config("bizhub_live_books", True, site_config_path=str(config_path))
+            after = json.loads(config_path.read_text(encoding="utf-8"))
+        if after.get("bizhub_live_books") != live_before or after.get("bizhub_profile_pack") != merged:
+            raise RuntimeError("profile pack writeback verification failed")
+        frappe.connect()
+        frappe.clear_cache()
+    finally:
+        frappe.destroy()
+    digest = hashlib.sha256(
+        json.dumps(merged, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+    return {"status": "updated", "site": site, "keys": sorted(merged.keys()), "profile_sha256": digest}
 
 
 def create_site_in_process(site: str, db_root_password: str, admin_password: str) -> None:
@@ -650,6 +1064,8 @@ try:
 
     # Ensure custom admin username (e.g. 'admin') can log in via /api/method/login
     admin_user = payload["admin_username"]
+    if admin_user.split("@", 1)[0].strip().lower() in {"bizhub-readonly", "bizhub-task", "bizhub-ingress", "bizhub-direct", "bizhub-gateway", "bizhub-ai"}:
+        raise RuntimeError("administrator username cannot use a reserved service identity")
     if admin_user.lower() != "administrator":
         admin_email = admin_user if "@" in admin_user else f"{admin_user}@{site}"
         desired_roles = (
@@ -766,11 +1182,17 @@ def main() -> int:
         result = service_accounts(spec, provision=False)
     elif spec.get("action") == "evidence":
         result = evidence(spec)
+    elif spec.get("action") == "schema_digest":
+        result = schema_digest(spec)
     elif spec.get("action") == "new_target":
         create_site_in_process(spec["site"], spec["db_root_password"], secrets.token_urlsafe(48))
         result = {"status": "ok"}
     elif spec.get("action") == "recover":
         result = recover(spec)
+    elif spec.get("action") in ("ai_access_issue", "ai_access_revoke", "ai_access_status"):
+        result = manage_ai_access(spec)
+    elif spec.get("action") == "set_profile":
+        result = update_profile_pack(spec)
     elif spec.get("action") in ("ensure_readonly_db_user", "provision", "rekey"):
         db_root_password = spec.get("db_root_password") or ""
         result = ensure_readonly_db_user(

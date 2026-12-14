@@ -4,7 +4,7 @@
       "command": "python3",
       "args": ["./scripts/bizhub_mcp.py"],
       "cwd": ".",
-      "env_vars": ["BIZHUB_INSTANCE_URL", "BIZHUB_ADMIN_USERNAME", "BIZHUB_ADMIN_PASSWORD_FILE"]
+      "env_vars": ["BIZHUB_INSTANCE_URL", "BIZHUB_AI_TOKEN_FILE"]
     }
   }
 }

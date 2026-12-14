@@ -32,6 +32,12 @@ services:
     restart: unless-stopped
     mem_limit: 256m
     pids_limit: 128
+    command:
+      - redis-server
+      - --save
+      - ""
+      - --appendonly
+      - "no"
 
   redis-queue:
     image: ${BIZHUB_REDIS_IMAGE}

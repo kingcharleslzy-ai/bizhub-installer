@@ -4,10 +4,12 @@ import hashlib
 import importlib.machinery
 import importlib.util
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
@@ -121,6 +123,7 @@ def test_cli_has_only_bounded_lifecycle_commands():
     assert set(choices) == {
         "preflight", "plan", "install", "verify", "status", "backup",
         "restore", "update", "rollback", "restart", "uninstall", "sample",
+        "ai-access", "set-profile", "report-bug",
     }
     assert "purge" not in choices
 
@@ -258,6 +261,7 @@ def test_duty_render_and_health(duty_site, monkeypatch, tmp_path):
     default = render()
     assert "generic-worker" not in default
     assert "cloud-duty" not in default and "ports" not in default["db"]
+    assert default["redis-cache"]["command"] == ["redis-server", "--save", "", "--appendonly", "no"]
     assert default["bizhub-runtime"]["environment"]["BIZHUB_CLOUD_DUTY_DESK_ENABLED"] == "0"
     for track in ("agno_api",):
         plan["instance"]["cloud_duty"] = track
@@ -929,3 +933,615 @@ def test_service_and_readonly_accounts_never_get_ledger_write_roles():
     assert 'if not doc.enabled or {row.role for row in doc.roles} != {role}:' in source
     assert source.count("BizHub 页面写账") == 1 and "BizHub Ledger Writer" not in source
     assert "页面写账" not in (ROOT / "deploy/service_access.py").read_text(encoding="utf-8")
+
+
+def test_rollback_prechecks_schema_and_images_before_freeze(monkeypatch):
+    cli = load_cli()
+    point = {
+        "plan_hash": "1" * 64,
+        "source": {"commit": "a" * 40, "core_source_commit": cli.CORE_SOURCE_COMMIT},
+        "images": dict(cli.PINNED_IMAGES),
+        "image_ids": {k: f"sha256:{i}" * 1 for i, k in enumerate(cli.PINNED_IMAGES, 1)},
+        "image_bundles": {},
+        "instance": {"erpnext_site": "example.test", "worker": "off", "cloud_duty": "off"},
+        "deployment": "d" * 64,
+        "schema": "schema-v1",
+    }
+    state = {
+        "status": "installed",
+        "plan_hash": "2" * 64,
+        "images": dict(cli.PINNED_IMAGES),
+        "image_ids": dict(point["image_ids"]),
+        "image_bundles": {},
+        "instance": dict(point["instance"]),
+        "company_profile": {"legal_name": "Example", "currency": "CNY"},
+        "rollback_point": point,
+    }
+    monkeypatch.setattr(cli, "installed", lambda: dict(state))
+    monkeypatch.setattr(cli, "check_worker_support", lambda _plan: None)
+    frozen = []
+    monkeypatch.setattr(cli, "freeze", lambda _s: frozen.append(True))
+
+    # 1) Evolved schema must abort BEFORE freeze (zero downtime, not restricted) via lightweight schema_digest.
+    monkeypatch.setattr(
+        cli,
+        "run",
+        lambda args, check=True, **kw: SimpleNamespace(
+            returncode=0, stdout=json.dumps([{"Id": point["image_ids"][next(k for k, r in point["images"].items() if r == args[3])]}]),
+        ),
+    )
+    evidence_calls = []
+    monkeypatch.setattr(cli, "evidence", lambda _s, decrypt=True, **kw: evidence_calls.append(True) or {"schema": "schema-v2-custom-field"})
+    monkeypatch.setattr(cli, "schema_digest", lambda _s: "schema-v2-custom-field")
+    args = SimpleNamespace(approve=f"rollback:{state['plan_hash']}")
+    with pytest.raises(RuntimeError, match="without downtime"):
+        cli.rollback_instance(args)
+    assert frozen == [] and evidence_calls == []
+
+    # 2) Missing local Docker image must also abort BEFORE freeze.
+    monkeypatch.setattr(cli, "run", lambda args, check=True, **kw: SimpleNamespace(returncode=1, stdout=""))
+    with pytest.raises(RuntimeError, match="without downtime"):
+        cli.rollback_instance(args)
+    assert frozen == []
+
+
+def test_profile_pack_validation_backup_and_recover_writeback(monkeypatch, tmp_path):
+    cli = load_cli()
+    monkeypatch.syspath_prepend(str(ROOT / "deploy"))
+    import erpnext_bootstrap as bootstrap
+
+    valid = {
+        "customFormFields": {"Item": ["custom_drawing_no", "custom_finish"]},
+        "customGlossary": "通用术语示例说明",
+    }
+    assert cli.validate_profile_pack(valid) == valid
+    for bad in (
+        {"live_books": True},
+        {"liveBooks": True},
+        {"bizhub_live_books": False},
+        {"nested": {"api_secret": "x"}},
+        {"nested": {"apiKey": "x"}},
+        {"nested": {"apiSecret": "x"}},
+        {"customGlossary": "token abcdefghijklmnop:1234567890abcdef"},
+        {"customGlossary": "Cookie sid=1234567890abcdef"},
+        {"customFormFields": {"Item": ["../bad"]}},
+    ):
+        with pytest.raises(ValueError):
+            cli.validate_profile_pack(bad)
+
+    merged = bootstrap.merge_profile_pack(
+        {"customFormFields": {"Item": ["custom_a"]}, "production": {"settings": {"units": "kg", "precision": 2}}, "keepKey": 1},
+        {"customFormFields": {"Sales Order Item": ["custom_a"]}, "production": {"settings": {"precision": 3}}, "customGlossary": "更新说明"},
+    )
+    assert merged == {
+        "customFormFields": {"Item": ["custom_a"], "Sales Order Item": ["custom_a"]},
+        "production": {"settings": {"units": "kg", "precision": 3}},
+        "keepKey": 1,
+        "customGlossary": "更新说明",
+    }
+
+    # Verify backup archive parts() & verify_set() accept and bind erp/profile_pack.json.
+    state = {
+        "instance": {"erpnext_site": "x"},
+        "company_profile": {"legal_name": "Sample", "profile_id": "x"},
+        "images": cli.PINNED_IMAGES,
+        "source": {"core_source_commit": cli.CORE_SOURCE_COMMIT},
+    }
+    erp = tmp_path / "erp"
+    erp.mkdir()
+    for filename in ("database-enc.sql.gz", "private-files-enc.tar", "files-enc.tar", "site_config_backup-enc.json"):
+        (erp / ("a-" + filename)).write_text(json.dumps({"encryption_key": "test", "backup_encryption_key": "test"}))
+    (erp / "profile_pack.json").write_bytes(cli.canonical(valid))
+    meta = {
+        "schema": 3,
+        "files": cli.fingerprints(tmp_path),
+        "ledger": {"site": "x"},
+        "company": state["company_profile"],
+        "images": state["images"],
+        "source": state["source"],
+        "volumes": dict.fromkeys(cli.RUNTIME_VOLUMES, {}),
+    }
+    (tmp_path / "manifest.json").write_bytes(cli.canonical(meta))
+    assert "erp/profile_pack.json" in meta["files"]
+    assert cli.verify_set(tmp_path, state) == meta
+
+    # Verify erpnext_bootstrap.recover writes back /recovery/profile_pack.json via update_site_config and clears window.
+    sites = tmp_path / "sites"
+    site_dir = sites / "example.local"
+    site_dir.mkdir(parents=True)
+    site_cfg = site_dir / "site_config.json"
+    site_cfg.write_text(json.dumps({
+        "db_name": "db_example",
+        "bizhub_ai_window": {"stale": True},
+        "bizhub_live_books": True,
+    }))
+    recovery_dir = tmp_path / "recovery"
+    recovery_dir.mkdir()
+    saved_cfg = recovery_dir / "saved_cfg.json"
+    saved_cfg.write_text(json.dumps({"encryption_key": "enc-key"}))
+    pack_path = recovery_dir / "profile_pack.json"
+    pack_path.write_text(json.dumps(valid))
+
+    cache_map: dict[str, Any] = {"bizhub:ai_window:example.local": {"stale": 1}}
+    active_site: dict[str, str | None] = {"site": None}
+    fake_frappe = SimpleNamespace(
+        _dict=lambda **kw: SimpleNamespace(**kw),
+        init=lambda site=None, **kw: active_site.__setitem__("site", site),
+        connect=lambda: None,
+        clear_cache=lambda **kw: None,
+        cache=SimpleNamespace(
+            ping=lambda: True,
+            get_value=lambda k: cache_map.get(k),
+            set_value=lambda k, v, **kw: cache_map.__setitem__(k, v),
+            delete_value=lambda k: cache_map.pop(k, None),
+        ),
+        destroy=lambda: active_site.__setitem__("site", None),
+    )
+
+    def fake_update_site_config(key, value, site_config_path=None):
+        assert active_site["site"] == "example.local", "update_site_config requires active frappe.init(site=...)"
+        target = Path(site_config_path)
+        current = json.loads(target.read_text())
+        current[key] = value
+        target.write_text(json.dumps(current))
+
+    monkeypatch.chdir(ROOT)
+    monkeypatch.setattr(bootstrap, "SITES_DIR", sites)
+    monkeypatch.setitem(sys.modules, "frappe", fake_frappe)
+    monkeypatch.setitem(sys.modules, "frappe.commands", SimpleNamespace())
+    monkeypatch.setitem(sys.modules, "frappe.commands.site", SimpleNamespace(
+        restore=SimpleNamespace(main=lambda **kw: active_site.__setitem__("site", None)),
+    ))
+    monkeypatch.setitem(sys.modules, "frappe.installer", SimpleNamespace(update_site_config=fake_update_site_config))
+    try:
+        assert bootstrap.recover({
+            "site": "example.local",
+            "config": str(saved_cfg),
+            "profile_pack": str(pack_path),
+            "db": "/recovery/db.sql.gz",
+            "db_root_password": "secret",
+            "public": "/recovery/pub.tar",
+            "private": "/recovery/priv.tar",
+            "disaster": True,
+        }) == {"status": "ok"}
+        updated_pack = bootstrap.update_profile_pack({
+            "site": "example.local",
+            "patch": {"customGlossary": "增量更新术语"},
+        })
+        assert updated_pack["status"] == "updated"
+    finally:
+        os.chdir(ROOT)
+    written_cfg = json.loads(site_cfg.read_text())
+    assert written_cfg["bizhub_profile_pack"]["customGlossary"] == "增量更新术语"
+    assert written_cfg["bizhub_profile_pack"]["customFormFields"] == valid["customFormFields"]
+    assert "bizhub_ai_window" not in written_cfg
+    assert written_cfg["bizhub_live_books"] is True
+    assert "bizhub:ai_window:example.local" not in cache_map
+
+
+def test_ai_maintenance_account_never_receives_system_manager_and_rekey_revokes_token(monkeypatch):
+    monkeypatch.syspath_prepend(str(ROOT / "deploy"))
+    import erpnext_bootstrap as bootstrap
+
+    users: dict[str, Any] = {}
+    perms: dict[tuple[str, str, str], int] = {}
+    user_perms: list[dict[str, Any]] = []
+    removed_secrets: list[tuple[str, str, str]] = []
+    deleted_cache: list[str] = []
+
+    class FakeUserDoc(SimpleNamespace):
+        def insert(self):
+            self.roles = [SimpleNamespace(**r) if isinstance(r, dict) else r for r in self.roles]
+            users[self.email] = self
+
+        def set(self, field, rows):
+            setattr(self, field, [SimpleNamespace(**r) for r in rows])
+
+        def save(self):
+            users[self.email] = self
+
+    def get_doc(arg1, arg2=None):
+        if isinstance(arg1, dict):
+            dt = arg1["doctype"]
+            if dt == "User":
+                return FakeUserDoc(**arg1)
+            if dt == "User Permission":
+                return SimpleNamespace(insert=lambda: user_perms.append(arg1))
+            return SimpleNamespace(insert=lambda: None)
+        if arg1 == "User":
+            return users[arg2]
+        raise AssertionError((arg1, arg2))
+
+    db = SimpleNamespace(
+        exists=lambda dt, flt=None: (
+            (dt in ("Role", "DocType"))
+            or (dt == "User" and flt in users)
+            or (dt == "Custom DocPerm" and (flt["parent"], flt["role"], "read") in perms)
+            or (dt == "User Permission" and any(
+                p["user"] == flt["user"] and p["for_value"] == flt["for_value"] for p in user_perms
+            ))
+        ),
+        get_value=lambda dt, flt, field=None: perms.get((flt["parent"], flt["role"], field), 0) if dt == "Custom DocPerm" else None,
+        set_value=lambda dt, name, field, val, **kw: setattr(users[name], field, val),
+    )
+    fake_frappe = SimpleNamespace(
+        db=db,
+        get_doc=get_doc,
+        get_all=lambda dt, filters=None, fields=None, pluck=None: [
+            SimpleNamespace(for_value=p["for_value"], apply_to_all_doctypes=p["apply_to_all_doctypes"])
+            for p in user_perms if p["user"] == filters["user"]
+        ] if dt == "User Permission" and fields else [],
+        delete_doc=lambda *a, **kw: None,
+        clear_cache=lambda **kw: None,
+        cache=SimpleNamespace(delete_value=lambda k: deleted_cache.append(k)),
+        has_permission=lambda dt, ptype, user=None: False,
+    )
+    monkeypatch.setitem(sys.modules, "frappe.permissions", SimpleNamespace(
+        add_permission=lambda table, role: perms.__setitem__((table, role, "read"), 1),
+        update_permission_property=lambda table, role, level, ptype, val: perms.__setitem__((table, role, ptype), val),
+    ))
+    monkeypatch.setitem(sys.modules, "frappe.utils.password", SimpleNamespace(
+        remove_encrypted_password=lambda dt, name, fieldname: removed_secrets.append((dt, name, fieldname)),
+    ))
+    bootstrap._provision_ai_maintenance_account(fake_frappe, "example.local", "Example Ltd.")
+    created = users["bizhub-ai@example.local"]
+    assigned_roles = {r.role for r in created.roles}
+    assert "BizHub AI 维护" in assigned_roles and "BizHub 只读查询" in assigned_roles
+    assert "System Manager" not in assigned_roles
+    assert ("Custom Field", "BizHub AI 维护", "create") in perms
+    assert ("Data Import", "BizHub AI 维护", "import") in perms
+    assert ("Company", "BizHub AI 维护", "write") in perms and ("Company", "BizHub AI 维护", "create") not in perms
+
+    created.api_key = "old_key"
+    removed_secrets.clear()
+    bootstrap._provision_ai_maintenance_account(fake_frappe, "example.local", None, action="rekey")
+    assert created.api_key is None
+    assert ("User", "bizhub-ai@example.local", "api_secret") in removed_secrets
+    assert ("User", "bizhub-ai@example.local", "password") in removed_secrets
+    assert deleted_cache == ["bizhub:ai_window:example.local"]
+
+    # Refuse takeover if an administrator OR pre-existing non-service human account occupied bizhub-ai@<site>.
+    users["bizhub-ai@example.local"].roles = [SimpleNamespace(role="Sales User")]
+    with pytest.raises(RuntimeError, match="pre-existing"):
+        bootstrap._provision_ai_maintenance_account(fake_frappe, "example.local", "Example Ltd.")
+    users["bizhub-ai@example.local"].roles = [SimpleNamespace(role="System Manager")]
+    with pytest.raises(RuntimeError, match="administrator|System Manager"):
+        bootstrap._provision_ai_maintenance_account(fake_frappe, "example.local", "Example Ltd.")
+
+
+def test_five_state_site_stage_and_ai_window_enforcement(monkeypatch, tmp_path):
+    monkeypatch.syspath_prepend(str(ROOT / "deploy"))
+    import service_access as access
+
+    status_dir = tmp_path / "status"
+    status_dir.mkdir()
+    access_file = status_dir / "access.json"
+    backup_file = status_dir / "backup.json"
+    lock_file = status_dir / "ctl.lock"
+
+    orig_path = access.Path
+    monkeypatch.setattr(
+        access,
+        "Path",
+        lambda p="": orig_path(str(p).replace("/run/bizhub", str(status_dir))) if str(p).startswith("/run/bizhub") else orig_path(p),
+    )
+
+    # Missing status files -> fail closed to backup_lease_expired (never new_install).
+    assert access.public_backup_status()["site_stage"] == "backup_lease_expired"
+
+    # 1) new_install
+    access_file.write_text(json.dumps({"expires": 0, "ever_live": False, "synthetic": True, "authority_epoch": 1}))
+    backup_file.write_text(json.dumps({"status": "unverified", "recovery_point": None}))
+    assert access.public_backup_status()["site_stage"] == "new_install"
+
+    # 2) backup_pending_drill
+    now_iso = "2099-01-01T00:00:00+00:00"
+    backup_file.write_text(json.dumps({"status": "ok", "recovery_point": now_iso, "rehearsal": False, "offsite_verified": False}))
+    assert access.public_backup_status()["site_stage"] == "backup_pending_drill"
+
+    # 3) recovered_paused
+    backup_file.write_text(json.dumps({"status": "recovered_paused", "recovery_point": now_iso}))
+    assert access.public_backup_status()["site_stage"] == "recovered_paused"
+
+    # 4) live
+    future_exp = access.datetime.fromisoformat(now_iso).timestamp() + 86400
+    access_file.write_text(json.dumps({"expires": future_exp, "ever_live": True, "authority_epoch": 1}))
+    backup_file.write_text(json.dumps({"status": "ok", "recovery_point": now_iso, "rehearsal": False, "offsite_verified": True}))
+    assert access.public_backup_status()["site_stage"] == "live"
+
+    # 5) backup_lease_expired
+    access_file.write_text(json.dumps({"expires": 100.0, "ever_live": True, "authority_epoch": 1}))
+    assert access.public_backup_status()["site_stage"] == "backup_lease_expired"
+
+    # Exercise bizhub_ai_window + bizhub-ai@test in ledger()
+    monkeypatch.setenv("ERPNEXT_COMPANY", "Example")
+    cache_store: dict[str, Any] = {}
+    conf_store: dict[str, Any] = {}
+    hot_db = tmp_path / "hot-db.sql.gz"
+    hot_db.write_bytes(b"hot-backup-bytes-verified-1234567890")
+    backup_calls: list[dict[str, Any]] = []
+
+    users = {
+        "owner@test": SimpleNamespace(enabled=1, roles=[SimpleNamespace(role="BizHub 所有者")]),
+        "staff@test": SimpleNamespace(enabled=1, roles=[SimpleNamespace(role="BizHub 销售录单")]),
+        "bizhub-ai@test": SimpleNamespace(
+            enabled=1,
+            api_key="k1",
+            roles=[SimpleNamespace(role="BizHub 只读查询"), SimpleNamespace(role="BizHub AI 维护")],
+        ),
+    }
+    has_gl = False
+    active_workflows: list[dict[str, Any]] = []
+    tampered_setter = False
+
+    def get_all(dt, filters=None, fields=None, pluck=None):
+        if dt == "Data Import":
+            return [{"name": "IMP-01", "reference_doctype": "Item", "status": "In Progress"}]
+        if dt == "Role":
+            return ["BizHub 销售录单"]
+        if dt == "Property Setter":
+            rows = [
+                {"name": f"PS-{d}-{f}", "doc_type": d, "field_name": f, "value": "1", "property_type": "Int"}
+                for d, flist in access.COST_LOCK_FIELDS.items() for f in flist
+            ]
+            if tampered_setter:
+                rows[0]["value"] = "0"
+            return rows
+        if dt == "Custom DocPerm":
+            return []
+        if dt == "Workflow":
+            return active_workflows
+        if dt == "Company":
+            return ["Example"]
+        return []
+
+    class FakeResp:
+        def __init__(self, payload_obj):
+            self.status_code = 200
+            self.headers = {"Set-Cookie": "sid=should_strip"}
+            self._payload = payload_obj
+
+        def get_data(self, as_text=False):
+            raw = json.dumps(self._payload)
+            return raw if as_text else raw.encode()
+
+        def __call__(self, env, start):
+            return (200, self._payload)
+
+    def handle_api(req):
+        body = req.get_json(silent=True) or {}
+        if req.path.rstrip("/") == "/api/v2/mcp" and body.get("method") in ("tools/list", "server/discover"):
+            return FakeResp({"jsonrpc": "2.0", "id": 1, "result": {"tools": [
+                {"name": name} for name in sorted(access.AI_ALL_NATIVE_MCP_TOOLS)
+            ]}})
+        return FakeResp({"handled": req.path, "method": req.method, "form": dict(frappe.form_dict)})
+
+    def run_web_app(env, start):
+        frappe.request = env["request"]
+        web.validate_auth()
+        return (999, "passthrough")
+
+    web = SimpleNamespace(
+        init_request=lambda req: setattr(frappe, "request", req),
+        validate_auth=lambda: None,
+        sync_database=lambda: None,
+        application=run_web_app,
+        handle_exception=lambda exc: (lambda env, start: (403, {"error": "Permission denied"}) if isinstance(exc, PermissionError) else (500, {"error": str(exc)})),
+    )
+    frappe = SimpleNamespace(
+        app=web,
+        api=SimpleNamespace(handle=handle_api),
+        session=SimpleNamespace(user="owner@test", data={"csrf_token": "csrf-ok"}),
+        local=SimpleNamespace(site="test", db=SimpleNamespace(rollback=lambda: None)),
+        conf=conf_store,
+        db=SimpleNamespace(
+            exists=lambda dt, flt=None: (dt == "User" and flt in users) or (dt == "GL Entry" and has_gl),
+            get_value=lambda dt, name, field=None: getattr(users[name], field, None) if dt == "User" else None,
+            set_value=lambda dt, name, field, val, **kw: setattr(users[name], field, val),
+            rollback=lambda: None,
+        ),
+        cache=SimpleNamespace(
+            get_value=lambda k: cache_store.get(k),
+            set_value=lambda k, v, expires_in_sec=None: cache_store.__setitem__(k, v),
+            delete_value=lambda k: cache_store.pop(k, None),
+        ),
+        get_doc=lambda dt, name: users[name],
+        get_all=get_all,
+        generate_hash=lambda length=15: "k" * length,
+        clear_cache=lambda **kw: None,
+        PermissionError=PermissionError,
+        as_json=json.dumps,
+        destroy=lambda: None,
+    )
+    monkeypatch.setitem(sys.modules, "frappe", frappe)
+    monkeypatch.setitem(sys.modules, "frappe.app", web)
+    monkeypatch.setitem(sys.modules, "frappe.utils", SimpleNamespace())
+    monkeypatch.setitem(sys.modules, "frappe.utils.backups", SimpleNamespace(
+        new_backup=lambda **kw: backup_calls.append(kw) or SimpleNamespace(backup_path_db=str(hot_db)),
+    ))
+    monkeypatch.setitem(sys.modules, "frappe.utils.password", SimpleNamespace(
+        set_encrypted_password=lambda *a, **kw: None,
+        remove_encrypted_password=lambda *a, **kw: None,
+    ))
+    wrappers = SimpleNamespace(
+        Request=lambda env: env["request"],
+        Response=lambda body, status=200, **kw: (lambda env, start: (status, json.loads(body))),
+    )
+    monkeypatch.setitem(sys.modules, "werkzeug.wrappers", wrappers)
+
+    class Args(dict):
+        cmd = None
+
+    def invoke(path, *, method="POST", user="owner@test", auth=False, csrf="csrf-ok", body=None, form=None):
+        frappe.session.user = user
+        frappe.form_dict = Args(**(form or {}))
+        req = SimpleNamespace(
+            method=method,
+            path=path,
+            headers={"X-Frappe-CSRF-Token": csrf} if csrf else {},
+            get_json=lambda silent=False: body,
+            get_data=lambda: b"",
+        )
+        env = {"request": req}
+        req.environ = env
+        if auth:
+            env["HTTP_AUTHORIZATION"] = "token k1:s1"
+        if csrf:
+            env["HTTP_X_FRAPPE_CSRF_TOKEN"] = csrf
+        return access.ledger(env, None)
+
+    # Sample mode (no real lease): opening window or writing via bizhub-ai must fail 403.
+    access_file.write_text(json.dumps({"expires": 0, "ever_live": False, "synthetic": True, "authority_epoch": 1}))
+    assert invoke("/api/method/bizhub_ai_window", body={"action": "open"})[0] == 403
+    assert invoke("/api/v2/mcp", user="bizhub-ai@test", auth=True, csrf="", body={
+        "method": "tools/call", "params": {"name": "create_document", "arguments": {"doctype": "Item"}},
+    })[0] == 403
+    # Read-only MCP & GET still work in sample mode while window is closed; tools/list & server/discover filter to 5 tools.
+    assert invoke("/api/v2/mcp", user="bizhub-ai@test", auth=True, csrf="", body={
+        "method": "tools/call", "params": {"name": "get_doctype_schema", "arguments": {"doctype": "Item"}},
+    })[0] == 200
+    for disc_method in ("tools/list", "server/discover"):
+        d_code, d_body = invoke("/api/v2/mcp", user="bizhub-ai@test", auth=True, csrf="", body={"method": disc_method})
+        assert d_code == 200 and {t["name"] for t in d_body["result"]["tools"]} == set(access.AI_READONLY_MCP_TOOLS)
+    assert invoke("/api/resource/Stock%20Ledger%20Entry", method="GET", user="bizhub-ai@test", auth=True, csrf="")[0] == 200
+
+    # Cookie/non-token session for bizhub-ai@test must ALWAYS be rejected even on normal web routes,
+    # whereas a legacy human `bizhub-admin@test` cookie session passes through untouched.
+    with pytest.raises(PermissionError):
+        invoke("/api/resource/Item", method="POST", user="bizhub-ai@test", auth=False, csrf="")
+    assert invoke("/api/resource/Item", method="POST", user="bizhub-admin@test", auth=False, csrf="") == (999, "passthrough")
+
+    # Activate real backup lease.
+    access_file.write_text(json.dumps({"expires": access.time.time() + 86400, "ever_live": True, "authority_epoch": 1}))
+    backup_file.write_text(json.dumps({"status": "ok", "recovery_point": "2020-01-01T00:00:00+00:00",
+                                       "rehearsal": False, "offsite_verified": True}))
+
+    # Reject token self-open, missing CSRF, or non-owner user.
+    assert invoke("/api/method/bizhub_ai_window", auth=True, body={"action": "open"})[0] == 403
+    assert invoke("/api/method/bizhub_ai_window", csrf="wrong", body={"action": "open"})[0] == 403
+    assert invoke("/api/method/bizhub_ai_window", user="staff@test", body={"action": "open"})[0] == 403
+
+    # Clean onboarding site defaults to 24h (up to 72h) without forced hot backup.
+    code, opened = invoke("/api/method/bizhub_ai_window", body={"action": "open", "issue_token": True})
+    assert code == 200 and opened["message"]["hours"] == 24.0 and opened["message"]["live_books"] is False
+    assert ":" in opened["message"]["ai_token"] and not backup_calls
+
+    # While window is open + real lease, all 13 native MCP tools, REST v2, and upload_file pass;
+    # upload_file forces is_private=1 and rejects is_private=0; Company / User / bizhub_ai_window mutations stay blocked.
+    open_list_code, open_list_body = invoke("/api/v2/mcp", user="bizhub-ai@test", auth=True, csrf="", body={"method": "tools/list"})
+    assert open_list_code == 200 and len(open_list_body["result"]["tools"]) == 13
+    assert invoke("/api/v2/mcp", user="bizhub-ai@test", auth=True, csrf="", body={
+        "method": "tools/call", "params": {"name": "create_document", "arguments": {"doctype": "Custom Field"}},
+    })[0] == 200
+    assert invoke("/api/v2/document/Item", method="POST", user="bizhub-ai@test", auth=True, csrf="")[0] == 200
+    up_code, up_body = invoke("/api/method/upload_file", method="POST", user="bizhub-ai@test", auth=True, csrf="")
+    assert up_code == 200 and up_body["form"]["is_private"] == 1
+    assert invoke("/api/method/upload_file", method="POST", user="bizhub-ai@test", auth=True, csrf="", form={"is_private": "0"})[0] == 403
+    v2_up_code, v2_up_body = invoke("/api/v2/method/upload_file", method="POST", user="bizhub-ai@test", auth=True, csrf="")
+    assert v2_up_code == 200 and v2_up_body["form"]["is_private"] == 1
+    assert invoke("/api/v2/method/upload_file", method="POST", user="bizhub-ai@test", auth=True, csrf="", form={"is_private": "0"})[0] == 403
+    assert invoke("/api/v2/mcp", user="bizhub-ai@test", auth=True, csrf="", body={
+        "method": "tools/call", "params": {"name": "create_document", "arguments": {"doctype": "Company"}},
+    })[0] == 403
+    assert invoke("/api/v2/mcp", user="bizhub-ai@test", auth=True, csrf="", body={
+        "method": "tools/call", "params": {"name": "create_document", "arguments": {
+            "doctype": "Data Import", "data": {"reference_doctype": "Company"},
+        }},
+    })[0] == 403
+    assert invoke("/api/v2/mcp", user="bizhub-ai@test", auth=True, csrf="", body={
+        "method": "tools/call", "params": {"name": "call_method", "arguments": {
+            "method": "frappe.client.insert", "args": {"doc": {"doctype": "Company", "company_name": "Second"}},
+        }},
+    })[0] == 403
+    assert invoke("/api/v2/mcp", user="bizhub-ai@test", auth=True, csrf="", body={
+        "method": "tools/call", "params": {"name": "call_method", "arguments": {"method": "bizhub_ai_window"}},
+    })[0] == 403
+
+    # Live-books site: enforces ctl.lock mutual exclusion, caps at 2h, and forces new_backup(force=True, ignore_conf=True, ignore_files=True).
+    has_gl = True
+    lock_file.write_text("")
+    with lock_file.open("r+") as held:
+        access.fcntl.flock(held.fileno(), access.fcntl.LOCK_EX | access.fcntl.LOCK_NB)
+        assert invoke("/api/method/bizhub_ai_window", body={"action": "open"})[0] == 409
+        access.fcntl.flock(held.fileno(), access.fcntl.LOCK_UN)
+    assert invoke("/api/method/bizhub_ai_window", body={"action": "open", "hours": 24})[0] == 400
+    code, live_opened = invoke("/api/method/bizhub_ai_window", body={"action": "open"})
+    assert code == 200 and live_opened["message"]["hours"] == 2.0 and live_opened["message"]["live_books"] is True
+    assert backup_calls == [{"force": True, "ignore_conf": True, "ignore_files": True}]
+    assert live_opened["message"]["backup_file"] == hot_db.name
+
+    # Closing window revokes write access immediately and reports in-flight imports, cost locks, and workflow guards.
+    tampered_setter = True
+    active_workflows.append({"name": "WF-SO", "document_type": "Sales Order"})
+    code, closed = invoke("/api/method/bizhub_ai_window", body={"action": "close"})
+    assert code == 200 and closed["message"]["active"] is False
+    assert closed["message"]["in_flight_imports"][0]["name"] == "IMP-01"
+    assert closed["message"]["cost_locks_intact"] is False and closed["message"]["workflow_guard_intact"] is False
+    assert invoke("/api/method/upload_file", method="POST", user="bizhub-ai@test", auth=True, csrf="")[0] == 403
+
+
+def test_root_env_tightening_and_offline_bug_draft(monkeypatch, tmp_path):
+    cli = load_cli()
+    real_geteuid = os.geteuid
+    monkeypatch.setattr(cli.os, "geteuid", lambda: 0)
+    monkeypatch.setattr(cli, "ROOT", tmp_path / "untrusted")
+    monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
+    with pytest.raises(RuntimeError, match="BIZHUBCTL_ROOT"):
+        cli.enforce_root_env_boundary()
+
+    monkeypatch.setattr(cli, "ROOT", Path("/"))
+    monkeypatch.setenv("DOCKER_CONTEXT", "attacker-context")
+    with pytest.raises(RuntimeError, match="local default Docker"):
+        cli.enforce_root_env_boundary()
+    monkeypatch.delenv("DOCKER_CONTEXT")
+
+    # Root invoking `sample` command must NOT pre-populate DOCKER_HOST before sample_init checks it.
+    monkeypatch.delenv("DOCKER_HOST", raising=False)
+    cli.enforce_root_env_boundary("sample")
+    assert "DOCKER_HOST" not in os.environ
+
+    # Pinned dir_fd token write rejects symlinks in intermediate directories and writes 0600 regular file.
+    monkeypatch.setattr(cli.os, "geteuid", real_geteuid)
+    safe_home = tmp_path / "owner_home"
+    safe_home.mkdir(mode=0o700)
+    token_target = safe_home / ".config/bizhub/ai-token.secret"
+    cli._write_user_token_file(token_target, "key1:secret1", os.geteuid(), os.getegid())
+    assert token_target.read_text(encoding="utf-8").strip() == "key1:secret1"
+    assert (token_target.stat().st_mode & 0o777) == 0o600
+    assert cli._unlink_user_token_file(token_target, os.geteuid(), os.getegid()) is True
+    assert not token_target.exists()
+
+    evil_home = tmp_path / "evil_home"
+    evil_home.mkdir(mode=0o700)
+    (evil_home / ".config").symlink_to(safe_home)
+    with pytest.raises(RuntimeError, match="symlink"):
+        cli._write_user_token_file(evil_home / ".config/bizhub/ai-token.secret", "k:s", os.geteuid(), os.getegid())
+
+    monkeypatch.setattr(cli, "DATA", tmp_path / "data")
+    monkeypatch.setattr(cli, "STATE", tmp_path / "data/install-state.json")
+    report = cli.report_bug_command(SimpleNamespace(
+        module="frontend.list",
+        error_class="PaginationParamMismatch",
+        location="frontend/src/erpnext/documents.ts:412",
+        http_status=500,
+    ))
+    report2 = cli.report_bug_command(SimpleNamespace(
+        module="frontend.list",
+        error_class="PaginationParamMismatch",
+        location="frontend/src/erpnext/documents.ts:412",
+        http_status=500,
+    ))
+    assert report["status"] == "draft_created" and report["network_used"] is False
+    assert report["path"] != report2["path"] and Path(report["path"]).is_file() and Path(report2["path"]).is_file()
+    draft_text = Path(report["path"]).read_text(encoding="utf-8")
+    assert "frontend/src/erpnext/documents.ts:412" in draft_text
+    assert "PaginationParamMismatch" in draft_text
+
+    with pytest.raises(ValueError):
+        cli.report_bug_command(SimpleNamespace(
+            module="frontend.list",
+            error_class="Bad message with spaces and secret",
+            location="frontend/src/erpnext/documents.ts:412",
+            http_status=None,
+        ))
+    assert "session_cookie" in cli.report_bug_scrub_categories("Cookie: sid=abcdef1234567890")
