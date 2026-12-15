@@ -1,7 +1,6 @@
 """Scope machine credentials at the two HTTP entry points of the generic stack."""
 from html import unescape
 from datetime import datetime
-import fcntl
 import hashlib
 import json
 import math
@@ -10,60 +9,12 @@ import re
 import time
 import secrets
 from pathlib import Path
-from urllib.parse import unquote
 
 READABLE = ("Company", "Sales Invoice", "Sales Order", "Purchase Order", "Purchase Invoice",
             "Stock Entry", "Purchase Receipt", "Delivery Note", "Payment Entry", "Journal Entry")
-AI_MAINTENANCE_ROLE = "BizHub AI 维护"
-AI_READONLY_MCP_TOOLS = frozenset({
-    "get_document", "list_documents", "count_documents", "get_doctype_schema", "search_doctypes",
-})
-AI_ALL_NATIVE_MCP_TOOLS = AI_READONLY_MCP_TOOLS | frozenset({
-    "search_methods", "get_method_schema", "list_document_methods",
-    "create_document", "update_document", "delete_document", "call_method", "call_document_method",
-})
-COST_LOCK_FIELDS = {
-    "Item": ("valuation_rate", "last_purchase_rate", "standard_rate"),
-    "Sales Order Item": ("valuation_rate", "gross_profit"),
-    "Delivery Note Item": ("incoming_rate",),
-}
-COST_LOCK_PARENTS = ("Item", "Sales Order", "Delivery Note")
-ENTRY_ROLE_NAMES = ("BizHub 销售录单", "BizHub 仓管录单", "BizHub 采购录单")
-NO_WORKFLOW_DOCTYPES = ("Sales Order", "Purchase Order", "Delivery Note", "Purchase Receipt")
 RESERVED_SERVICE_SLUGS = frozenset({
-    "bizhub-readonly", "bizhub-task", "bizhub-ingress", "bizhub-direct", "bizhub-gateway", "bizhub-ai",
+    "bizhub-readonly", "bizhub-task", "bizhub-ingress", "bizhub-direct", "bizhub-gateway",
 })
-AI_FORBIDDEN_TARGET_DOCTYPES = frozenset({
-    "User", "Role", "Has Role", "Role Profile", "User Permission", "Custom DocPerm", "DocPerm",
-    "System Settings", "Server Script", "Scheduled Job Type", "Sessions", "Transaction Deletion Record",
-    "OAuth Bearer Token", "OAuth Client", "OAuth Authorization Code",
-})
-LIVE_BOOK_VOUCHERS = (
-    "Sales Order", "Purchase Order", "Delivery Note", "Purchase Receipt",
-    "Sales Invoice", "Purchase Invoice", "Payment Entry", "Stock Entry",
-    "Stock Reconciliation", "Journal Entry",
-)
-
-
-def _compute_container_boot_id():
-    parts = []
-    for candidate in ("/proc/sys/kernel/random/boot_id", "/etc/hostname"):
-        try:
-            parts.append(Path(candidate).read_text(encoding="utf-8").strip())
-        except OSError:
-            pass
-    try:
-        stat_line = Path("/proc/1/stat").read_text(encoding="utf-8")
-        after_comm = stat_line.rsplit(")", 1)[1].split()
-        parts.append(after_comm[19])
-    except (OSError, IndexError):
-        pass
-    if parts:
-        return hashlib.sha256("|".join(parts).encode("utf-8")).hexdigest()[:32]
-    return secrets.token_hex(16)
-
-
-_CONTAINER_BOOT_ID = _compute_container_boot_id()
 SERVICE_FIELDS = {
     "ToDo": {"name", "status", "allocated_to", "description", "modified", "creation"},
     "Comment": {"name", "owner", "content", "comment_email", "creation", "reference_name", "reference_doctype", "comment_type"},
@@ -145,12 +96,6 @@ def _read_access_record():
         return None
 
 
-def _current_authority_epoch():
-    lease = _read_access_record()
-    epoch = lease.get("authority_epoch", 1) if lease else 1
-    return epoch if type(epoch) is int and epoch >= 1 else 1
-
-
 def public_backup_status():
     """Never expose a receipt or a cached positive result after expiry, freeze or restore."""
     lease = _read_access_record()
@@ -173,12 +118,7 @@ def public_backup_status():
                     or record.get("offsite_verified") is True
                     or (type(lease.get("expires")) in (int, float) and math.isfinite(lease["expires"]) and lease["expires"] > 0)
                 )
-                if ever_live:
-                    stage = "backup_lease_expired"
-                elif point:
-                    stage = "backup_pending_drill"
-                else:
-                    stage = "new_install"
+                stage = "backup_lease_expired" if ever_live else ("backup_pending_drill" if point else "new_install")
             return {"status": status, "gap": "since recovery_point" if status == "ok" else "unknown",
                     "recovery_point": point, "rehearsal": record.get("rehearsal") is True,
                     "offsite_verified": verified, "site_stage": stage}
@@ -499,765 +439,35 @@ def ingress_request(frappe, request):
     return Response(frappe.as_json({"data": {"name": doc.name, "status": doc.status}}), mimetype="application/json")
 
 
-class _CtlLockBusyError(RuntimeError):
-    pass
-
-
-class _HoldSharedCtlLock:
-    def __init__(self):
-        self._handle = None
-
-    def __enter__(self):
-        lock_path = Path("/run/bizhub/ctl.lock")
-        if not lock_path.is_file():
-            return self
-        try:
-            handle = lock_path.open("rb")
-        except OSError as exc:
-            raise _CtlLockBusyError("ctl.lock unavailable") from exc
-        try:
-            fcntl.flock(handle.fileno(), fcntl.LOCK_SH | fcntl.LOCK_NB)
-        except (BlockingIOError, OSError) as exc:
-            handle.close()
-            raise _CtlLockBusyError("ctl.lock busy") from exc
-        self._handle = handle
-        return self
-
-    def __exit__(self, exc_type, exc, tb):
-        if self._handle is not None:
-            try:
-                fcntl.flock(self._handle.fileno(), fcntl.LOCK_UN)
-            finally:
-                self._handle.close()
-                self._handle = None
-
-
-def _window_cache_ping(cache):
-    ping = getattr(cache, "ping", None)
-    if callable(ping):
-        ping()
-
-
 def _is_reserved_service_user(user, site=None):
-    text = str(user or "").strip().lower()
-    if "@" not in text:
-        return text in RESERVED_SERVICE_SLUGS
-    slug, domain = text.split("@", 1)
-    if site and domain != str(site).strip().lower():
-        return slug in RESERVED_SERVICE_SLUGS
+    slug = str(user or "").strip().lower().split("@", 1)[0]
     return slug in RESERVED_SERVICE_SLUGS
 
 
-def _clear_local_cache_key(frappe, key):
-    local_cache = getattr(getattr(frappe, "local", None), "cache", None)
-    if isinstance(local_cache, dict):
-        local_cache.pop(key, None)
-        local_cache.clear()
-
-
-def _set_ai_window_lease_strict(frappe, site, lease, ttl_sec):
-    cache = getattr(frappe, "cache", None)
-    if cache is None or not callable(getattr(cache, "set_value", None)):
-        raise RuntimeError("maintenance window cache unavailable")
-    _window_cache_ping(cache)
-    key = f"bizhub:ai_window:{site}"
-    cache.set_value(key, lease, expires_in_sec=ttl_sec)
-    # Clear Frappe's per-request thread-local cache so readback must hit Redis and cannot mask a swallowed ConnectionError.
-    _clear_local_cache_key(frappe, key)
-    if callable(getattr(cache, "make_key", None)) and callable(getattr(cache, "get", None)):
-        if cache.get(cache.make_key(key)) is None:
-            raise RuntimeError("failed to persist AI maintenance window lease in Redis")
-    stored = cache.get_value(key) if callable(getattr(cache, "get_value", None)) else None
-    if not isinstance(stored, dict) or stored != lease:
-        raise RuntimeError("failed to persist AI maintenance window lease")
-
-
-def _delete_ai_window_lease_strict(frappe, site):
-    cache = getattr(frappe, "cache", None)
-    if cache is None:
-        raise RuntimeError("maintenance window cache unavailable")
-    _window_cache_ping(cache)
-    key = f"bizhub:ai_window:{site}"
-    gen_key = f"bizhub:ai_window_gen:{site}"
-    new_gen = secrets.token_hex(8)
-    if callable(getattr(cache, "set_value", None)):
-        cache.set_value(gen_key, new_gen)
-        _clear_local_cache_key(frappe, gen_key)
-        if callable(getattr(cache, "make_key", None)) and callable(getattr(cache, "get", None)):
-            if cache.get(cache.make_key(gen_key)) is None:
-                raise RuntimeError("failed to persist AI maintenance window generation in Redis")
-        if callable(getattr(cache, "get_value", None)) and cache.get_value(gen_key) != new_gen:
-            raise RuntimeError("failed to advance AI maintenance window generation")
-    if callable(getattr(cache, "make_key", None)) and callable(getattr(cache, "delete", None)):
-        cache.delete(cache.make_key(key))
-    if callable(getattr(cache, "delete_value", None)):
-        cache.delete_value(key)
-    _clear_local_cache_key(frappe, key)
-    if callable(getattr(cache, "get_value", None)) and cache.get_value(key) is not None:
-        raise RuntimeError("failed to delete AI maintenance window lease")
-
-
-def _has_recent_offsite_snapshot(max_age_sec=3600):
-    try:
-        record = json.loads(Path("/run/bizhub/backup.json").read_bytes())
-        point = record.get("recovery_point")
-        if (record.get("status") != "ok" or record.get("offsite_verified") is not True
-                or record.get("rehearsal") is not False or not point):
-            return False
-        age = time.time() - datetime.fromisoformat(point).timestamp()
-        return 0 <= age < max_age_sec
-    except (OSError, ValueError, TypeError, OverflowError):
-        return False
-
-
-def _persist_live_books(frappe, site):
-    site_cfg = Path("/home/frappe/frappe-bench/sites") / site / "site_config.json"
-    if site_cfg.is_file():
-        from frappe.installer import update_site_config
-
-        update_site_config("bizhub_live_books", True, site_config_path=str(site_cfg))
-    conf = getattr(frappe, "conf", None)
-    if isinstance(conf, dict):
-        conf["bizhub_live_books"] = True
-    elif conf is not None:
-        setattr(conf, "bizhub_live_books", True)
-
-
-def _detect_live_books(frappe, site, *, persist=False):
-    conf = getattr(frappe, "conf", None)
-    if bool(conf.get("bizhub_live_books") if hasattr(conf, "get") else getattr(conf, "bizhub_live_books", False)):
-        return True
-    pack = conf.get("bizhub_profile_pack") if hasattr(conf, "get") else getattr(conf, "bizhub_profile_pack", None)
-    has_books = bool(isinstance(pack, dict) and pack.get("openingZeroConfirmed"))
-    db = getattr(frappe, "db", None)
-    if not has_books and db is not None and hasattr(db, "exists"):
-        has_books = bool(
-            db.exists("GL Entry", {"is_cancelled": 0})
-            or db.exists("Stock Ledger Entry", {"is_cancelled": 0})
-            or any(db.exists(dt, {"docstatus": 1}) for dt in LIVE_BOOK_VOUCHERS)
-        )
-    if has_books and persist:
-        _persist_live_books(frappe, site)
-    return has_books
-
-
-def _active_ai_window_lease(frappe, site):
-    if not has_access():
-        return None
-    cache = getattr(frappe, "cache", None)
-    if cache is None or not hasattr(cache, "get_value"):
-        return None
-    lease = cache.get_value(f"bizhub:ai_window:{site}")
-    if not isinstance(lease, dict):
-        return None
-    gen_now = cache.get_value(f"bizhub:ai_window_gen:{site}") or 0
-    expires_at = lease.get("expires_at")
-    if (lease.get("site") != site
-            or lease.get("container_boot_id") != _CONTAINER_BOOT_ID
-            or lease.get("authority_epoch") != _current_authority_epoch()
-            or lease.get("gen", 0) != gen_now
-            or type(expires_at) not in (int, float)
-            or not math.isfinite(expires_at)
-            or time.time() >= expires_at):
-        return None
-    return lease
-
-
-def _cost_restricted_role(role):
-    return isinstance(role, str) and (
-        role.startswith("BizHub 只读") or (role.startswith("BizHub ") and role.endswith("录单"))
-    )
-
-
-def _verify_post_window_locks(frappe):
-    get_all = getattr(frappe, "get_all", None)
-    if not callable(get_all):
-        return [], []
-    entry_enabled = bool(get_all("Role", filters={"name": ["in", list(ENTRY_ROLE_NAMES)]}, pluck="name"))
-    setters = get_all(
-        "Property Setter",
-        filters=[["doc_type", "in", list(COST_LOCK_FIELDS)], ["property", "=", "permlevel"],
-                 ["doctype_or_field", "=", "DocField"]],
-        fields=["name", "doc_type", "field_name", "value", "property_type"],
-    ) or []
-    cost_issues = []
-    for dt, fields in COST_LOCK_FIELDS.items():
-        for fieldname in fields:
-            matches = [r for r in setters if r.get("doc_type") == dt and r.get("field_name") == fieldname]
-            if len(matches) > 1 or any(str(r.get("value")) != "1" or r.get("property_type") != "Int" for r in matches):
-                cost_issues.append(f"{dt}.{fieldname}:permlevel_tampered")
-            elif entry_enabled and not matches:
-                cost_issues.append(f"{dt}.{fieldname}:permlevel_missing")
-    level1_perms = get_all(
-        "Custom DocPerm",
-        filters=[["parent", "in", list(COST_LOCK_PARENTS)], ["permlevel", "=", 1], ["read", "=", 1]],
-        fields=["parent", "role"],
-    ) or []
-    for row in level1_perms:
-        if _cost_restricted_role(row.get("role")):
-            cost_issues.append(f"{row.get('parent')}:{row.get('role')}:permlevel1_leak")
-    blocked_workflows = get_all(
-        "Workflow",
-        filters={"document_type": ["in", list(NO_WORKFLOW_DOCTYPES)], "is_active": 1},
-        fields=["name", "document_type"],
-    ) or []
-    return cost_issues, blocked_workflows
-
-
-def _extract_request_payload(frappe, request):
-    payload = dict(getattr(frappe, "form_dict", None) or {})
-    get_json = getattr(request, "get_json", None)
-    if callable(get_json):
-        try:
-            body = get_json(silent=True)
-        except TypeError:
-            try:
-                body = get_json()
-            except ValueError:
-                body = None
-        if isinstance(body, dict):
-            payload.update(body)
-    return payload
-
-
-def _issue_ai_token_in_session(frappe, site):
-    from frappe.utils.password import set_encrypted_password
-
-    ai_email = f"bizhub-ai@{site}"
-    if not frappe.db.exists("User", ai_email):
-        raise frappe.PermissionError
-    profile = frappe.get_doc("User", ai_email)
-    profile_roles = {row.role for row in profile.roles}
-    if not profile.enabled or AI_MAINTENANCE_ROLE not in profile_roles or "System Manager" in profile_roles:
-        raise frappe.PermissionError
-    api_key = str(getattr(profile, "api_key", None) or "").strip()
-    if not api_key:
-        api_key = frappe.generate_hash(length=15)
-        frappe.db.set_value("User", ai_email, "api_key", api_key, update_modified=False)
-    api_secret = secrets.token_hex(24)
-    set_encrypted_password("User", ai_email, api_secret, fieldname="api_secret")
-    frappe.clear_cache(user=ai_email)
-    return f"{api_key}:{api_secret}"
-
-
-def _revoke_ai_token_in_session(frappe, site):
-    from frappe.utils.password import remove_encrypted_password
-
-    ai_email = f"bizhub-ai@{site}"
-    if frappe.db.exists("User", ai_email):
-        frappe.db.set_value("User", ai_email, "api_key", None, update_modified=False)
-        remove_encrypted_password("User", ai_email, fieldname="api_secret")
-        remove_encrypted_password("User", ai_email, fieldname="password")
-        try:
-            from frappe.sessions import clear_sessions
-        except ImportError:
-            clear_sessions = None
-        if callable(clear_sessions):
-            clear_sessions(user=ai_email)
-        frappe.clear_cache(user=ai_email)
-    _delete_ai_window_lease_strict(frappe, site)
-
-
-def handle_ai_window(frappe, request, environ, user, site, roles):
+def issue_developer_key(frappe, request, environ, user, site, roles):
+    """Minimal browser-session helper calling native Frappe generate_keys for the logged-in admin/owner."""
+    from frappe.core.doctype.user.user import generate_keys
     from werkzeug.wrappers import Response
 
-    def json_reply(payload, status=200):
-        return Response(frappe.as_json(payload), status, mimetype="application/json",
-                        headers={"Cache-Control": "no-store"})
-
-    payload = _extract_request_payload(frappe, request)
-    action = str(payload.get("action") or ("status" if request.method == "GET" else "")).strip()
-    is_owner_browser = (
-        "HTTP_AUTHORIZATION" not in environ
-        and user != "Guest"
-        and not _is_reserved_service_user(user, site)
-        and bool(roles & {"BizHub 所有者", "System Manager"})
-    )
-    is_ai_token_status = (
-        action == "status"
-        and user == f"bizhub-ai@{site}"
-        and AI_MAINTENANCE_ROLE in roles
-        and "System Manager" not in roles
-    )
-    if action == "status" and request.method in ("GET", "POST"):
-        if not (is_owner_browser or is_ai_token_status):
-            raise frappe.PermissionError
-        lease = _active_ai_window_lease(frappe, site)
-        live_books = _detect_live_books(frappe, site, persist=False)
-        ai_email = f"bizhub-ai@{site}"
-        has_token = bool(
-            hasattr(frappe, "db") and frappe.db.exists("User", ai_email)
-            and str(frappe.db.get_value("User", ai_email, "api_key") or "").strip()
-        )
-        return json_reply({"message": {
-            "status": "ok",
-            "active": lease is not None,
-            "window_open": lease is not None,
-            "expires_at": lease["expires_at"] if lease else None,
-            "live_books": live_books,
-            "default_hours": 2 if live_books else 24,
-            "max_hours": 2 if live_books else 72,
-            "has_ai_token": has_token,
-        }})
-
-    if request.method != "POST" or not is_owner_browser or not has_access():
+    if (request.method != "POST" or "HTTP_AUTHORIZATION" in environ or not has_access()
+            or _is_reserved_service_user(user, site)
+            or not (user == "Administrator" or bool(roles & {"BizHub 所有者", "System Manager"}))):
         raise frappe.PermissionError
     headers = getattr(request, "headers", None)
-    csrf_header = str(
-        environ.get("HTTP_X_FRAPPE_CSRF_TOKEN")
-        or (headers.get("X-Frappe-CSRF-Token") if hasattr(headers, "get") else "")
-        or ""
-    ).strip()
-    session_data = getattr(frappe.session, "data", None)
-    expected_csrf = str(
-        getattr(session_data, "csrf_token", None)
-        or (session_data.get("csrf_token") if isinstance(session_data, dict) else "")
-        or ""
-    ).strip()
-    if not csrf_header or not expected_csrf or not secrets.compare_digest(csrf_header, expected_csrf):
+    csrf = str(environ.get("HTTP_X_FRAPPE_CSRF_TOKEN")
+               or (headers.get("X-Frappe-CSRF-Token") if hasattr(headers, "get") else "") or "").strip()
+    sdata = getattr(frappe.session, "data", None)
+    expected = str(getattr(sdata, "csrf_token", None)
+                   or (sdata.get("csrf_token") if isinstance(sdata, dict) else "") or "").strip()
+    if not csrf or not expected or not secrets.compare_digest(csrf, expected):
         raise frappe.PermissionError
-
-    if action in ("issue_token", "reset_token"):
-        token = _issue_ai_token_once(frappe, site)
-        return json_reply({"message": {"status": "token_issued", "user": f"bizhub-ai@{site}", "ai_token": token}})
-    if action == "revoke_token":
-        try:
-            _revoke_ai_token_in_session(frappe, site)
-        except Exception:
-            return json_reply({"error": "maintenance window state store unavailable"}, 503)
-        return json_reply({"message": {"status": "token_revoked", "user": f"bizhub-ai@{site}", "active": False}})
-    if action == "open":
-        live_books = _detect_live_books(frappe, site, persist=True)
-        default_hours = 2.0 if live_books else 24.0
-        max_hours = 2.0 if live_books else 72.0
-        raw_hours = payload.get("hours")
-        try:
-            hours = default_hours if raw_hours in (None, "") else float(raw_hours)
-        except (TypeError, ValueError):
-            return json_reply({"error": "invalid window hours"}, 400)
-        if isinstance(raw_hours, bool) or not math.isfinite(hours) or hours <= 0 or hours > max_hours:
-            return json_reply({"error": f"window hours must be between 0 and {int(max_hours)}"}, 400)
-        try:
-            with _HoldSharedCtlLock():
-                _window_cache_ping(frappe.cache)
-                gen_key = f"bizhub:ai_window_gen:{site}"
-                gen_before = frappe.cache.get_value(gen_key) or 0
-                backup_source = "clean_onboarding"
-                backup_file = None
-                if live_books:
-                    if _has_recent_offsite_snapshot(3600):
-                        backup_source = "recent_offsite_restic"
-                    else:
-                        from frappe.utils.backups import new_backup
-
-                        odb = new_backup(force=True, ignore_conf=True, ignore_files=True)
-                        raw_db_path = str(getattr(odb, "backup_path_db", "") or "")
-                        db_path = Path(raw_db_path) if raw_db_path else Path()
-                        if raw_db_path and not db_path.is_file() and not db_path.is_absolute():
-                            alt = Path("/home/frappe/frappe-bench/sites") / raw_db_path
-                            if alt.exists():
-                                db_path = alt
-                        if not raw_db_path or not db_path.is_file() or db_path.is_symlink() or db_path.stat().st_size <= 0:
-                            raise RuntimeError("pre-window hot database backup missing or empty")
-                        with db_path.open("rb") as handle:
-                            if not handle.read(32):
-                                raise RuntimeError("pre-window hot database backup unreadable")
-                        backup_source = "hot_backup"
-                        backup_file = db_path.name
-                if not has_access():
-                    raise frappe.PermissionError
-                if (frappe.cache.get_value(gen_key) or 0) != gen_before:
-                    return json_reply({"error": "maintenance window was closed concurrently during pre-window backup"}, 409)
-                issued_token = _issue_ai_token_once(frappe, site) if payload.get("issue_token") is True else None
-                ttl_sec = max(1, int(round(hours * 3600)))
-                now_ts = time.time()
-                expires_at = now_ts + ttl_sec
-                lease = {
-                    "site": site,
-                    "container_boot_id": _CONTAINER_BOOT_ID,
-                    "authority_epoch": _current_authority_epoch(),
-                    "gen": gen_before,
-                    "opened_by": user,
-                    "opened_at": now_ts,
-                    "expires_at": expires_at,
-                    "live_books": live_books,
-                    "backup_source": backup_source,
-                    "backup_file": backup_file,
-                }
-                _set_ai_window_lease_strict(frappe, site, lease, ttl_sec)
-        except _CtlLockBusyError:
-            return json_reply({"error": "installer maintenance lock is active; retry after upgrade or backup finishes"}, 409)
-        except frappe.PermissionError:
-            raise
-        except Exception as exc:
-            if "backup" in str(exc):
-                raise
-            return json_reply({"error": "maintenance window state store unavailable"}, 503)
-        result = {
-            "status": "opened",
-            "active": True,
-            "window_open": True,
-            "expires_at": expires_at,
-            "hours": hours,
-            "live_books": live_books,
-            "backup_source": backup_source,
-            "backup_file": backup_file,
-        }
-        if issued_token is not None:
-            result["ai_token"] = issued_token
-        return json_reply({"message": result})
-    if action == "close":
-        try:
-            _delete_ai_window_lease_strict(frappe, site)
-        except Exception:
-            return json_reply({"error": "maintenance window state store unavailable"}, 503)
-        if payload.get("complete_onboarding") is True:
-            _persist_live_books(frappe, site)
-        get_all = getattr(frappe, "get_all", None)
-        in_flight = (
-            get_all("Data Import", filters={"status": ["in", ["Pending", "In Progress"]]},
-                    fields=["name", "reference_doctype", "status"])
-            if callable(get_all) else []
-        )
-        cost_issues, blocked_workflows = _verify_post_window_locks(frappe)
-        return json_reply({"message": {
-            "status": "closed",
-            "active": False,
-            "window_open": False,
-            "live_books": _detect_live_books(frappe, site, persist=False),
-            "in_flight_imports": in_flight,
-            "cost_locks_intact": not cost_issues,
-            "cost_lock_issues": cost_issues,
-            "workflow_guard_intact": not blocked_workflows,
-            "blocked_workflows": blocked_workflows,
-        }})
-    raise frappe.PermissionError
-
-
-def _issue_ai_token_once(frappe, site):
-    return _issue_ai_token_in_session(frappe, site)
-
-
-def _check_ai_company_target(doctype, docname, *, allow_mutation=True):
-    if doctype in AI_FORBIDDEN_TARGET_DOCTYPES:
-        return False
-    company = os.environ.get("ERPNEXT_COMPANY", "")
-    if doctype == "Company":
-        if not allow_mutation or (docname is not None and docname != company):
-            return False
-    return True
-
-
-def _is_truthy_private_flag(val):
-    if isinstance(val, bool):
-        return val is True
-    if isinstance(val, int):
-        return val == 1
-    if isinstance(val, str):
-        return val.strip().lower() in ("1", "true")
-    return False
-
-
-def _enforce_private_file_flag(frappe, container):
-    if not isinstance(container, dict):
-        return
-    raw_priv = container.get("is_private")
-    if raw_priv is not None and not _is_truthy_private_flag(raw_priv):
-        raise frappe.PermissionError
-    container["is_private"] = 1
-
-
-def _require_explicit_private_file_doc(frappe, doc_dict, *, is_create):
-    if not isinstance(doc_dict, dict):
-        raise frappe.PermissionError
-    if is_create:
-        if "is_private" not in doc_dict or not _is_truthy_private_flag(doc_dict.get("is_private")):
-            raise frappe.PermissionError
-    elif "is_private" in doc_dict and not _is_truthy_private_flag(doc_dict.get("is_private")):
-        raise frappe.PermissionError
-
-
-def _extract_rest_doc_payload(frappe, request, args):
-    raw_wrapper = args.get("data")
-    if raw_wrapper is not None:
-        if isinstance(raw_wrapper, dict):
-            return raw_wrapper
-        if isinstance(raw_wrapper, str):
-            try:
-                parsed = json.loads(raw_wrapper)
-            except ValueError:
-                raise frappe.PermissionError from None
-            if not isinstance(parsed, dict):
-                raise frappe.PermissionError
-            return parsed
-        raise frappe.PermissionError
-    raw_bytes = request.get_data() if callable(getattr(request, "get_data", None)) else b""
-    if raw_bytes:
-        raw_text = raw_bytes.decode("utf-8", errors="strict") if isinstance(raw_bytes, (bytes, bytearray)) else str(raw_bytes)
-        if raw_text.strip():
-            try:
-                parsed = json.loads(raw_text)
-            except ValueError:
-                raise frappe.PermissionError from None
-            if not isinstance(parsed, dict):
-                raise frappe.PermissionError
-            return parsed
-    get_json = getattr(request, "get_json", None)
-    if callable(get_json):
-        try:
-            body = get_json(silent=True)
-        except TypeError:
-            try:
-                body = get_json()
-            except ValueError:
-                body = None
-        if isinstance(body, dict):
-            if "data" in body and isinstance(body["data"], str):
-                try:
-                    inner = json.loads(body["data"])
-                except ValueError:
-                    raise frappe.PermissionError from None
-                if not isinstance(inner, dict):
-                    raise frappe.PermissionError
-                return inner
-            if "data" in body and isinstance(body["data"], dict):
-                return body["data"]
-            return body
-    return dict(args)
-
-
-def _enforce_private_upload_request(frappe, args, extra_payload=None):
-    _enforce_private_file_flag(frappe, args)
-    local_fd = getattr(getattr(frappe, "local", None), "form_dict", None)
-    if isinstance(local_fd, dict):
-        _enforce_private_file_flag(frappe, local_fd)
-    if isinstance(extra_payload, dict):
-        _enforce_private_file_flag(frappe, extra_payload)
-
-
-def _is_upload_method_name(method_name):
-    lowered = str(method_name or "").strip().lower()
-    return lowered in ("upload_file", "frappe.handler.upload_file") or lowered.endswith(".upload_file")
-
-
-def _validate_ai_payload_targets(frappe, obj, *, method_name="", depth=0):
-    if depth > 6 or obj is None:
-        return
-    company = os.environ.get("ERPNEXT_COMPANY", "")
-    lowered_method = str(method_name or "").strip().lower()
-    if lowered_method:
-        forbidden_prefixes = (
-            "login", "logout", "frappe.auth.", "frappe.sessions.", "frappe.twofactor.",
-            "frappe.permissions.", "frappe.core.doctype.user.", "frappe.core.doctype.role.",
-            "frappe.model.rename_doc", "frappe.client.rename_doc",
-            "erpnext.setup.doctype.company.company.replace_abbr",
-            "erpnext.setup.doctype.transaction_deletion_record.",
-        )
-        if "bizhub_ai_window" in lowered_method or lowered_method.startswith(forbidden_prefixes):
-            raise frappe.PermissionError
-    if isinstance(obj, str):
-        stripped = obj.strip()
-        if (stripped.startswith("{") and stripped.endswith("}")) or (stripped.startswith("[") and stripped.endswith("]")):
-            try:
-                parsed = json.loads(stripped)
-            except ValueError:
-                return
-            _validate_ai_payload_targets(frappe, parsed, method_name=lowered_method, depth=depth + 1)
-        return
-    if isinstance(obj, list):
-        for item in obj[:64]:
-            _validate_ai_payload_targets(frappe, item, method_name=lowered_method, depth=depth + 1)
-        return
-    if not isinstance(obj, dict):
-        return
-    if _is_upload_method_name(lowered_method):
-        _enforce_private_file_flag(frappe, obj)
-    for dt_key in ("doctype", "dt", "doc_type", "reference_doctype"):
-        raw_dt = obj.get(dt_key)
-        if isinstance(raw_dt, str) and raw_dt.strip():
-            dt_val = raw_dt.strip()
-            if dt_val in AI_FORBIDDEN_TARGET_DOCTYPES:
-                raise frappe.PermissionError
-            if dt_val == "File" and dt_key != "reference_doctype":
-                is_insert_like = bool(obj.get("__islocal")) or any(
-                    tok in lowered_method for tok in ("insert", "savedocs")
-                )
-                _require_explicit_private_file_doc(frappe, obj, is_create=is_insert_like)
-            if dt_val == "Company":
-                if dt_key == "reference_doctype" or obj.get("__islocal"):
-                    raise frappe.PermissionError
-                if any(tok in lowered_method for tok in ("insert", "delete", "rename", "remove")):
-                    raise frappe.PermissionError
-                target_name = obj.get("name") or obj.get("dn") or obj.get("company_name")
-                if isinstance(target_name, str) and target_name.strip() and target_name.strip() != company:
-                    raise frappe.PermissionError
-    for val in obj.values():
-        _validate_ai_payload_targets(frappe, val, method_name=lowered_method, depth=depth + 1)
-
-
-def _filter_mcp_readonly_tools(frappe, response):
-    from werkzeug.wrappers import Response
-
-    if getattr(response, "status_code", 200) != 200 or not callable(getattr(response, "get_data", None)):
-        return response
-    try:
-        body = json.loads(response.get_data(as_text=True))
-    except ValueError:
-        return response
-    result = body.get("result") if isinstance(body, dict) else None
-    if isinstance(result, dict) and isinstance(result.get("tools"), list):
-        result["tools"] = [
-            tool for tool in result["tools"]
-            if isinstance(tool, dict) and tool.get("name") in AI_READONLY_MCP_TOOLS
-        ]
-        return Response(frappe.as_json(body), 200, mimetype="application/json")
-    return response
-
-
-def _finalize_ai_response(frappe, response, invariants):
-    if hasattr(response, "headers") and hasattr(response.headers, "pop"):
-        response.headers.pop("Set-Cookie", None)
-    if invariants is not None:
-        companies_before, public_files_before = invariants
-        if companies_before is not None and callable(getattr(frappe, "get_all", None)):
-            companies_after = list(frappe.get_all("Company", pluck="name") or [])
-            if companies_after != companies_before:
-                raise frappe.PermissionError
-        db_count = getattr(getattr(frappe, "db", None), "count", None)
-        if public_files_before is not None and callable(db_count):
-            if db_count("File", {"is_private": 0}) != public_files_before:
-                raise frappe.PermissionError
-    return response
-
-
-def ai_maintenance_request(frappe, request, site, *, mcp):
-    # First check the real verified backup lease so sample mode never leaks write tools.
-    real_lease = has_access()
-    if not real_lease and not has_access(synthetic_read=True):
-        raise frappe.PermissionError
-    window_open = real_lease and (_active_ai_window_lease(frappe, site) is not None)
-    db_count = getattr(getattr(frappe, "db", None), "count", None)
-    invariants = (
-        (
-            list(frappe.get_all("Company", pluck="name") or []) if callable(getattr(frappe, "get_all", None)) else None,
-            db_count("File", {"is_private": 0}) if callable(db_count) else None,
-        )
-        if window_open else None
-    )
-    args = frappe.form_dict
-    if mcp:
-        payload = request.get_json()
-        if not isinstance(payload, dict):
-            raise frappe.PermissionError
-        mcp_method = payload.get("method")
-        if mcp_method in ("initialize", "notifications/initialized", "ping", "tools/list", "server/discover"):
-            resp = frappe.api.handle(request)
-            if not window_open and mcp_method in ("tools/list", "server/discover"):
-                resp = _filter_mcp_readonly_tools(frappe, resp)
-            return _finalize_ai_response(frappe, resp, invariants)
-        params = payload.get("params", {})
-        allowed_tools = AI_ALL_NATIVE_MCP_TOOLS if window_open else AI_READONLY_MCP_TOOLS
-        if mcp_method != "tools/call" or not isinstance(params, dict) or params.get("name") not in allowed_tools:
-            raise frappe.PermissionError
-        tool_name = params["name"]
-        tool_args = params.get("arguments", {})
-        if not isinstance(tool_args, dict):
-            raise frappe.PermissionError
-        target_dt = tool_args.get("doctype")
-        if target_dt in AI_FORBIDDEN_TARGET_DOCTYPES:
-            raise frappe.PermissionError
-        if target_dt == "Company":
-            if tool_name in ("create_document", "delete_document"):
-                raise frappe.PermissionError
-            if tool_args.get("name") and tool_args["name"] != os.environ.get("ERPNEXT_COMPANY"):
-                raise frappe.PermissionError
-            if tool_name == "call_document_method" and str(tool_args.get("method") or "") in ("delete", "trash", "on_trash"):
-                raise frappe.PermissionError
-        if target_dt == "File" and tool_name in ("create_document", "update_document"):
-            _require_explicit_private_file_doc(frappe, tool_args.get("data"), is_create=(tool_name == "create_document"))
-        if tool_name == "call_method" and _is_upload_method_name(tool_args.get("method")):
-            _enforce_private_upload_request(frappe, args, tool_args.get("args") if isinstance(tool_args.get("args"), dict) else tool_args)
-        _validate_ai_payload_targets(
-            frappe,
-            tool_args,
-            method_name=str(tool_args.get("method") or "") if tool_name in ("call_method", "call_document_method") else "",
-        )
-        return _finalize_ai_response(frappe, frappe.api.handle(request), invariants)
-
-    if not window_open:
-        if request.method == "GET":
-            if route := re.fullmatch(r"/api/(?:resource|v2/document)/([^/]+)(?:/([^/]+))?/?", request.path):
-                dt = unquote(route[1])
-                docname = unquote(route[2]) if route[2] else None
-                if "run_method" in args or "method" in args or not _check_ai_company_target(dt, docname):
-                    raise frappe.PermissionError
-                return _finalize_ai_response(frappe, frappe.api.handle(request), None)
-            if re.fullmatch(r"/api/v2/doctype/[^/]+/meta/?", request.path):
-                return _finalize_ai_response(frappe, frappe.api.handle(request), None)
-            if request.path in ("/api/method/bizhub_erp.api.desktop_boot", LIST_METHOD):
-                if args.get("doctype") in AI_FORBIDDEN_TARGET_DOCTYPES:
-                    raise frappe.PermissionError
-                return _finalize_ai_response(frappe, frappe.api.handle(request), None)
-            if request.path == PERMISSION_METHOD and args.get("perm_type", args.get("ptype")) == "read":
-                return _finalize_ai_response(frappe, frappe.api.handle(request), None)
-        elif request.method == "POST" and request.path == LIST_METHOD:
-            allowed_list_keys = {"doctype", "fields", "filters", "or_filters", "order_by",
-                                 "limit_start", "limit_page_length", "parent"}
-            if set(args) <= allowed_list_keys and args.get("doctype") not in AI_FORBIDDEN_TARGET_DOCTYPES:
-                return _finalize_ai_response(frappe, frappe.api.handle(request), None)
-        raise frappe.PermissionError
-
-    is_upload_route = request.path in ("/api/method/upload_file", "/api/v2/method/upload_file", "/api/v2/method/frappe.handler.upload_file")
-    req_payload = _extract_request_payload(frappe, request) if not is_upload_route else dict(args)
-    if route := re.fullmatch(r"/api/(?:resource|v2/document)/([^/]+)(?:/([^/]+))?/?", request.path):
-        dt = unquote(route[1])
-        docname = unquote(route[2]) if route[2] else None
-        if dt in AI_FORBIDDEN_TARGET_DOCTYPES:
-            raise frappe.PermissionError
-        if dt == "Company" and (request.method in ("POST", "DELETE") or (docname and docname != os.environ.get("ERPNEXT_COMPANY"))):
-            raise frappe.PermissionError
-        if dt == "File" and request.method in ("POST", "PUT", "PATCH"):
-            doc_body = _extract_rest_doc_payload(frappe, request, args)
-            _require_explicit_private_file_doc(frappe, doc_body, is_create=(request.method == "POST"))
-            _validate_ai_payload_targets(frappe, doc_body)
-        _validate_ai_payload_targets(frappe, req_payload)
-        if request.method in ("GET", "POST", "PUT", "PATCH", "DELETE"):
-            return _finalize_ai_response(frappe, frappe.api.handle(request), invariants)
-    if doc_method := re.fullmatch(r"/api/v2/document/([^/]+)/([^/]+)/method/([^/]+)/?", request.path):
-        dt, docname, mname = unquote(doc_method[1]), unquote(doc_method[2]), unquote(doc_method[3])
-        if not _check_ai_company_target(dt, docname) or (dt == "Company" and mname in ("delete", "trash", "on_trash")):
-            raise frappe.PermissionError
-        _validate_ai_payload_targets(frappe, req_payload, method_name=mname)
-        if request.method in ("GET", "POST"):
-            return _finalize_ai_response(frappe, frappe.api.handle(request), invariants)
-    if re.fullmatch(r"/api/v2/doctype/[^/]+/meta/?", request.path):
-        if request.method in ("GET", "POST"):
-            return _finalize_ai_response(frappe, frappe.api.handle(request), invariants)
-    if is_upload_route and request.method == "POST":
-        _enforce_private_upload_request(frappe, args, req_payload)
-        _validate_ai_payload_targets(frappe, dict(args), method_name="upload_file")
-        return _finalize_ai_response(frappe, frappe.api.handle(request), invariants)
-    if v2_method := re.fullmatch(r"/api/v2/method/(?!bizhub_ai_window(?:/|$))([^/]+)/?", request.path):
-        mname = unquote(v2_method[1])
-        if _is_upload_method_name(mname):
-            if request.method != "POST":
-                raise frappe.PermissionError
-            _enforce_private_upload_request(frappe, args, req_payload)
-        _validate_ai_payload_targets(frappe, req_payload, method_name=mname)
-        if request.method in ("GET", "POST"):
-            return _finalize_ai_response(frappe, frappe.api.handle(request), invariants)
-    if (request.path in (LIST_METHOD, PERMISSION_METHOD, "/api/method/bizhub_erp.api.desktop_boot")
-            or request.path.startswith("/api/method/frappe.core.doctype.data_import.data_import.")):
-        _validate_ai_payload_targets(frappe, req_payload, method_name=request.path.removeprefix("/api/method/"))
-        if request.path.startswith("/api/method/frappe.core.doctype.data_import.data_import."):
-            imp_name = req_payload.get("data_import") or req_payload.get("data_import_name")
-            if isinstance(imp_name, str) and imp_name.strip() and hasattr(frappe, "db") and callable(getattr(frappe.db, "get_value", None)):
-                ref_dt = frappe.db.get_value("Data Import", imp_name.strip(), "reference_doctype")
-                if ref_dt in AI_FORBIDDEN_TARGET_DOCTYPES or ref_dt == "Company":
-                    raise frappe.PermissionError
-        if request.method in ("GET", "POST"):
-            return _finalize_ai_response(frappe, frappe.api.handle(request), invariants)
-    raise frappe.PermissionError
+    secret = generate_keys(user)["api_secret"]
+    api_key = str(frappe.db.get_value("User", user, "api_key") or "").strip()
+    if not api_key or not secret:
+        raise RuntimeError("failed to generate native API key")
+    payload = {"message": {"status": "token_issued", "user": user, "ai_token": f"{api_key}:{secret}"}}
+    return Response(frappe.as_json(payload), 200, mimetype="application/json",
+                    headers={"Cache-Control": "no-store"})
 
 
 def _ensure_service_token_only_guard(frappe, web):
@@ -1298,9 +508,10 @@ def ledger(environ, start_response):
     request = Request(environ)
     mcp = request.path.rstrip("/") == "/api/v2/mcp"
     identify = request.path == "/api/method/frappe.auth.get_logged_user"
-    ai_window = request.path.rstrip("/") == "/api/method/bizhub_ai_window"
-    if "HTTP_AUTHORIZATION" not in environ and not mcp and not identify and not ai_window:
+    ai_access = request.path.rstrip("/") == "/api/method/bizhub_ai_access"
+    if "HTTP_AUTHORIZATION" not in environ and not mcp and not identify and not ai_access:
         return web.application(environ, start_response)
+    delegated_web = False
     try:
         web.init_request(request)
         web.validate_auth()
@@ -1311,13 +522,11 @@ def ledger(environ, start_response):
             raise frappe.PermissionError
         if _is_reserved_service_user(user, site) and "HTTP_AUTHORIZATION" not in environ:
             raise frappe.PermissionError
-        if ai_window:
-            response = handle_ai_window(frappe, request, environ, user, site, roles)
+        if ai_access:
+            response = issue_developer_key(frappe, request, environ, user, site, roles)
         elif identify and request.method in ("GET", "POST"):
             response = frappe.api.handle(request)
             frappe.cache.set_value("bizhub:verified:" + user, user, expires_in_sec=10)
-        elif user == f"bizhub-ai@{site}" and AI_MAINTENANCE_ROLE in roles and "System Manager" not in roles:
-            response = ai_maintenance_request(frappe, request, site, mcp=mcp)
         elif user == f"bizhub-task@{site}" and roles == {"BizHub 任务服务"}:
             response = task_request(frappe, request, user)
         elif user == f"bizhub-direct@{site}" and roles == {"BizHub 直投收件"}:
@@ -1349,6 +558,14 @@ def ledger(environ, start_response):
                         or (route[1] == "Company" and route[2] != os.environ["ERPNEXT_COMPANY"])):
                     raise frappe.PermissionError
             response = frappe.api.handle(request)
+        elif not _is_reserved_service_user(user, site):
+            if not (has_access() or (not mcp and request.method in ("GET", "HEAD") and has_access(synthetic_read=True))):
+                raise frappe.PermissionError
+            if not request.path.startswith("/api/"):
+                delegated_web = True
+                frappe.destroy()
+                return web.application(environ, start_response)
+            response = frappe.api.handle(request)
         else:
             raise frappe.PermissionError
         web.sync_database()
@@ -1361,7 +578,8 @@ def ledger(environ, start_response):
             frappe.db.rollback()
         response = web.handle_exception(exc)
     finally:
-        frappe.destroy()
+        if not delegated_web:
+            frappe.destroy()
     return response(environ, start_response)
 
 

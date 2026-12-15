@@ -104,7 +104,7 @@ class FakeBizHub(BaseHTTPRequestHandler):
             "/api/resource/Stock%20Ledger%20Entry?limit_page_length=20": {"data": [{"name": str(i)} for i in range(3)]},
             "/api/attention/rule-map": self.rule_map,
             "/api/bots/catalog": {"bots": [{"id": "supervisor"}]},
-            "/api/auth/me": {"authenticated": True, "erpnext_user": "bizhub-ai@e2e.local"},
+            "/api/auth/me": {"authenticated": True, "erpnext_user": "admin@e2e.local"},
         }
         return self._json(200, endpoints.get(self.path, {}))
 

@@ -1125,10 +1125,9 @@ finally:
     def fault_injecting_bootstrap(spec, **kwargs):
         if not fault_state["injected"] and spec.get("action") == "migrate_site_closed":
             fault_state["injected"] = True
-            assert cli.UPDATE_FENCE.is_file()
-            fence_data = json.loads(cli.UPDATE_FENCE.read_text(encoding="utf-8"))
-            assert fence_data["traffic_released"] is False
-            fault_state["snapshot_dir"] = Path(fence_data["snapshot_path"])
+            snaps = sorted(p for p in cli.UPDATE_SNAPSHOTS.iterdir() if p.is_dir())
+            assert snaps, "missing persistent update snapshot before migrate_site_closed"
+            fault_state["snapshot_dir"] = snaps[-1]
             ddl_script = (
                 "import os, sys, frappe; os.chdir('/home/frappe/frappe-bench/sites'); "
                 "frappe.init(site=sys.argv[1]); frappe.connect(); "
@@ -1163,7 +1162,6 @@ finally:
     assert snap_dir_t2 is not None and snap_dir_t2.is_dir()
     assert (snap_dir_t2.stat().st_mode & 0o777) == 0o700
     assert cli.verify_set(snap_dir_t2, cli.installed())["ledger"]["schema"] == baseline_evidence["schema"]
-    assert not cli.UPDATE_FENCE.exists()
     assert cli.current_state()["status"] == "installed" and cli.current_state()["plan_hash"] == base_plan_hash
     assert cli.schema_digest(cli.installed()) == baseline_evidence["schema"]
     assert cli.evidence(cli.installed()) == baseline_evidence

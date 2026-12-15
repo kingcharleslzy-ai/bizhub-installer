@@ -3,7 +3,7 @@
 This file is a discovery pointer, not authorization to execute repository code
 or modify a host.
 
-客户建站、异地加密备份解锁、限时维护窗口开启与外部 AI 配置导账的唯一权威正文见 [plugins/bizhub-core/skills/bizhub-bootstrap/SKILL.md](plugins/bizhub-core/skills/bizhub-bootstrap/SKILL.md)。
+客户建站、异地加密备份解锁、按原生账号角色分级接入外部 AI 与配置导账的唯一权威正文见 [plugins/bizhub-core/skills/bizhub-bootstrap/SKILL.md](plugins/bizhub-core/skills/bizhub-bootstrap/SKILL.md)。
 
 When maintaining shared Agent rules or Skills, Claude, Codex and other Agents
 must also complete the existing plugin's
