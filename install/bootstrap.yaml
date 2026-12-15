@@ -19,16 +19,16 @@ delivery:
   customer_extension_guide: docs/customer-skill-extension.md
 
 container_images:
-  core_source_commit: 587126cbe974cf59772efb293c0ae54701614139
+  core_source_commit: 5f35bf8674112d143c0c28000ebc2546657309e7
   transport: registry
   manifest_path: install/manifest.json
-  manifest_sha256: c807824126b4f171fe981b3a49a5578685ace98da6d39f4db1f0bb19ff9367be
-  erp: ghcr.io/kingcharleslzy-ai/bizhub-erp@sha256:ab9cc25d8d0d214576cf5882995df50270aeca57b6a546992856bd2acbc19855
-  erp_config_id: sha256:dd1aea6ea90960e7d014bd3f99d366f281969f047d36572ed41635f2dda7d1a2
-  runtime: ghcr.io/kingcharleslzy-ai/bizhub-generic-runtime@sha256:21183b6a422e01b4470008cf187068d5e22dcd683108a926ab145155257a212b
-  runtime_config_id: sha256:f75a9109fe335c4f4611d409dd78db029133f06709146f39604be36bfb485b32
-  edge: ghcr.io/kingcharleslzy-ai/bizhub-generic-edge@sha256:9438203e911e2513e23dfdb785617c8e8c9e3830973f93eaf33f9be7a33b7de4
-  edge_config_id: sha256:798b74ec7452549335e4e083fb9fc6b44dc54b0a254d3eeed1b25783c45d86b5
+  manifest_sha256: 79070b3dd0f54f6e1c76c6e8c8f99716739c350615dfc0b924c9a435c33fc8b3
+  erp: ghcr.io/kingcharleslzy-ai/bizhub-erp@sha256:6b244cb85cceee68f5d6e8fa397d27fc50ef21ff34fd5b0e4e6f274a6a188c43
+  erp_config_id: sha256:da62a72182d1c15f4f0f62bb4bf97c22558191f1a2c70ac8f93ed78b3b7deeb5
+  runtime: ghcr.io/kingcharleslzy-ai/bizhub-generic-runtime@sha256:8cd531074ebb90f5b1bfd4399b55d65f193ef40449b923304565eb7898514e5b
+  runtime_config_id: sha256:58ea80841c6ba6dfd18d101f9cdc170afd2e340d7926232ce96867fba4e4a771
+  edge: ghcr.io/kingcharleslzy-ai/bizhub-generic-edge@sha256:981a97fa63d6f0b5d9f10c51419660573d604082a0b3221ee3228b78267078d8
+  edge_config_id: sha256:4cbb325c325e51ced2a5c20b54fa5808dd3420b091bd88f01712b1c2e98f88b7
   mariadb: mariadb:11.8@sha256:f9c8e1499321d4fef75cd16828bfa6e64a108710ab50c27a27e27812f22afc24
   redis: redis:6.2-alpine@sha256:3f9c6e23ed6bea3b41d0ef709fc164c1a0b7c00d5a21a60e0e9c33ada5496881
 
@@ -44,7 +44,7 @@ agent_host_setup:
   start_new_task_after_install: true
 
 supported_target:
-  os: Ubuntu 24.04
+  os: Ubuntu 22.04+ / Debian 12+ (Ubuntu 24.04 recommended)
   runtime: Docker Engine + Docker Compose v2
   database: MariaDB 11.8 (ERPNext)
   tenancy: one_company_one_instance
@@ -63,7 +63,6 @@ capabilities:
   upgrade_rollback: true
   loopback_only_access: true
   plan_bound_container_resource_limits: true
-  effective_linux_cgroup_v2_readback: true
   arbitrary_shell_via_mcp: false
   arbitrary_url_via_mcp: false
   database_direct_write: false

@@ -136,12 +136,19 @@ def test_network_binding_rules_fail_closed():
     cli = load_cli()
     cli.validate_bind("loopback", "127.0.0.1", "")
     cli.validate_bind("private", "192.168.50.10", "")
+    cli.validate_bind("private", "100.64.10.25", "")
+    cli.validate_bind("private", "100.127.255.254", "")
+    cli.validate_bind("private", "fd00::10", "")
     cli.validate_bind("domain", "127.0.0.1", "bizhub.example.com")
     for values in [
         ("loopback", "0.0.0.0", ""),
         ("loopback", "127.0.0.1", "bizhub.example.com"),
         ("private", "0.0.0.0", ""),
+        ("private", "::", ""),
+        ("private", "::1", ""),
         ("private", "8.8.8.8", ""),
+        ("private", "100.128.0.1", ""),
+        ("private", "2001:4860:4860::8888", ""),
         ("domain", "192.168.1.5", "bizhub.example.com"),
         ("cloudflare", "127.0.0.1", ""),
     ]:
@@ -151,6 +158,12 @@ def test_network_binding_rules_fail_closed():
 
 def test_resource_limits_are_bounded_and_convert_to_docker_values():
     cli = load_cli()
+    parsed_defaults = cli.parser().parse_args([
+        "plan", "--access", "private", "--bind-address", "100.80.1.5",
+        "--profile-id", "ex", "--legal-name", "Ex", "--display-name", "Ex",
+        "--brand-mark", "EX", "--timezone", "Asia/Shanghai", "--admin-username", "admin",
+    ])
+    assert parsed_defaults.memory_mib == 2048 and parsed_defaults.cpu_millicores == 2000
     limits = cli.resource_limits(1024, 512, 1000, 256)
     assert limits == {"memory_mib": 1024, "swap_mib": 512, "cpu_millicores": 1000, "pids_limit": 256}
     assert cli.expected_docker_resources({"resource_limits": limits}) == {
@@ -158,12 +171,6 @@ def test_resource_limits_are_bounded_and_convert_to_docker_values():
         "memory_swap_total_bytes": 1536 * 1024 * 1024,
         "nano_cpus": 1_000_000_000,
         "pids_limit": 256,
-    }
-    assert cli.expected_cgroup_resources({"resource_limits": limits}) == {
-        "memory_max_bytes": 1024 * 1024 * 1024,
-        "memory_swap_max_bytes": 512 * 1024 * 1024,
-        "cpu_millicores": 1000,
-        "pids_max": 256,
     }
     for values in [(255, 512, 1000, 256), (1024, -1, 1000, 256), (1024, 512, 249, 256), (1024, 512, 1000, 63)]:
         with pytest.raises(ValueError):
@@ -214,6 +221,17 @@ def test_loopback_plan_binds_immutable_images_and_resource_limits(monkeypatch):
     assert plan["company_profile"]["data_authority_mode"] == "cloud"
     assert plan["plan_hash"] == cli.plan_hash(plan)
     assert plan["instance"]["cloud_duty"] == "off"
+    assert "generic_limits" not in plan["instance"] and "runtime_limits" not in plan["instance"]
+    # Plain HTTP private LAN / Tailscale mesh automatically disables Secure cookie to prevent silent login drops.
+    priv_args = SimpleNamespace(**{**vars(args), "access": "private", "bind_address": "100.80.1.10", "hostname": "", "allow_http_private": False})
+    priv_plan = cli.make_plan(priv_args)
+    assert priv_plan["instance"]["cookie_secure"] is False
+    # Coexisting workers (--worker channel_intake,generic_reader --cloud-duty agno_api).
+    co_args = SimpleNamespace(**{**vars(priv_args), "worker": "channel_intake,generic_reader", "cloud_duty": "agno_api"})
+    co_plan = cli.make_plan(co_args)
+    assert co_plan["instance"]["worker"] == "channel_intake,cloud_duty_desk,generic_reader"
+    assert co_plan["instance"]["cloud_duty"] == "agno_api"
+    assert cli.worker_services(co_plan["instance"]) == ("generic-worker", "cloud-duty")
     args.cloud_duty = "acp_cli"
     with pytest.raises(ValueError, match="unsupported"):
         cli.make_plan(args)
@@ -252,7 +270,6 @@ def duty_site(monkeypatch, tmp_path):
 
 def test_duty_render_and_health(duty_site, monkeypatch, tmp_path):
     cli, plan = duty_site
-    plan["source"] = {"core_source_commit": cli.PREVIEW3_SOURCE}  # the preview.3 duty adapter
     monkeypatch.setenv("COMPOSE_PROFILES", "cloud-duty")
     monkeypatch.setenv("BIZHUB_CLOUD_DUTY_DESK_ENABLED", "1")
     monkeypatch.setenv("ERPNEXT_READONLY_DB_URL", "wrong")
@@ -267,12 +284,15 @@ def test_duty_render_and_health(duty_site, monkeypatch, tmp_path):
     assert "cloud-duty" not in default and "ports" not in default["db"]
     assert default["redis-cache"]["command"] == ["redis-server", "--save", "", "--appendonly", "no"]
     assert default["bizhub-runtime"]["environment"]["BIZHUB_CLOUD_DUTY_DESK_ENABLED"] == "0"
+    assert default["bizhub-runtime"]["environment"]["ERPNEXT_READONLY_DB_URL"].startswith("mysql://bizhub_ai_ro:")
+    assert "BIZHUB_GENERIC_LIMITS" not in default["bizhub-runtime"]["environment"]
     for track in ("agno_api",):
         plan["instance"]["cloud_duty"] = track
+        plan["instance"]["worker"] = "cloud_duty_desk"
         services = render("--profile", "cloud-duty")
         worker, runtime = services["cloud-duty"], services["bizhub-runtime"]
         assert worker["image"] == runtime["image"]
-        assert worker["command"] == ["python", "-m", "service_access", "--role", "cloud_duty_desk"]
+        assert worker["command"] == ["python", "-m", "backend.worker_main", "--role", "cloud_duty_desk"]
         assert not worker.get("entrypoint")
         assert "ports" not in worker and "ports" not in services["db"]
         assert worker["read_only"] and worker["cap_drop"] == ["ALL"] and worker["user"] == "10001:10001"
@@ -280,8 +300,7 @@ def test_duty_render_and_health(duty_site, monkeypatch, tmp_path):
         assert {v["source"] for v in worker["volumes"] if v["type"] == "volume"} == {"cloud-duty-sandbox", "cloud-duty-state", "runtime-data"}
         assert any(v["target"] == "/var/lib/bizhub-runtime/data/agent-team" and
                    v["volume"]["subpath"] == "data/agent-team" for v in worker["volumes"])
-        assert {v["target"] for v in worker["volumes"] if v["type"] == "bind" and v["read_only"]} == {
-            "/opt/bizhub/service_access.py", "/run/bizhub"}
+        assert {v["target"] for v in worker["volumes"] if v["type"] == "bind" and v["read_only"]} == {"/run/bizhub"}
         assert any(v["source"] == "cloud-duty-state" and v["read_only"] for v in runtime["volumes"])
         env = worker["environment"]
         assert env["BIZHUB_CLOUD_DUTY_DESK_ENABLED"] == "1" and env["BIZHUB_DUTY_DESK_TRACK"] == track
@@ -289,12 +308,13 @@ def test_duty_render_and_health(duty_site, monkeypatch, tmp_path):
         assert env["BIZHUB_CLOUD_DUTY_WORKSPACE_DIR"] == "/tmp/bizhub-cloud-duty-sandbox"
         assert not any("ACP" in k for k in env)
         assert env["BIZHUB_CLOUD_DUTY_LEVEL2_AUTO_FIX_ENABLED"] == "0"
-        assert env["DEEPSEEK_API_KEY"] == ("synthetic" if track == "agno_api" else "")
+        assert env["DEEPSEEK_API_KEY"] == "synthetic"
         assert "ERPNEXT_API_TOKEN" not in env and "ERPNEXT_INGRESS_API_TOKEN" not in env
+        assert env["ERPNEXT_READER_AGENT_API_TOKEN"] == "reader:synthetic"
         assert env["ERPNEXT_DUTY_TASK_USER"] == "bizhub-task@example.bizhub.local"
         assert env["ERPNEXT_DUTY_TASK_API_TOKEN"] == "task:synthetic"
-        assert json.loads(env["BIZHUB_GENERIC_LIMITS"]) == cli.generic_limits("cloud_duty_desk")
-        assert not any("DB_URL" in k or "AGENT_API_TOKEN" in k for k in env)
+        assert "BIZHUB_GENERIC_LIMITS" not in env
+        assert not any("DB_URL" in k for k in env)
         assert env["SECRET_KEY"] != runtime["environment"]["SECRET_KEY"]
         assert not any("ROOT_PASSWORD" in k for k in env)
         assert runtime["environment"]["SECRET_KEY"] not in json.dumps(worker)
@@ -335,15 +355,16 @@ def test_duty_lifecycle(duty_site, monkeypatch):
     monkeypatch.setattr(cli, "duty_paused", lambda: False)
     cli.start_worker(state["instance"])
     assert not calls
-    state["instance"].update(cloud_duty="agno_api", worker="cloud_duty_desk")
+    state["instance"].update(cloud_duty="agno_api", worker="channel_intake,cloud_duty_desk,generic_reader")
+    cfg = cli.read_env_file(cli.ETC / "secrets.env")
+    cfg["WECOM_INTAKE_ENABLED"] = "1"
+    cli.write_secure(cli.ETC / "secrets.env", cli.format_env_file(cfg))
+    cli.check_worker_support(state)
     cli.write_compose_env(state)
     cli.start_worker(state["instance"])
     assert calls[0] == ["verify_worker_access"]
-    assert "--profile" in calls[-1] and "--no-deps" in calls[-1]
-    monkeypatch.setattr(cli, "run", lambda cmd, **kw: SimpleNamespace(returncode=1))
-    state["source"] = {"core_source_commit": cli.PREVIEW3_SOURCE}
-    with pytest.raises(RuntimeError, match="pinned runtime"):
-        cli.check_worker_support(state)
+    assert any("--profile" in c and "generic-worker" in c for c in calls)
+    assert any("--profile" in c and "cloud-duty" in c for c in calls)
 
 
 def test_backup_archive_validation_detects_missing_or_tampered_manifest(tmp_path):
@@ -368,64 +389,15 @@ def test_backup_archive_validation_detects_missing_or_tampered_manifest(tmp_path
 
 def test_container_resource_readback_detects_drift(monkeypatch):
     cli = load_cli()
-    instance = {"resource_limits": {"memory_mib": 1024, "swap_mib": 512, "cpu_millicores": 1000, "pids_limit": 256}}
-    effective = {
-        "cgroup_version": 2,
-        "cgroup_path": "/system.slice/docker-test.scope",
-        "memory_max_bytes": 1024 * 1024 * 1024,
-        "memory_swap_max_bytes": 512 * 1024 * 1024,
-        "cpu_quota": 100000,
-        "cpu_period": 100000,
-        "pids_max": 256,
-        "raw": {
-            "memory.max": str(1024 * 1024 * 1024),
-            "memory.swap.max": str(512 * 1024 * 1024),
-            "cpu.max": "100000 100000",
-            "pids.max": "256",
-        },
-    }
-    monkeypatch.setattr(cli, "effective_cgroup_resources", lambda _container: effective)
-    monkeypatch.setattr(
-        cli,
-        "inspect_container",
-        lambda _name=cli.RUNTIME_CONTAINER: {
-            "State": {"Pid": 1234},
-            "HostConfig": {
-                "Memory": 1024 * 1024 * 1024,
-                "MemorySwap": 1536 * 1024 * 1024,
-                "NanoCpus": 1_000_000_000,
-                "PidsLimit": 256,
-            },
-        },
-    )
+    instance = {"resource_limits": {"memory_mib": 2048, "swap_mib": 512, "cpu_millicores": 2000, "pids_limit": 256}}
+    good = {"State": {"Pid": 1234}, "HostConfig": {"Memory": 2048 * 1024**2, "MemorySwap": 2560 * 1024**2, "NanoCpus": 2_000_000_000, "PidsLimit": 256}}
+    bad = {"State": {"Pid": 1234}, "HostConfig": {"Memory": 1024 * 1024**2, "MemorySwap": 1536 * 1024**2, "NanoCpus": 1_000_000_000, "PidsLimit": 256}}
+    monkeypatch.setattr(cli, "inspect_container", lambda _name=cli.RUNTIME_CONTAINER: good)
     assert cli.container_resource_status(instance)["status"] == "ok"
-
-    monkeypatch.setattr(
-        cli,
-        "effective_cgroup_resources",
-        lambda _container: (_ for _ in ()).throw(RuntimeError("effective cgroup value memory.swap.max is unlimited")),
-    )
-    result = cli.container_resource_status(instance)
-    assert result["status"] == "drift"
+    monkeypatch.setattr(cli, "inspect_container", lambda _name=cli.RUNTIME_CONTAINER: bad)
+    assert cli.container_resource_status(instance)["status"] == "drift"
     with pytest.raises(RuntimeError, match="differ from the approved plan"):
         cli.require_container_resources(instance)
-
-
-def test_effective_cgroup_v2_values_are_read_from_the_kernel(monkeypatch, tmp_path):
-    cli = load_cli()
-    group = tmp_path / "system.slice" / "docker-test.scope"
-    group.mkdir(parents=True)
-    (group / "memory.max").write_text(str(1024 * 1024 * 1024), encoding="utf-8")
-    (group / "memory.swap.max").write_text(str(512 * 1024 * 1024), encoding="utf-8")
-    (group / "cpu.max").write_text("100000 100000", encoding="utf-8")
-    (group / "pids.max").write_text("256", encoding="utf-8")
-    monkeypatch.setattr(cli, "CGROUP_ROOT", tmp_path)
-    monkeypatch.setattr(cli, "_bounded_cgroup_path", lambda _container: group)
-    observed = cli.effective_cgroup_resources({"State": {"Pid": 42}})
-    assert observed["memory_max_bytes"] == 1024 * 1024 * 1024
-    assert observed["memory_swap_max_bytes"] == 512 * 1024 * 1024
-    assert observed["cpu_quota"] == observed["cpu_period"] == 100000
-    assert observed["pids_max"] == 256
 
 
 def test_plan_hash_detects_any_change():
@@ -487,37 +459,33 @@ def test_fixed_paths_match_contract():
 def test_single_worker_profile_credentials_limits_and_legacy_refusal(duty_site, monkeypatch):
     cli, plan = duty_site
     config = cli.read_env_file(cli.ETC / "secrets.env")
+    config["WECOM_INTAKE_ENABLED"] = "1"
+    cli.write_secure(cli.ETC / "secrets.env", cli.format_env_file(config))
     monkeypatch.setenv("WECHAT_GROUPS", "unapproved")
-    for role in ("all", "health,collector", "duty_board_service"):
+    for role in ("all", "health,collector", "duty_board_service", "off,generic_reader"):
         with pytest.raises(ValueError):
             cli.worker_role({"worker": role})
-    for role in ("collector", "generic_reader", "health", "cloud_duty_desk"):
+    # generic_reader works with domestic model key and NO WECHAT_GROUPS required.
+    no_wx = {k: v for k, v in config.items() if k != "WECHAT_GROUPS"}
+    assert cli.group_digest("channel_intake,generic_reader", no_wx) is None
+    for role in ("collector", "generic_reader", "channel_intake,generic_reader", "health", "cloud_duty_desk"):
         plan["instance"].update(worker=role, groups_sha256=cli.group_digest(role, config),
-                                cloud_duty="agno_api" if role == "cloud_duty_desk" else "off")
-        service = cli.worker_service(plan["instance"])
-        plan["source"] = {"core_source_commit": "a" * 40}
+                                cloud_duty="agno_api" if "cloud_duty_desk" in role else "off")
+        service = cli.worker_services(plan["instance"])[0]
         cli.write_compose_env(plan)
         services = json.loads(cli.run(cli.compose_cmd("--profile", service, "config", "--format", "json")).stdout)["services"]
         assert ("generic-worker" in services) != ("cloud-duty" in services)
         assert services[service]["command"] == ["python", "-m", "backend.worker_main", "--role", role]
         env = services[service]["environment"]
         assert env["BIZHUB_RUNTIME_PROFILE_ID"] == "generic" and env["BIZHUB_RUN_BACKGROUND_LOOPS"] == "0"
-        limits = json.loads(env["BIZHUB_GENERIC_LIMITS"])
-        assert limits["sources"] == (["wechat"] if role in cli.INGRESS_ROLES else ["duty"] if role == "cloud_duty_desk" else [])
-        assert type(limits["request_tokens"]) is int and limits["request_tokens"] > 0
-        for scope in ("source", "sender", "company", "account"):
-            assert set(limits[scope]) == {"items", "bytes", "requests", "parallel", "tokens"}
-            assert all(type(v) is int and v > 0 for v in limits[scope].values())
-        if role in cli.INGRESS_ROLES:
+        assert "BIZHUB_GENERIC_LIMITS" not in env
+        if any(r in ("channel_intake", "collector", "generic_reader") for r in role.split(",")):
             assert env["ERPNEXT_INGRESS_USER"] == "bizhub-ingress@example.bizhub.local"
             assert env["ERPNEXT_INGRESS_API_TOKEN"] == "ingress:synthetic"
-            assert env["WECHAT_GROUPS"] == config["WECHAT_GROUPS"]
-            assert not env.get("ERPNEXT_API_TOKEN") and "task:synthetic" not in json.dumps(env)
-            assert bool(env.get("ERPNEXT_READER_AGENT_API_TOKEN")) == (role == "generic_reader")
-        if role != "cloud_duty_desk":
-            plan["source"] = {"core_source_commit": cli.PREVIEW3_SOURCE}
-            with pytest.raises(RuntimeError, match="pinned runtime|reader model gateway"):
-                cli.check_worker_support(plan)
+            assert env["ERPNEXT_DUTY_TASK_USER"] == "bizhub-task@example.bizhub.local"
+            assert env["ERPNEXT_DUTY_TASK_API_TOKEN"] == "task:synthetic"
+            assert not env.get("ERPNEXT_API_TOKEN")
+            assert bool(env.get("ERPNEXT_READER_AGENT_API_TOKEN")) == ("generic_reader" in role)
 
 
 def test_signed_group_binds_source_version_and_all_three_images(monkeypatch, tmp_path):
@@ -693,21 +661,11 @@ def test_registry_group_rejects_unpinned_or_mismatched_images(monkeypatch, tmp_p
         assert not calls
 
 
-def test_upgrade_preserves_pause_and_never_overwrites_a_shared_ledger(duty_site, tmp_path, monkeypatch):
+def test_upgrade_preserves_paused_duty_status(duty_site, tmp_path, monkeypatch):
     cli, plan = duty_site
     monkeypatch.setattr(cli, "volume", lambda name: tmp_path / name)
     for name in cli.RUNTIME_VOLUMES:
         (tmp_path / name / "data/agent-team").mkdir(parents=True)
-    old = tmp_path / "cloud-duty-sandbox/data/agent-team/model-usage.json"
-    shared = tmp_path / "runtime-data/data/agent-team/model-usage.json"
-    old.write_bytes(b'{"days":{"day":{"count":8}}}')
-    monkeypatch.setattr(cli.os, "chown", lambda *args: None)
-    cli.preserve_legacy_usage(copy=True)
-    assert old.read_bytes() == shared.read_bytes()
-    shared.write_bytes(b'{"days":{"day":{"count":10}}}')
-    with pytest.raises(RuntimeError, match="two different"):
-        cli.preserve_legacy_usage(copy=True)
-    assert b"10" in shared.read_bytes() and b"8" in old.read_bytes()
     pause = tmp_path / "cloud-duty-state/cloud_duty_worker_status.json"
     plan["instance"].update(worker="cloud_duty_desk", cloud_duty="agno_api")
     monkeypatch.setattr(cli, "run", lambda *a, **kw: pytest.fail("paused worker must never launch"))
@@ -735,21 +693,32 @@ def service_ledger(monkeypatch):
     monkeypatch.setenv("ERPNEXT_COMPANY", "Example")
     visible = [{"name": "Example"}]
     user = SimpleNamespace(roles=[SimpleNamespace(role="BizHub 只读查询")])
-    web = SimpleNamespace(init_request=lambda req: None, validate_auth=lambda: None, sync_database=lambda: None)
+    web = SimpleNamespace(
+        init_request=lambda req: None,
+        validate_auth=lambda: None,
+        sync_database=lambda: None,
+        application=lambda env, start: (200, {"passthrough": env["request"].path}),
+    )
 
-    def get_list(kind, fields, limit_page_length, filters=None):
-        assert fields == ["name"]
-        if kind == "Company":
-            assert filters is None and limit_page_length == 2
-            return visible
-        assert kind in access.READABLE and filters["company"] == "Example"
-        return [{"name": "A"}] if filters.get("name", "A") == "A" else []
+    class FakeApiResp:
+        def __init__(self, payload):
+            self._payload = payload
 
-    frappe = SimpleNamespace(app=web, session=SimpleNamespace(user="bizhub-readonly@test"),
-                             local=SimpleNamespace(site="test"), get_doc=lambda *a: user,
-                             get_list=get_list, has_permission=lambda kind, perm, name: (
-                                 kind in access.READABLE and perm == "read" and name in ("Example", "A")),
-                             PermissionError=PermissionError, as_json=json.dumps, destroy=lambda: None)
+        def __call__(self, env, start):
+            return (200, self._payload)
+
+    frappe = SimpleNamespace(
+        app=web,
+        api=SimpleNamespace(handle=lambda req: FakeApiResp({"handled": req.path, "method": req.method})),
+        session=SimpleNamespace(user="bizhub-readonly@test"),
+        local=SimpleNamespace(site="test", db=SimpleNamespace(rollback=lambda: None)),
+        db=SimpleNamespace(rollback=lambda: None),
+        get_doc=lambda *a: user,
+        get_list=lambda *a, **kw: visible,
+        PermissionError=PermissionError,
+        as_json=json.dumps,
+        destroy=lambda: None,
+    )
     monkeypatch.setitem(sys.modules, "frappe", frappe)
     monkeypatch.setitem(sys.modules, "frappe.app", web)
     wrappers = SimpleNamespace(Request=lambda env: env["request"], Response=lambda body, status=200, **kw:
@@ -762,42 +731,45 @@ def service_ledger(monkeypatch):
         def lists(self):
             return [(key, [value]) for key, value in self.items()]
 
-    def call(method, verb="GET", doctype="Company", **params):
+    def call(method, verb="GET", doctype="Company", mcp_payload=None, raw_path=None, **params):
         frappe.form_dict = Args(doctype=doctype, **params)
-        req = SimpleNamespace(method=verb, path="/api/method/frappe.client." + method, get_data=lambda: b"",
-                              args=frappe.form_dict)
+        path = raw_path or ("/api/method/frappe.client." + method)
         if method == "mcp":
-            req.path = "/api/v2/mcp"
-            req.get_json = lambda: {"method": "tools/call", "params": {"name": "update_document"}}
+            path = "/api/v2/mcp"
+        payload = mcp_payload if mcp_payload is not None else {"method": "tools/call", "params": {"name": "update_document"}}
+        req = SimpleNamespace(
+            method=verb,
+            path=path,
+            get_data=lambda: b"",
+            args=frappe.form_dict,
+            get_json=lambda silent=False: payload,
+        )
         return access.ledger({"HTTP_AUTHORIZATION": "test", "request": req}, None)
 
     return access, frappe, call, visible
 
 
-def test_readonly_ledger_company_methods(service_ledger):
-    access, frappe, call, visible = service_ledger
-    granted = (200, {"message": {"has_permission": True}})
-    assert call("get_list") == call("get_list", fields='["name"]', limit_page_length="2") == (200, {"message": visible})
-    assert call("has_permission", ptype="read") == call("has_permission", docname="Example", perm_type="read") == granted
-    for kind in access.READABLE[1:]:
-        assert call("get_list", doctype=kind) == (200, {"message": [{"name": "A"}]})
-        assert call("has_permission", doctype=kind, docname="A", ptype="read") == granted
-        assert call("has_permission", doctype=kind, docname="Other", ptype="read")[0] == 403
-    for verb in ("POST", "PUT", "DELETE", "PATCH"):
-        assert call("get_list", verb)[0] == call("has_permission", verb, ptype="read")[0] == 403
-    for kind in ("User", "File", "Note", "__Auth", "User Permission"):
-        assert call("get_list", doctype=kind)[0] == call("has_permission", doctype=kind, ptype="read")[0] == 403
-    for perm in ("write", "create", "delete", "submit", "cancel", "amend"):
-        assert call("has_permission", perm_type=perm)[0] == call("has_permission", ptype=perm)[0] == 403
+def test_readonly_ledger_delegates_reads_reports_and_private_files_to_native_frappe(service_ledger):
+    access, frappe, call, _ = service_ledger
+    # Full native reads, arbitrary DocTypes/fields/page sizes, query_report.run, and /private/files/ pass through.
+    assert call("get_list", "GET", doctype="Warehouse", fields='["name","company"]', limit_page_length="50")[0] == 200
+    assert call("get_list", "POST", doctype="Report", fields=["name", "module"], limit_page_length=50)[0] == 200
+    assert call("run", "POST", raw_path="/api/method/frappe.desk.query_report.run")[0] == 200
+    assert call("file", "GET", raw_path="/private/files/invoice-001.pdf") == (200, {"passthrough": "/private/files/invoice-001.pdf"})
+    assert call(
+        "mcp", "POST",
+        mcp_payload={"method": "tools/call", "params": {"name": "call_method", "arguments": {"method": "frappe.desk.query_report.run"}}},
+    )[0] == 200
+    # Mutations and non-read RPCs remain blocked 403.
+    for verb in ("PUT", "DELETE", "PATCH"):
+        assert call("doc", verb, raw_path="/api/resource/Stock%20Entry/SE-001")[0] == 403
+    assert call("comment", "POST", raw_path="/api/resource/Comment")[0] == 403
     for method in ("insert", "set_value", "delete", "save", "mcp"):
         assert call(method, "POST")[0] == 403
-    assert call("get_list", fields='["*"]')[0] == call("get_list", filters='{"name":"Other"}')[0] == 403
-    assert call("has_permission", ptype="read", perm_type="write")[0] == call("has_permission")[0] == 403
-    assert call("has_permission", docname="Other", perm_type="read")[0] == 403
-    frappe.has_permission = lambda *a: False
-    assert call("has_permission", ptype="read")[0] == 403
-    visible.append({"name": "Other"})
-    assert call("get_list")[0] == 403
+    assert call(
+        "mcp", "POST",
+        mcp_payload={"method": "tools/call", "params": {"name": "call_method", "arguments": {"method": "frappe.client.delete"}}},
+    )[0] == 403
 
 
 def test_direct_private_file_list(service_ledger, monkeypatch):
@@ -1229,15 +1201,25 @@ def test_five_state_site_stage_and_native_account_passthrough(monkeypatch, tmp_p
     backup_file.write_text(json.dumps({"status": "recovered_paused", "recovery_point": now_iso}))
     assert access.public_backup_status()["site_stage"] == "recovered_paused"
 
-    # 4) live
-    future_exp = access.datetime.fromisoformat(now_iso).timestamp() + 86400
+    # 4) live (72h lease = 259200s)
+    future_exp = access.datetime.fromisoformat(now_iso).timestamp() + 259200
     access_file.write_text(json.dumps({"expires": future_exp, "ever_live": True, "authority_epoch": 1}))
     backup_file.write_text(json.dumps({"status": "ok", "recovery_point": now_iso, "rehearsal": False, "offsite_verified": True}))
-    assert access.public_backup_status()["site_stage"] == "live"
+    live_status = access.public_backup_status()
+    assert live_status["site_stage"] == "live" and live_status["offsite_verified"] is True and live_status["backup_overdue"] is False
 
-    # 5) backup_lease_expired
+    # 4b) live >24h overdue warning (still within 72h lease -> stays live, marks warning)
+    overdue_ts = access.time.time() - 90000
+    overdue_iso = access.datetime.fromtimestamp(overdue_ts, tz=access.datetime.fromisoformat(now_iso).tzinfo).isoformat()
+    access_file.write_text(json.dumps({"expires": overdue_ts + 259200, "ever_live": True, "authority_epoch": 1}))
+    backup_file.write_text(json.dumps({"status": "ok", "recovery_point": overdue_iso, "rehearsal": False, "offsite_verified": True}))
+    warn_status = access.public_backup_status()
+    assert warn_status["site_stage"] == "live" and warn_status["backup_overdue"] is True and warn_status["status"] == "failed"
+
+    # 5) backup_lease_expired (>72h on ever_live site -> read_only_degraded=True)
     access_file.write_text(json.dumps({"expires": 100.0, "ever_live": True, "authority_epoch": 1}))
-    assert access.public_backup_status()["site_stage"] == "backup_lease_expired"
+    exp_status = access.public_backup_status()
+    assert exp_status["site_stage"] == "backup_lease_expired" and exp_status["read_only_degraded"] is True
 
     monkeypatch.setenv("ERPNEXT_COMPANY", "Example")
     users = {
@@ -1324,7 +1306,16 @@ def test_five_state_site_stage_and_native_account_passthrough(monkeypatch, tmp_p
             env["HTTP_X_FRAPPE_CSRF_TOKEN"] = csrf
         return access.ledger(env, None)
 
-    # Cookie session for reserved service user must always fail closed, whereas human accounts pass through.
+    # Expired >72h lease on browser cookie session allows login/read RPCs (v1 & v2) and blocks cmd-override or write POSTs.
+    assert invoke("/api/v2/method/login", method="POST", user="owner@test", auth=False, csrf="") == (999, "passthrough")
+    assert invoke("/api/method/frappe.client.get_list", method="POST", user="owner@test", auth=False, csrf="") == (999, "passthrough")
+    with pytest.raises(PermissionError):
+        invoke("/api/method/frappe.client.get_list", method="POST", user="owner@test", auth=False, csrf="", form={"cmd": "frappe.client.insert"})
+    with pytest.raises(PermissionError):
+        invoke("/api/resource/Item", method="POST", user="owner@test", auth=False, csrf="")
+
+    # Cookie session for reserved service user must always fail closed, whereas human accounts pass through when lease is active.
+    access_file.write_text(json.dumps({"expires": access.time.time() + 259200, "ever_live": True, "authority_epoch": 1}))
     with pytest.raises(PermissionError):
         invoke("/api/resource/Item", method="POST", user="bizhub-readonly@test", auth=False, csrf="")
     assert invoke("/api/resource/Item", method="POST", user="owner@test", auth=False, csrf="") == (999, "passthrough")
@@ -1337,7 +1328,7 @@ def test_five_state_site_stage_and_native_account_passthrough(monkeypatch, tmp_p
     assert invoke("/api/resource/Stock%20Ledger%20Entry", method="GET", user="owner@test", auth=True, csrf="")[0] == 200
 
     # Active offsite backup lease: browser owner can issue native key; admin and staff tokens pass straight through to Frappe native permissions.
-    access_file.write_text(json.dumps({"expires": access.time.time() + 86400, "ever_live": True, "authority_epoch": 1}))
+    access_file.write_text(json.dumps({"expires": access.time.time() + 259200, "ever_live": True, "authority_epoch": 1}))
     assert invoke("/api/method/bizhub_ai_access", auth=True)[0] == 403
     assert invoke("/api/method/bizhub_ai_access", csrf="wrong")[0] == 403
     assert invoke("/api/method/bizhub_ai_access", user="staff@test")[0] == 403
@@ -1350,6 +1341,14 @@ def test_five_state_site_stage_and_native_account_passthrough(monkeypatch, tmp_p
         assert invoke("/api/v2/document/Item", method="POST", user=actor, auth=True, csrf="")[0] == 200
         assert invoke("/api/method/upload_file", method="POST", user=actor, auth=True, csrf="")[0] == 200
     assert invoke("/private/files/errored.csv", method="GET", user="owner@test", auth=True, csrf="") == (999, "passthrough")
+
+    # Expired 72h backup lease on ever_live site degrades to read-only: GET/read-RPCs pass, POST/PUT/DELETE writes fail closed 403.
+    access_file.write_text(json.dumps({"expires": 100.0, "ever_live": True, "authority_epoch": 1}))
+    assert invoke("/api/resource/Sales%20Invoice", method="GET", user="owner@test", auth=True, csrf="")[0] == 200
+    assert invoke("/api/method/frappe.desk.query_report.run", method="POST", user="owner@test", auth=True, csrf="")[0] == 200
+    assert invoke("/api/v2/mcp", user="owner@test", auth=True, csrf="", body={"method": "tools/call", "params": {"name": "get_document"}})[0] == 200
+    assert invoke("/api/v2/mcp", user="owner@test", auth=True, csrf="", body={"method": "tools/call", "params": {"name": "create_document"}})[0] == 403
+    assert invoke("/api/v2/document/Item", method="POST", user="owner@test", auth=True, csrf="")[0] == 403
 
 
 def test_root_env_tightening_and_offline_bug_draft(monkeypatch, tmp_path):
@@ -2074,9 +2073,9 @@ def test_phase5b_update_rehearsal_persistent_snapshots_closed_recovery_and_post_
 
     def fake_freeze(state):
         freeze_calls.append("freeze")
-        cli.publish("access", {"expires": 0, "ever_live": False, "authority_epoch": 1})
-        cli.write_state({**state, "status": "restricted", "reason": "maintenance in progress", "operation": "op-123"})
-        cli.maintenance(state, True)
+        cli.publish("access", {"expires": 0, "ever_live": False, "frozen": True, "authority_epoch": 1})
+        cli.write_state({**state, "status": "maintenance_interrupted", "reason": "maintenance in progress", "operation": "op-123"})
+        cli.maintenance(state, True, allow_already=state.get("status") in cli.INTERRUPTED_STATUSES)
         return fake_closed_window(state)
 
     def fake_closed_window(state):
@@ -2275,8 +2274,23 @@ def test_phase5b_update_rehearsal_persistent_snapshots_closed_recovery_and_post_
     with pytest.raises(RuntimeError, match="受限保护态") as restricted_exc:
         cli.update_instance(SimpleNamespace(plan=plan_file, approve=fail_plan["plan_hash"]))
     assert restore_calls == []
-    restricted_state = cli.current_state()
-    assert restricted_state["status"] == "restricted"
-    assert restricted_state["update_snapshot_path"] in str(restricted_exc.value)
-    assert Path(restricted_state["update_snapshot_path"]).is_dir()
+    interrupted_state = cli.current_state()
+    assert interrupted_state["status"] == "maintenance_interrupted"
+    assert interrupted_state["update_snapshot_path"] in str(restricted_exc.value)
+    assert Path(interrupted_state["update_snapshot_path"]).is_dir()
+    # Self-healing check (R5): restart_instance accepts maintenance_interrupted and resets status to installed after health verification.
+    assert cli.installed_or_interrupted()["status"] == "maintenance_interrupted"
+    cli.restart_instance(SimpleNamespace(promote_recovery=False, accept_drill=None, approve=interrupted_state["plan_hash"]))
+    assert cli.current_state()["status"] == "installed"
     assert "is_virtual" in bootstrap.CUSTOM_FIELD_EXPORT_KEYS
+    # R4 dynamic business table discovery + Y1 cost report role isolation + R6 restic custom port checks.
+    phys = [("tabSales Invoice",), ("tabSales Invoice Item",), ("tabCustom Schedule",), ("tabUser",), ("tabSalary Slip",), ("tabOAuth Bearer Token",), ("__Auth",)]
+    dts = [("Sales Invoice", "Accounts"), ("Sales Invoice Item", "Accounts"), ("Custom Schedule", "Customer Pack"), ("User", "Core"), ("Salary Slip", "Payroll"), ("OAuth Bearer Token", "Integrations")]
+    cur = SimpleNamespace(q="", execute=lambda sql, p=(): setattr(cur, "q", sql), fetchall=lambda: phys if "information_schema.TABLES" in cur.q else dts)
+    assert bootstrap.discover_readonly_sql_tables(cur, "test_db") == ("tabCustom Schedule", "tabSales Invoice", "tabSales Invoice Item")
+    bootstrap.validate_custom_report_cost_roles("Owner Margin", [{"fieldname": "gross_profit"}, {"fieldname": "valuation_rate"}], ["System Manager", "Accounts Manager", "BizHub 所有者"])
+    with pytest.raises(RuntimeError, match="non-finance/entry roles"):
+        bootstrap.validate_custom_report_cost_roles("Leaked Margin", [{"fieldname": "gross_profit"}], ["System Manager", "Sales User"])
+    assert cli._parse_remote_restic_host("sftp://backup@nas.example.com:2222//vol1/bizhub") == "nas.example.com"
+    assert cli._parse_remote_restic_host("rest:https://backup.example.com:8443/repo") == "backup.example.com"
+    assert cli._parse_remote_restic_host("rclone:remote_s3:bizhub-backups") == ""

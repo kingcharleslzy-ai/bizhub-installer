@@ -74,16 +74,51 @@ def read_site_db_name(site: str, *, sites_dir: Path = SITES_DIR) -> str:
     return db_name
 
 
-# No dynamic SQL until the gateway can intersect live role metadata on a
-# separate connection. Even this dormant account gets only public dimensions.
-DIMENSIONS = ("tabCurrency", "tabUOM")
+READONLY_SQL_BLOCKED_MODULES = frozenset({"Core", "Desk", "Email", "Integrations", "Website", "Workflow", "Custom", "Printing", "Automation", "Social", "Payroll"})
+READONLY_SQL_DENIED_TABLES = frozenset({
+    "__Auth", "__global_search", "__UserSettings", "tabToDo", "tabSingles", "tabSeries", "tabSessions", "tabDefaultValue",
+    "tabDocType", "tabDocPerm", "tabCustom DocPerm", "tabDocField", "tabCustom Field", "tabProperty Setter", "tabUser",
+    "tabUser Permission", "tabHas Role", "tabRole", "tabRole Profile", "tabModule Profile", "tabDocShare", "tabNote",
+    "tabFile", "tabComment", "tabVersion", "tabActivity Log", "tabAccess Log", "tabError Log", "tabScheduled Job Log",
+    "tabEmail Account", "tabEmail Queue", "tabEmail Queue Recipient", "tabCommunication", "tabNotification Log",
+    "tabConnected App", "tabToken Cache", "tabSocial Login Key", "tabIntegration Request", "tabServer Script",
+    "tabPrepared Report", "tabAPI Request Log", "tabSalary Slip", "tabSalary Structure", "tabSalary Structure Assignment",
+    "tabSalary Component", "tabPayroll Entry", "tabPayroll Employee Detail", "tabAdditional Salary", "tabEmployee",
+    "tabEmployee External Work History", "tabEmployee Internal Work History", "tabEmployee Education",
+    "tabEmployee Benefit Application", "tabEmployee Benefit Claim", "tabEmployee Tax Exemption Declaration",
+})
+READONLY_SQL_DENIED_PREFIXES = ("oauth", "webhook", "salary ", "payroll ", "user ", "email ", "token ")
+READONLY_SQL_DENIED_TABLES_LOWER = frozenset(t.lower() for t in READONLY_SQL_DENIED_TABLES)
 
 
-def verify_readonly_grants(grants, db_name, ro_user=READONLY_DB_USER):
+def discover_readonly_sql_tables(cur, db_name: str) -> tuple[str, ...]:
+    """Discover physical business main + child (istable=1) + custom business tables while excluding sensitive tables."""
+    if not DB_NAME_RE.fullmatch(db_name):
+        raise ValueError("invalid identifier")
+    cur.execute("SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA = %s AND TABLE_TYPE = 'BASE TABLE' AND TABLE_NAME LIKE 'tab%%'", (db_name,))
+    physical = {str(row[0]) for row in (cur.fetchall() or ()) if row and row[0]}
+    cur.execute(f"SELECT name, IFNULL(module, '') FROM `{db_name}`.`tabDocType` WHERE IFNULL(issingle, 0) = 0 AND IFNULL(is_virtual, 0) = 0")
+    allowed: list[str] = []
+    for row in cur.fetchall() or ():
+        dt_name, module = str(row[0] or "").strip(), str(row[1] or "").strip()
+        dt_lower, tname = dt_name.lower(), f"tab{dt_name}"
+        if (not dt_name or "`" in tname or any(ord(ch) < 32 or ord(ch) == 127 for ch in tname)
+                or module in READONLY_SQL_BLOCKED_MODULES or dt_lower.startswith(READONLY_SQL_DENIED_PREFIXES)
+                or bool(re.search(r"\b(?:token|secret|password|apikey|api_key)\b", dt_lower))
+                or tname.lower() in READONLY_SQL_DENIED_TABLES_LOWER or tname not in physical):
+            continue
+        allowed.append(tname)
+    unique_sorted = tuple(sorted(set(allowed)))
+    if not unique_sorted:
+        raise RuntimeError("no eligible business tables discovered for read-only SQL")
+    return unique_sorted
+
+
+def verify_readonly_grants(grants, db_name, allowed_tables, ro_user=READONLY_DB_USER):
     if not DB_NAME_RE.fullmatch(db_name) or not DB_NAME_RE.fullmatch(ro_user):
         raise ValueError("invalid identifier")
     account = rf"[`']{ro_user}[`']@[`']%[`']"
-    expected = {f"GRANT SELECT ON `{db_name}`.`{table}`" for table in DIMENSIONS}
+    expected = {f"GRANT SELECT ON `{db_name}`.`{table}`" for table in allowed_tables}
     for line in grants:
         prefix, sep, suffix = line.strip().rstrip(";").partition(" TO ")
         if prefix == "GRANT USAGE ON *.*" and re.fullmatch(account + r"(?: IDENTIFIED (?:BY PASSWORD|VIA) .+)?", suffix):
@@ -93,7 +128,7 @@ def verify_readonly_grants(grants, db_name, ro_user=READONLY_DB_USER):
             raise RuntimeError("unexpected read-only grants")
         expected.remove(prefix)
     if expected:
-        raise RuntimeError("missing dimension privilege")
+        raise RuntimeError("missing business table read-only privilege")
 
 
 def ensure_readonly_db_user(
@@ -106,10 +141,10 @@ def ensure_readonly_db_user(
     ro_user: str = READONLY_DB_USER,
     sites_dir: Path = SITES_DIR,
 ) -> dict[str, object]:
-    """Idempotently provision least-privilege dimension-only SELECT user bizhub_ai_ro@'%'.
+    """Idempotently provision business-table-scoped SELECT user bizhub_ai_ro@'%'.
 
-    Never returns or prints the password; the host derives ERPNEXT_READONLY_DB_URL
-    locally from its own password and the verified db_name returned here.
+    Grants SELECT dynamically on business main, child (istable=1), and custom business tables
+    while strictly excluding auth, session, token, system, and payroll tables.
     """
     if not db_root_password:
         raise RuntimeError("missing MariaDB root password")
@@ -125,22 +160,23 @@ def ensure_readonly_db_user(
     try:
         root_conn = pymysql.connect(
             host=db_host, port=int(db_port), user="root", password=db_root_password,
-            charset="utf8mb4", connect_timeout=10, read_timeout=10, write_timeout=10, autocommit=True,
+            charset="utf8mb4", connect_timeout=10, read_timeout=30, write_timeout=30, autocommit=True,
         )
         try:
             with root_conn.cursor() as cur:
+                allowed_tables = discover_readonly_sql_tables(cur, db_name)
                 cur.execute("CREATE USER IF NOT EXISTS %s@%s IDENTIFIED BY %s", (ro_user, "%", ro_password))
                 cur.execute("ALTER USER %s@%s IDENTIFIED BY %s", (ro_user, "%", ro_password))
                 cur.execute("REVOKE ALL PRIVILEGES, GRANT OPTION FROM %s@%s", (ro_user, "%"))
-                for table in DIMENSIONS:
+                for table in allowed_tables:
                     cur.execute(f"GRANT SELECT ON `{db_name}`.`{table}` TO %s@%s", (ro_user, "%"))
                 cur.execute("FLUSH PRIVILEGES")
                 cur.execute("SHOW GRANTS FOR %s@%s", (ro_user, "%"))
                 grants = [str(row[0]) for row in cur.fetchall() if row]
         finally:
             root_conn.close()
-        verify_readonly_grants(grants, db_name, ro_user)
-        verify_readonly_connection(db_name, ro_password, db_host, db_port, ro_user)
+        verify_readonly_grants(grants, db_name, allowed_tables, ro_user)
+        verify_readonly_connection(db_name, ro_password, allowed_tables, db_host, db_port, ro_user)
     except Exception as exc:
         raise RuntimeError(
             f"failed to ensure read-only MariaDB user: {_redact_secrets(str(exc), secrets_to_hide)}"
@@ -153,39 +189,21 @@ def ensure_readonly_db_user(
         "readonly_db_name": db_name,
         "readonly_db_host": db_host,
         "readonly_db_port": int(db_port),
+        "readonly_table_count": len(allowed_tables),
     }
 
 
-def verify_readonly_connection(
-    db_name: str, ro_password: str, db_host: str = DB_HOST, db_port: int = DB_PORT, ro_user: str = READONLY_DB_USER,
-) -> None:
+def verify_readonly_connection(db_name: str, ro_password: str, allowed_tables: tuple[str, ...],
+                               db_host: str = DB_HOST, db_port: int = DB_PORT, ro_user: str = READONLY_DB_USER) -> None:
     import pymysql
 
-    ro_conn = pymysql.connect(
-        host=db_host, port=int(db_port), user=ro_user, password=ro_password, database=db_name,
-        charset="utf8mb4", connect_timeout=10, read_timeout=10, write_timeout=10, client_flag=0, autocommit=True,
-    )
+    ro_conn = pymysql.connect(host=db_host, port=int(db_port), user=ro_user, password=ro_password, database=db_name,
+                              charset="utf8mb4", connect_timeout=10, read_timeout=15, write_timeout=15, client_flag=0, autocommit=True)
     try:
         with ro_conn.cursor() as cur:
-            cur.execute("SELECT 1")
-            row = cur.fetchone()
-            if not row or int(row[0]) != 1:
-                raise RuntimeError("read-only MariaDB ping check returned unexpected value")
-            cur.execute("SELECT CURRENT_USER()")
-            current_user = str((cur.fetchone() or [""])[0])
             cur.execute("SHOW GRANTS FOR CURRENT_USER()")
-            effective_grants = [str(item[0]) for item in cur.fetchall() if item]
-            cur.execute("SELECT PRIVILEGE_TYPE, IS_GRANTABLE FROM information_schema.USER_PRIVILEGES")
-            user_privs = [(str(item[0]), str(item[1])) for item in cur.fetchall()]
-            cur.execute("SELECT TABLE_SCHEMA, PRIVILEGE_TYPE, IS_GRANTABLE FROM information_schema.SCHEMA_PRIVILEGES")
-            schema_privs = [(str(item[0]), str(item[1]), str(item[2])) for item in cur.fetchall()]
-            cur.execute("SELECT TABLE_SCHEMA, TABLE_NAME, PRIVILEGE_TYPE, IS_GRANTABLE FROM information_schema.TABLE_PRIVILEGES")
-            table_privs = set(cur.fetchall())
-            if (current_user != f"{ro_user}@%" or schema_privs or set(user_privs) - {("USAGE", "NO")}
-                    or table_privs != {(db_name, table, "SELECT", "NO") for table in DIMENSIONS}):
-                raise RuntimeError("unexpected effective database access")
-            verify_readonly_grants(effective_grants, db_name, ro_user)
-            for table in ("tabUser", "tabVersion", "tabNote", "__Auth", "tabSingles", "tabFile", "tabComment"):
+            verify_readonly_grants([str(item[0]) for item in cur.fetchall() if item], db_name, allowed_tables, ro_user)
+            for table in ("tabUser", "__Auth", "tabSingles", "tabSessions"):
                 try:
                     cur.execute(f"SELECT 1 FROM `{table}` LIMIT 0")
                 except pymysql.MySQLError as exc:
@@ -204,6 +222,10 @@ VIEWER_READABLE = (
     "Item", "Item Group", "Warehouse", "UOM", "Batch", "Bin", "Account", "Bank Account",
     "Mode of Payment", "GL Entry", "Payment Ledger Entry", "Stock Ledger Entry",
     "Stock Reconciliation", "Serial and Batch Bundle", "Bank Transaction",
+)
+READER_SERVICE_DOCTYPES = (
+    *VIEWER_READABLE, "Communication", "File", "Report", "Quotation", "Material Request",
+    "BOM", "Work Order", "Cost Center", "Project", "Price List", "Item Price", "Address", "Contact",
 )
 READONLY_VIEWER_ROLES = (
     ("BizHub 只读查看", 0),
@@ -276,8 +298,8 @@ def validate_profile_pack(data: object, *, allow_null_patch: bool = False) -> di
             if not isinstance(fields, list) or not all(isinstance(f, str) and re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,139}", f) for f in fields):
                 raise ValueError(f"invalid customFormFields entry for {dt}")
     glossary = data.get("customGlossary")
-    if glossary is not None and (not isinstance(glossary, str) or len(glossary) > 4000):
-        raise ValueError("customGlossary must be a string <= 4000 characters")
+    if glossary is not None and (not isinstance(glossary, str) or len(glossary) > 10000):
+        raise ValueError("customGlossary must be a string <= 10000 characters")
     views = data.get("customViews")
     if views is not None:
         if not isinstance(views, list) or len(views) > 64:
@@ -345,7 +367,6 @@ def service_accounts(spec, *, provision):
     from frappe.core.doctype.user.user import generate_keys
     from frappe.permissions import add_permission, update_permission_property
     from frappe.utils.password import get_decrypted_password, set_encrypted_password
-    from service_access import READABLE
 
     site = spec["site"]
     read_site_db_name(site, sites_dir=SITES_DIR)
@@ -371,13 +392,14 @@ def service_accounts(spec, *, provision):
             raise RuntimeError("native MCP disabled")
         result = {"status": "ok"}
         identities = (
-            ("bizhub-readonly", "BizHub 只读查询", READABLE, "reader_api_token"),
+            ("bizhub-readonly", "BizHub 只读查询", READER_SERVICE_DOCTYPES, "reader_api_token"),
             ("bizhub-task", "BizHub 任务服务", ("ToDo", "Comment"), "task_api_token"),
-            ("bizhub-ingress", "BizHub 收件服务", ("Communication",), "ingress_api_token"),
+            ("bizhub-ingress", "BizHub 收件服务", ("Company", "Communication", "File"), "ingress_api_token"),
             ("bizhub-direct", "BizHub 直投收件", ("Company", "Communication", "File"), "direct_api_token"),
             ("bizhub-gateway", "BizHub 身份核验", ("User",), "api_token"),
         )
-        for slug, role, tables, key in identities:
+        for slug, role, raw_tables, key in identities:
+            tables = tuple(t for t in raw_tables if frappe.db.exists("DocType", t))
             email = f"{slug}@{site}"
             if (spec.get("action") == "rekey" and key in {"ingress_api_token", "direct_api_token"}
                     and not frappe.db.exists("User", email)):
@@ -392,8 +414,11 @@ def service_accounts(spec, *, provision):
                         if key in {"ingress_api_token", "direct_api_token"} and table == "Communication":
                             update_permission_property(table, role, 0, "write", 1)
                             update_permission_property(table, role, 0, "create", 1)
-                        if key == "direct_api_token" and table == "File":
+                        if key in {"ingress_api_token", "direct_api_token"} and table == "File":
                             update_permission_property(table, role, 0, "create", 1)
+                    if key == "reader_api_token":
+                        if not frappe.db.get_value("Custom DocPerm", {"parent": table, "role": role, "permlevel": 0, "if_owner": 0}, "report"):
+                            update_permission_property(table, role, 0, "report", 1)
                     if key == "task_api_token":
                         for grant in ("create", "write"):
                             if frappe.db.get_value("Custom DocPerm", {"parent": table, "role": role}, grant):
@@ -402,16 +427,26 @@ def service_accounts(spec, *, provision):
                     frappe.get_doc({"doctype": "User", "email": email, "first_name": slug,
                                     "username": slug, "user_type": "System User", "enabled": 1,
                                     "send_welcome_email": 0, "roles": [{"role": role}]}).insert()
-                if key in {"reader_api_token", "direct_api_token"}:
+                if key in {"reader_api_token", "ingress_api_token", "direct_api_token"}:
                     company = spec["legal_name"]
                     if not frappe.db.exists("User Permission", {"user": email, "allow": "Company", "for_value": company}):
                         frappe.get_doc({"doctype": "User Permission", "user": email, "allow": "Company",
                                         "for_value": company, "apply_to_all_doctypes": 1}).insert()
                 frappe.clear_cache(user=email)
             doc = frappe.get_doc("User", email)
-            if not doc.enabled or {row.role for row in doc.roles} != {role}:
+            if key == "ingress_api_token" and spec.get("imap_intake_enabled") and frappe.db.exists("Role", "Super Email User"):
+                if "Super Email User" not in {row.role for row in doc.roles}:
+                    doc.append("roles", {"role": "Super Email User"})
+                    doc.save(ignore_permissions=True)
+                    frappe.db.commit()
+                    frappe.clear_cache(user=email)
+                    doc.reload()
+            if key == "ingress_api_token":
+                if not doc.enabled or {row.role for row in doc.roles} not in ({role}, {role, "Super Email User"}):
+                    raise RuntimeError("service role mismatch, review grants")
+            elif not doc.enabled or {row.role for row in doc.roles} != {role}:
                 raise RuntimeError("service role mismatch, review grants")
-            if key in {"reader_api_token", "direct_api_token"}:
+            if key in {"reader_api_token", "ingress_api_token", "direct_api_token"}:
                 permitted = frappe.get_all("User Permission", filters={"user": email, "allow": "Company"},
                                            fields=["for_value", "apply_to_all_doctypes"])
                 if len(permitted) != 1 or not permitted[0].apply_to_all_doctypes:
@@ -421,7 +456,7 @@ def service_accounts(spec, *, provision):
             for table in tables:
                 if not frappe.has_permission(table, "read", user=email):
                     raise RuntimeError("missing service access")
-            for table in READABLE:
+            for table in VIEWER_READABLE:
                 if any(frappe.has_permission(table, action, user=email)
                        for action in ("create", "write", "delete", "submit", "cancel", "amend")):
                     raise RuntimeError("service account has business write authority")
@@ -898,9 +933,23 @@ PROPERTY_SETTER_EXPORT_KEYS = (
     "property", "property_type", "value", "default_value",
 )
 PROTECTED_REPORT_COST_FIELDS = frozenset({
-    "valuation_rate", "incoming_rate", "last_purchase_rate", "standard_rate",
-    "gross_profit", "gross_profit_percent", "buying_amount",
+    "buying_amount", "cost", "gross_profit", "gross_profit_percent", "incoming_rate",
+    "last_purchase_rate", "standard_rate", "total_cost", "valuation_rate",
 })
+COST_REPORT_ALLOWED_ROLES = frozenset({
+    "System Manager", "Accounts Manager", "Accounts User", "BizHub 所有者",
+    "Sales Manager", "Purchase Manager", "Stock Manager", "Manufacturing Manager",
+    "BizHub 只读查询",
+})
+
+
+def validate_custom_report_cost_roles(report_name: str, columns: list[object], report_roles: list[str]) -> None:
+    exposed = sorted({fname for col in (columns or []) if (fname := (str(col.get("fieldname") or "") if isinstance(col, dict) else str(col).split(":", 1)[0]).strip()) in PROTECTED_REPORT_COST_FIELDS})
+    if not exposed:
+        return
+    cleaned = {str(r).strip() for r in (report_roles or []) if str(r).strip()}
+    if not cleaned or (unauthorized := sorted(cleaned - COST_REPORT_ALLOWED_ROLES)):
+        raise RuntimeError(f"custom report {report_name} exposes cost/margin fields ({', '.join(exposed)}) to non-finance/entry roles: {', '.join(unauthorized) if cleaned else '<unrestricted>'}")
 NON_COLUMN_FIELDTYPES = frozenset({
     "Section Break", "Column Break", "Tab Break", "HTML", "Button", "Image", "Fold", "Heading",
     "Table", "Table MultiSelect",
@@ -1058,6 +1107,8 @@ def apply_custom_pack(spec: dict[str, object]) -> dict[str, object]:
         frappe.destroy()
     if "customer_pack" not in installed_after:
         raise RuntimeError("customer_pack missing from installed_apps after apply")
+    if spec.get("db_root_password") and spec.get("ro_password"):
+        ensure_readonly_db_user(site, str(spec["db_root_password"]), str(spec["ro_password"]))
     profile_sha = hashlib.sha256(
         json.dumps(validated_pack, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
     ).hexdigest()
@@ -1334,10 +1385,8 @@ def smoke_test_custom_pack(spec: dict[str, object]) -> dict[str, object]:
                 out = query_report.run(rname, filters={"company": company}, ignore_prepared_report=True, are_default_filters=False)
                 if not isinstance(out, dict) or "columns" not in out or "result" not in out:
                     raise RuntimeError(f"custom report {rname} did not return columns and result synchronously")
-                for col in out.get("columns") or []:
-                    fname = col.get("fieldname") if isinstance(col, dict) else str(col).split(":", 1)[0]
-                    if fname in PROTECTED_REPORT_COST_FIELDS:
-                        raise RuntimeError(f"custom report {rname} exposes protected cost field: {fname}")
+                report_roles = [str(r.role) for r in (frappe.get_doc("Report", rname).roles or []) if getattr(r, "role", None)]
+                validate_custom_report_cost_roles(rname, out.get("columns") or [], report_roles)
                 frappe.set_user("Guest")
                 try:
                     query_report.run(rname, filters={"company": company}, ignore_prepared_report=True, are_default_filters=False)

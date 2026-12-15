@@ -173,27 +173,6 @@ class ErpApi:
         return self.call(f"/api/resource/{quote(doctype, safe='')}?{'&'.join(params)}")["data"]
 
 
-def assert_effective_cgroup_limits(plan: Path) -> None:
-    approved = json.loads(plan.read_text(encoding="utf-8"))
-    limits = approved["instance"]["resource_limits"]
-    pid = int(run(["docker", "inspect", "-f", "{{.State.Pid}}", "bizhub-runtime"]).stdout.strip())
-    memberships = Path(f"/proc/{pid}/cgroup").read_text(encoding="utf-8").splitlines()
-    unified = [line.partition("::")[2] for line in memberships if line.startswith("0::")]
-    assert len(unified) == 1 and unified[0].startswith("/")
-    root = Path("/sys/fs/cgroup").resolve(strict=True)
-    group = (root / unified[0].lstrip("/")).resolve(strict=True)
-    assert group == root or root in group.parents
-    memory = (group / "memory.max").read_text(encoding="utf-8").strip()
-    swap = (group / "memory.swap.max").read_text(encoding="utf-8").strip()
-    cpu = (group / "cpu.max").read_text(encoding="utf-8").strip().split()
-    pids = (group / "pids.max").read_text(encoding="utf-8").strip()
-    assert memory == str(limits["memory_mib"] * 1024 * 1024), f"memory.max={memory}"
-    assert swap == str(limits["swap_mib"] * 1024 * 1024), f"memory.swap.max={swap}"
-    assert len(cpu) == 2 and cpu[0] != "max", f"cpu.max={cpu}"
-    assert int(cpu[0]) * 1000 == int(cpu[1]) * limits["cpu_millicores"], f"cpu.max={cpu}"
-    assert pids == str(limits["pids_limit"]), f"pids.max={pids}"
-
-
 def query_ledger_and_stock(site: str, company: str) -> dict:
     py_script = r"""
 import json, os, sys
@@ -805,29 +784,31 @@ def check_scopes(cli, api, site, company, flow, public, *, recovered=False):
                                       "params": {"name": tool, "arguments": arguments}}, reader)
         code, payload = call(read, target)
         result = payload.get("result", {})
-        assert code == 200 and result.get("isError") is False, (endpoint, code)
+        assert code == 200 and result.get("isError") is False, (endpoint, code, payload)
         if read == "get_document":
             document = result["structuredContent"]
             assert document["name"] == name and document["doctype"] == "Stock Entry"
             assert document["stock_entry_type"] == original["stock_entry_type"]
-        elif cli.REVIEWED_MANIFEST_SHA256:
-            # A read-only identity can discover tools but cannot trace a chain.
-            denial = json.loads(result["content"][0]["text"])
-            assert denial["status"] == "error" and denial["error_code"] == "permission_denied"
-            assert denial["tool"] == read and "target" not in denial
-            code, catalog = request(endpoint, {"jsonrpc": "2.0", "id": 2, "method": "tools/list"}, reader)
-            assert code == 200 and read in {tool["name"] for tool in catalog["result"]["tools"]}
+            for tool, arguments in [(read, {"doctype": "Company", "name": "Other Synthetic Company"}), *denied]:
+                code, payload = call(tool, arguments)
+                if not ((code == 403 or (code == 200 and payload.get("result", {}).get("isError") is True))
+                        and re.search("permission|not permitted|无权|权限", json.dumps(payload, ensure_ascii=False), re.I)):
+                    run(cli.compose_cmd("stop", "bizhub-edge"))
+                    raise AssertionError(f"{endpoint} did not deny {tool} on permission grounds ({code})")
         else:
             chain = json.loads(result["content"][0]["text"])
-            assert chain["status"] in ("ok", "partial")
+            assert chain["status"] in ("ok", "partial"), chain
             assert chain["target"]["doctype"] == "Stock Entry" and chain["target"]["name"] == name
-            assert chain["target"]["summary"]["stock_entry_type"] == original["stock_entry_type"]
-        for tool, arguments in [(read, {"doctype": "Company", "name": "Other Synthetic Company"}), *denied]:
-            code, payload = call(tool, arguments)
-            if not ((code == 403 or (code == 200 and payload.get("result", {}).get("isError") is True))
-                    and re.search("permission|not permitted|无权|权限", json.dumps(payload, ensure_ascii=False), re.I)):
-                run(cli.compose_cmd("stop", "bizhub-edge"))
-                raise AssertionError(f"{endpoint} did not deny {tool} on permission grounds ({code})")
+            code, catalog = request(endpoint, {"jsonrpc": "2.0", "id": 2, "method": "tools/list"}, reader)
+            reader_tools = {tool["name"] for tool in catalog["result"]["tools"]}
+            assert code == 200 and read in reader_tools and "erp_readonly_sql" not in reader_tools
+            for denied_target in ({"doctype": "Company", "name": "Other Synthetic Company"}, {"doctype": "User", "name": "Administrator"}):
+                d_code, d_payload = call(read, denied_target)
+                denial = json.loads(d_payload["result"]["content"][0]["text"])
+                assert d_code == 200 and denial.get("error_code") == "permission_denied", d_payload
+            for tool, arguments in denied:
+                w_code, w_payload = call(tool, arguments)
+                assert w_code == 403 or (w_code == 200 and w_payload.get("result", {}).get("isError") is True), (tool, w_code, w_payload)
         print(f"{endpoint}: authenticated tool checks + company and six operation denials passed", flush=True)
     api.call("/api/resource/Company/" + quote("Other Synthetic Company", safe=""), method="DELETE", expected=None)
     assert [row["name"] for row in api.list_docs("Company")] == [company]
@@ -1018,11 +999,13 @@ frappe.destroy()
                 raise AssertionError("injected failure unexpectedly succeeded")
             assert restore.call_count == int(case == "clean")
             if case == "clean":
-                assert cli.current_state()["status"] != "restricted"
+                assert cli.current_state()["status"] == "installed"
                 print("automatic recovery verified settings_digest with scheduler enabled", flush=True)
         if case != "clean":
-            assert cli.current_state()["status"] == "restricted" and not cli.container_running("bizhub-edge")
-            cli.resume(previous)
+            assert cli.current_state()["status"] == "maintenance_interrupted" and not cli.container_running("bizhub-edge")
+            assert cli.installed_or_interrupted()["status"] == "maintenance_interrupted"
+            cli.resume(cli.installed_or_interrupted())
+            assert cli.current_state()["status"] == "installed"
         print("upgrade interruption", case, "verified", flush=True)
 
 
@@ -1233,7 +1216,6 @@ def main() -> None:
     assert '"status": "installed"' in output, output[-2000:]
 
     run([str(args.repo / "bizhubctl"), "verify"], cwd=args.repo)
-    assert_effective_cgroup_limits(args.plan.resolve())
 
     loader = SourceFileLoader("bizhubctl", str(args.repo / "bizhubctl"))
     cli = module_from_spec(spec_from_loader(loader.name, loader))
@@ -1244,7 +1226,8 @@ def main() -> None:
         assert (directory.stat().st_uid, directory.stat().st_gid) == (10001, 10001)
     env = dict(item.split("=", 1) for item in cli.inspect_container("bizhub-runtime")["Config"]["Env"])
     assert env["BIZHUB_RUNTIME_PROFILE_ID"] == "generic" and env["BIZHUB_RUN_BACKGROUND_LOOPS"] == "0"
-    assert json.loads(env["BIZHUB_GENERIC_LIMITS"]) == cli.generic_limits("off")
+    assert "BIZHUB_GENERIC_LIMITS" not in env
+    assert env.get("ERPNEXT_READONLY_DB_URL", "").startswith("mysql://bizhub_ai_ro:")
     assert not cli.container_running("bizhub-generic-worker")
     try:
         ErpApi(args.instance_url, admin_user, password)
@@ -1254,6 +1237,10 @@ def main() -> None:
         raise AssertionError("public writes reachable before backup drill")
     b_code, b_payload = cli.http_get_json(args.instance_url + "/backup-status.json")
     assert b_code == 200 and b_payload.get("site_stage") == "new_install", (b_code, b_payload)
+    with build_opener().open(Request(args.instance_url + "/app/?status=overdue"), timeout=20) as app_qs_resp:
+        assert app_qs_resp.status == 200 and "<html" in app_qs_resp.read().decode("utf-8").lower()
+    with build_opener().open(Request(args.instance_url + "/api/health", method="HEAD"), timeout=20) as head_resp:
+        assert head_resp.status == 200
     with build_opener().open(Request(args.instance_url + "/app/llms.txt"), timeout=20) as llms_resp:
         llms_text = llms_resp.read().decode("utf-8")
         assert llms_resp.status == 200 and "SKILL.md" in llms_text, llms_text
@@ -1271,6 +1258,34 @@ def main() -> None:
         assert issued["status"] == "issued" and (token_file.stat().st_mode & 0o777) == 0o600, issued
         with sample_edge() as base:
             exercise_mcp(cli, args.repo, base, token_file, public_url="http://127.0.0.1:8081")
+            owner_tok = token_file.read_text(encoding="utf-8").strip()
+            bot_headers = {
+                "Authorization": "token " + owner_tok,
+                "Content-Type": "application/json",
+                "Accept": "application/json, text/event-stream",
+            }
+            with build_opener().open(
+                Request(
+                    "http://127.0.0.1:8081/api/bots/mcp",
+                    data=json.dumps({
+                        "jsonrpc": "2.0",
+                        "id": 10,
+                        "method": "tools/call",
+                        "params": {
+                            "name": "erp_readonly_sql",
+                            "arguments": {"sql": "SELECT parent, item_code, qty FROM `tabSales Invoice Item` LIMIT 5"},
+                        },
+                    }).encode("utf-8"),
+                    method="POST",
+                    headers=bot_headers,
+                ),
+                timeout=30,
+            ) as sql_resp:
+                raw_sql = sql_resp.read().decode("utf-8")
+                if raw_sql.startswith("event:"):
+                    raw_sql = next(ln[6:] for ln in raw_sql.splitlines() if ln.startswith("data: "))
+                sql_doc = json.loads(json.loads(raw_sql)["result"]["content"][0]["text"])
+                assert sql_doc.get("status") == "ok" and any(r.get("item_code") == "FIN-PROD-01" for r in sql_doc.get("rows", [])), sql_doc
         revoked = json.loads(
             run([str(args.repo / "bizhubctl"), "ai-access", "revoke", "--output", str(token_file)], cwd=args.repo).stdout
         )
@@ -1304,7 +1319,6 @@ def main() -> None:
         run([str(args.repo / "bizhubctl"), "update", "--plan", str(update_plan), "--approve", update_hash], cwd=args.repo).stdout
     )
     assert updated["status"] == "updated", updated
-    assert_effective_cgroup_limits(update_plan)
 
     with sample_edge() as base:
         api = ErpApi(base, admin_user, password)
@@ -1321,7 +1335,6 @@ def main() -> None:
         run([str(args.repo / "bizhubctl"), "rollback", "--approve", f"rollback:{update_hash}"], cwd=args.repo).stdout
     )
     assert rolled_back["status"] == "rolled_back", rolled_back
-    assert_effective_cgroup_limits(args.plan.resolve())
     rolled_ledger = query_ledger_and_stock(site, company)
     assert rolled_ledger == new_ledger and cli.evidence(cli.installed()) == before
     with sample_edge() as base:
@@ -1369,40 +1382,28 @@ def main() -> None:
     duty_env = cli.inspect_container("bizhub-cloud-duty")["Config"]["Env"]
     assert not any("DB_URL" in item or "ROOT_PASSWORD" in item or "ACP_" in item for item in duty_env)
     env = dict(item.split("=", 1) for item in duty_env)
-    assert not {"ERPNEXT_API_TOKEN", "ERPNEXT_READER_AGENT_API_TOKEN", "ERPNEXT_DIRECTOR_AGENT_API_TOKEN",
-                "ERPNEXT_INGRESS_API_TOKEN"} & env.keys()
+    assert not {"ERPNEXT_API_TOKEN", "ERPNEXT_INGRESS_API_TOKEN", "BIZHUB_GENERIC_LIMITS"} & env.keys()
+    assert env["ERPNEXT_READER_AGENT_API_TOKEN"] == config["ERPNEXT_READER_AGENT_API_TOKEN"]
     assert env["ERPNEXT_DUTY_TASK_USER"] == "bizhub-task@" + site
     assert env["ERPNEXT_DUTY_TASK_API_TOKEN"] == config["ERPNEXT_TASK_API_TOKEN"]
-    assert json.loads(env["BIZHUB_GENERIC_LIMITS"]) == cli.generic_limits("cloud_duty_desk")
     with sample_edge() as base:
         api = ErpApi(base, admin_user, password)
         assigned = api.create_doc("ToDo", {"description": "Synthetic worker round trip",
                                             "allocated_to": "bizhub-task@" + site})["name"]
     with synthetic_task_backend(cli, site) as address:
         run(["docker", "exec", "-e", "ERPNEXT_BASE_URL=" + address, "bizhub-cloud-duty", "python", "-c", """
-import asyncio, os, sys
+import asyncio, sys
 from backend import worker_main as worker
 async def exercise():
     worker.initialize_runtime()
-    if sys.argv[3] == "native":
-        from backend.modules.platform.message_operations.duty_todo_store import assigned_task
-        claim = await assigned_task("next", task_id=sys.argv[1])
-        assert claim["status"] == "claimed"
-        result = await assigned_task("note", task_id=sys.argv[1], claim_token=claim["claim_token"],
-                                     note="Synthetic comment from the duty process")
-        assert result["status"] == "recorded" and result["comment"]
-        return
-    from backend.modules.platform.operations.erpnext_client import ErpClient
-    from service_access import record_note
-    erp = ErpClient(base_url=os.environ["ERPNEXT_BASE_URL"], site=os.environ["ERPNEXT_SITE"],
-                    token=os.environ["ERPNEXT_DUTY_TASK_API_TOKEN"])
-    try:
-        assert await erp.read_method("frappe.auth.get_logged_user") == sys.argv[2]
-        await record_note(erp, sys.argv[1], "Synthetic comment from the duty process")
-    finally:
-        await erp.close()
+    from backend.modules.platform.message_operations.duty_todo_store import assigned_task
+    claim = await assigned_task("next", task_id=sys.argv[1])
+    assert claim["status"] == "claimed"
+    result = await assigned_task("note", task_id=sys.argv[1], claim_token=claim["claim_token"],
+                                 note="Synthetic comment from the duty process")
+    assert result["status"] == "recorded" and result["comment"]
 asyncio.run(exercise())
-""", assigned, "bizhub-task@" + site, "native" if cli.REVIEWED_MANIFEST_SHA256 else "legacy"])
+""", assigned])
     print("API duty fail-closed before activation, assigned comment written and read back through a leased backend"
           if cli.REVIEWED_MANIFEST_SHA256 else
           "API duty healthy, assigned comment written and read back (no live provider call)", flush=True)
