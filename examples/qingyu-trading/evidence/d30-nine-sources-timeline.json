@@ -1,0 +1,110 @@
+{
+  "date": "2026-04-30",
+  "label": "虚构样本，不可报销",
+  "schema": "bizhub.sample-nine-sources.v1",
+  "sources": [
+    {
+      "channel_key": "wechat",
+      "channel_label": "微信群 · 业务发货群",
+      "evidence": [
+        "evidence/d12-signoff.jpg",
+        "evidence/d14-return.jpg",
+        "evidence/d29-blurry-purchase.jpg"
+      ],
+      "summary": "样板门店甲 8 套签收单、2 套退货照自动归档；群内模糊 B 接头采购图因有 2 个候选转工作台待拍板",
+      "time": "09:10"
+    },
+    {
+      "channel_key": "feishu",
+      "channel_label": "飞书 / 钉钉 / 企微",
+      "evidence": [
+        "evidence/d30-feishu-expense-chat.png",
+        "evidence/d23-office-receipt.jpg",
+        "evidence/d23-voice.wav"
+      ],
+      "summary": "样板经办甲发来 4 秒语音加 60.00 元打包胶带票据照，自动转写并生成办公费报销草稿",
+      "time": "09:45"
+    },
+    {
+      "channel_key": "email",
+      "channel_label": "企业邮箱",
+      "evidence": [
+        "evidence/d30-customer-order-b.eml",
+        "evidence/d04-mail.eml"
+      ],
+      "summary": "收进样板门店乙 10 套急单邮件；同时自动拦回供方重复发来的 PO-QY-0001 送货单 PDF 副本（不重复入库）",
+      "time": "10:20"
+    },
+    {
+      "channel_key": "office_pc",
+      "channel_label": "员工电脑办公文件",
+      "evidence": [
+        "evidence/d30-subcontract-ledger.xlsx",
+        "evidence/d30-assembly-daily.txt",
+        "evidence/d30-subcontract-ledger-preview.png"
+      ],
+      "summary": "只读同步《外协收发台账.xlsx》与组装日报：发出 20 套、收回 14 套、6 套在外协厂未回",
+      "time": "11:30"
+    },
+    {
+      "channel_key": "electricity",
+      "channel_label": "电费抄表台账",
+      "evidence": [
+        "evidence/d30-electricity-meters.json",
+        "evidence/d30-electricity-bill.png"
+      ],
+      "summary": "组装车间总表昨日用电 +38%（吻合晚班赶工），当前电表余额仅剩 215.00 元（不足 3 天），自动亮黄灯提醒充值",
+      "time": "12:00"
+    },
+    {
+      "channel_key": "attendance",
+      "channel_label": "考勤打卡",
+      "evidence": [
+        "masters/attendance-roster-18.csv",
+        "evidence/d30-attendance-april.csv"
+      ],
+      "summary": "18 名员工打卡自动汇总：车间老周昨晚 21:40 下班，仓管小陈今日下午外出送外协件单边缺卡",
+      "time": "13:30"
+    },
+    {
+      "channel_key": "logistics",
+      "channel_label": "顺丰月结物流",
+      "evidence": [
+        "evidence/d30-sf-shipments.json",
+        "evidence/d12-waybill.png"
+      ],
+      "summary": "顺丰月结运单自动关联发货单 DN-QY-0001 与外协发料批次，签收节点实时回写，不另扣库存",
+      "time": "14:50"
+    },
+    {
+      "channel_key": "tax_invoice",
+      "channel_label": "增值税数电票",
+      "evidence": [
+        "evidence/d06-invoice-in.xml",
+        "evidence/d13-invoice-out.ofd",
+        "evidence/d15-red-invoice.xml",
+        "evidence/d30-einvoice-summary.png"
+      ],
+      "summary": "进项 904.00、销项 904.00、退货红字 -226.00（XML+OFD）自动配平应付应收，未分配税票清零",
+      "time": "16:05"
+    },
+    {
+      "channel_key": "bank_wallet",
+      "channel_label": "银行 / 微信 / 支付宝流水",
+      "evidence": [
+        "evidence/d26-bank-statement.csv",
+        "evidence/d18-wechat-receipt.png",
+        "evidence/d27-wrong-receipt.png"
+      ],
+      "summary": "三路资金流水 10 笔自动勾对（含微信 225.00 提现与 1.00 手续费），抓出 1 张声称 301.00 元但实收 300.00 元的异常回单交老板拍板",
+      "time": "17:20"
+    }
+  ],
+  "totals": {
+    "auto_settled": 19,
+    "boss_workbench": 2,
+    "duplicates_blocked": 3,
+    "ops_alerts": 1,
+    "received": 24
+  }
+}

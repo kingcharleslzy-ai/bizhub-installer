@@ -1,0 +1,43 @@
+{
+  "carrier": "顺丰速运月结（样板）",
+  "label": "虚构样本，不可报销",
+  "schema": "bizhub.sample-logistics.v1",
+  "shipments": [
+    {
+      "direction": "销售发货",
+      "freight_cny": "32.00",
+      "item_summary": "C 套件 8 套",
+      "linked_doc": "DN-QY-0001",
+      "linked_order": "SO-QY-0001",
+      "note": "同批销售发货运单回执，自动绑入 DN-QY-0001，不重复扣减库存",
+      "party": "样板门店甲",
+      "signed_at": "2026-04-12 16:40",
+      "status": "已签收",
+      "waybill_no": "SF1002026041201"
+    },
+    {
+      "direction": "退货寄回",
+      "freight_cny": "18.00",
+      "item_summary": "C 套件退回 2 套",
+      "linked_doc": "DN-QY-0002",
+      "linked_order": "SO-QY-0001",
+      "note": "客户退回 2 套，仓管小陈验收回成品仓",
+      "party": "样板门店甲",
+      "signed_at": "2026-04-14 14:15",
+      "status": "已退回入仓",
+      "waybill_no": "SF1002026041402"
+    },
+    {
+      "direction": "外协发料",
+      "freight_cny": "26.00",
+      "item_summary": "C 套件外壳 20 套（已回 14 套，待回 6 套）",
+      "linked_doc": "SUB-202604-02",
+      "linked_order": "SO-QY-0002",
+      "note": "关联员工电脑外协收发台账，剩余 6 套预计明日上午顺丰回厂",
+      "party": "样板表面处理厂",
+      "signed_at": "2026-04-28 11:20",
+      "status": "部分回厂",
+      "waybill_no": "SF1002026042803"
+    }
+  ]
+}

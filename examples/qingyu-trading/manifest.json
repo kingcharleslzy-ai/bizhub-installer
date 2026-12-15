@@ -13,7 +13,7 @@
     "try_bundle_data_gzip_kib": 250,
     "try_first_screen_gzip_kib": 350
   },
-  "company": "青屿样板商贸（QY）",
+  "company": "青屿样板机电（虚构样本）",
   "config": {
     "perpetual_inventory": true,
     "preset": "trading_light_assembly",
@@ -358,6 +358,108 @@
       "sha256": "5bb2b39dd15668cedf044971a1cfb0435d803d3f925d296698235bec2391513c"
     },
     {
+      "bytes": 452,
+      "media_type": "text/plain",
+      "path": "evidence/d30-assembly-daily.txt",
+      "role": "evidence",
+      "sha256": "1f5a5f9994627bd550ed3d366b55015f21f657e35460aceb702459e190e4fff2"
+    },
+    {
+      "bytes": 2561,
+      "media_type": "text/csv",
+      "path": "evidence/d30-attendance-april.csv",
+      "role": "evidence",
+      "sha256": "f90855c656d95946803830a63484c727977e0eb520b467c7a3552d73b164d11b"
+    },
+    {
+      "bytes": 3117,
+      "media_type": "message/rfc822",
+      "path": "evidence/d30-customer-order-b.eml",
+      "role": "evidence",
+      "sha256": "c50ac84d5d93c202cf95ea4f93f986be81bc8e85afbd190f25e37744089ea778"
+    },
+    {
+      "bytes": 1627,
+      "media_type": "application/pdf",
+      "path": "evidence/d30-customer-order-b.pdf",
+      "role": "evidence",
+      "sha256": "89ad20696f2abdb3c0306d3be802212ccfb94fcedbf08d2256c452e60de99d5e"
+    },
+    {
+      "bytes": 1777,
+      "media_type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+      "path": "evidence/d30-customer-order-b.xlsx",
+      "role": "evidence",
+      "sha256": "10fa49682e62f80e7058b83b1be79d3724de0e21d6c2a09e3da8b456da076ada"
+    },
+    {
+      "bytes": 14035,
+      "media_type": "image/png",
+      "path": "evidence/d30-einvoice-summary.png",
+      "public_image": true,
+      "role": "evidence",
+      "sha256": "c8e7169192a4bf1039ecc0bc99fe0354300a63ca1587985b0d018ec8aa0ad288"
+    },
+    {
+      "bytes": 16669,
+      "media_type": "image/png",
+      "path": "evidence/d30-electricity-bill.png",
+      "public_image": true,
+      "role": "evidence",
+      "sha256": "27aac14d04a4154b6e66997952733b91e111116b8e476de7718dad4a702460e7"
+    },
+    {
+      "bytes": 1523,
+      "media_type": "application/json",
+      "path": "evidence/d30-electricity-meters.json",
+      "role": "evidence",
+      "sha256": "9c7e148bc7e73e3918b63ed2d808b7714b48fd89dad0f3316dda25a9c3310a3c"
+    },
+    {
+      "bytes": 15010,
+      "media_type": "image/png",
+      "path": "evidence/d30-feishu-expense-chat.png",
+      "public_image": true,
+      "role": "evidence",
+      "sha256": "fd8221279fc26153346dc1d3fc5f96534f0a26c7e320c4a317b23c9d5e582391"
+    },
+    {
+      "bytes": 3929,
+      "media_type": "application/json",
+      "path": "evidence/d30-nine-sources-timeline.json",
+      "role": "evidence",
+      "sha256": "72c375be1d5635fec4cc532002c09a4a19af54dc5d7a11b01257a4d779146dc6"
+    },
+    {
+      "bytes": 1470,
+      "media_type": "application/json",
+      "path": "evidence/d30-sf-shipments.json",
+      "role": "evidence",
+      "sha256": "8647b5b305862314684ff2806d8b3c3b75e8cb6676141dcc87d46a592737ebfb"
+    },
+    {
+      "bytes": 14043,
+      "media_type": "image/png",
+      "path": "evidence/d30-subcontract-ledger-preview.png",
+      "public_image": true,
+      "role": "evidence",
+      "sha256": "4cfbf19e985aaefa89023671cca975e746708d70190f17b4a0c61977c9dd215a"
+    },
+    {
+      "bytes": 1964,
+      "media_type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+      "path": "evidence/d30-subcontract-ledger.xlsx",
+      "role": "evidence",
+      "sha256": "a4c1ac0e4ae5cb985f752cd5eb43a507d0abd1b0df47d62574d361a558f9750e"
+    },
+    {
+      "bytes": 3783,
+      "media_type": "application/json",
+      "path": "evidence/d30-trial-customizations.json",
+      "role": "evidence",
+      "sha256": "5f94ec61611dea33db2335558015e3a67b1848dd248e8314de8d94ef60226090"
+    },
+    {
       "bytes": 6119,
       "media_type": "application/json",
       "path": "expected/daily.json",
@@ -377,6 +479,13 @@
       "path": "masters/accounts.csv",
       "role": "master",
       "sha256": "5c3517c8a86745d9bce6768eef64cc23fd3fdd87543226b3c6b131628c907496"
+    },
+    {
+      "bytes": 1897,
+      "media_type": "text/csv",
+      "path": "masters/attendance-roster-18.csv",
+      "role": "master",
+      "sha256": "7fc252fbc48ddf4ce76070b4073a349b91b0e4c54992479c4d32eadf698fc622"
     },
     {
       "bytes": 79,
@@ -537,7 +646,7 @@
   "label": "虚构样本，不可报销",
   "offline_decision_version": "qy-decisions-1",
   "pack_id": "qingyu-trading",
-  "pack_version": "1.0.0",
+  "pack_version": "1.1.0",
   "requires": {
     "capabilities": [
       "data_import",
