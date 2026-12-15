@@ -541,7 +541,7 @@ def test_signed_group_binds_source_version_and_all_three_images(monkeypatch, tmp
     monkeypatch.setattr(cli, "IMAGE_BUNDLES", {i["name"]: dict(i, image_id=digest, tag=cli.PINNED_IMAGES[i["name"]])
                                               for i in images})
     for change in (dict(source_sha="b" * 40), dict(github_run_attempt=0), dict(workflow_ref="unverified"),
-                   dict(installer_min="v0.8.1-preview.1"), dict(workers=["health"]), dict(images=images[1:]),
+                   dict(installer_min="v0.9.1-preview.1"), dict(workers=["health"]), dict(images=images[1:]),
                    dict(images=[dict(images[0], config_id="sha256:" + "a" * 64), *images[1:]])):
         with pytest.raises(ValueError):
             cli.validate_manifest({**data, **change})

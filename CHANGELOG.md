@@ -1,5 +1,47 @@
 # Changelog
 
+## v0.9.0
+
+公开正式通用版 `v0.9.0`。三件通用镜像从最新精修主线一次重打并按 `@sha256:` 固定摘要从公开 GHCR 匿名增量拉取，同源于通用底座提交 `c31d05aa252b`（完整提交号 `c31d05aa252b38a819552b853087a8e57f455a93`），镜像来源清单 `install/manifest.json` 的 SHA-256 为 `bc3d476379cc3ada0be71af0739d38f6f28ed9160f2f572564c480efeaeb37ca`，随本版一起由 GitHub 制品证明签名。
+
+**亮点**
+
+- **全站电脑端视觉精修与对齐收口。** 电脑网页端全站共用组件、表格字号间距、操作栏、状态标签与卡片边线统一精修对齐，常用页面视觉层级更清晰。
+- **通用底座薄壳化与原生单据编辑。** 卸掉多余自造中间壳，回归 ERPNext 原生单据、字段与打印链路，减少升级摩擦并提升单据编辑稳定性。
+- **26 项官方配置只读索引。** 内置 ERPNext v16 常用 26 项官方设置对照索引，优先用账本自带标准开关和角色配置解决企业需求。
+- **外部 AI 引导开账与原生成员分级账号权限。** 提供 `/app/llms.txt` 公开只读引导索引；完成异地加密备份恢复演练解锁后，外部 AI 直连原生 `POST /api/v2/mcp` 代办配置与导入，直接沿用 ERPNext 原生账号与岗位角色分级控权（老板/管理员账号拥有全权，员工账号按岗位受限），不再套限时维护窗口外壳。
+- **同机加密异地恢复演练与离线 `.pth` 私有扩展叠层。** 支持在资源充足的同机隔离环境中拉回异地加密备份做恢复演练；支持企业通过离线 `.pth` 扩展包安全叠层定制逻辑，先在隔离副本自检通过再切换生效。
+- **跨表结构升级预演与持久冻结快照还原。** 升级前自动在共享三容器临时栈上用真实账本副本预演跨表结构迁移；中断或失败时可从持久冻结快照安全还原。
+- **桌面端固定简体中文。** 桌面客户端界面与原生菜单默认语言固定为简体中文（`zh-CN`）。
+
+**三镜像固定摘要清单**
+
+| 组件 | 公开镜像固定地址（`registry_ref`） | 清单摘要（`oci_digest`） | 配置摘要（`config_id`） |
+| --- | --- | --- | --- |
+| `erp`（账本） | `ghcr.io/kingcharleslzy-ai/bizhub-erp@sha256:8a3c32c387933cc85bd43b411315ccbd4a8913c1eb311c8fff4eecdbe04994c0` | `sha256:8a3c32c387933cc85bd43b411315ccbd4a8913c1eb311c8fff4eecdbe04994c0` | `sha256:4284eb46b0794f56bf633d8dd5cf59e0ce6db9a8324ce57abd817ce37cfef491` |
+| `runtime`（通用运行时） | `ghcr.io/kingcharleslzy-ai/bizhub-generic-runtime@sha256:73d2c8261055bb50cf1aea5e2e0d24075294779535a40696b1b26370f0e90541` | `sha256:73d2c8261055bb50cf1aea5e2e0d24075294779535a40696b1b26370f0e90541` | `sha256:08201dc57238a16ed8245034de58f57a3586348ec75c0d4a7b0a6f3430728e7d` |
+| `edge`（网页入口） | `ghcr.io/kingcharleslzy-ai/bizhub-generic-edge@sha256:c6a4e8b4a2312c3ecf3b73cfbddc668fc0bd535ee71917dec69c32ee729e5259` | `sha256:c6a4e8b4a2312c3ecf3b73cfbddc668fc0bd535ee71917dec69c32ee729e5259` | `sha256:9bc562f7c5c7408779118d12ab2515d1f466a67e3c962e55fd5e4466b90896cc` |
+
+**核验方法**
+
+```bash
+git checkout v0.9.0
+python3 scripts/verify_checksums.py
+gh attestation verify install/CHECKSUMS.sha256 --repo kingcharleslzy-ai/bizhub-bos --signer-workflow kingcharleslzy-ai/bizhub-bos/.github/workflows/release-e2e.yml
+gh attestation verify install/manifest.json --repo kingcharleslzy-ai/bizhub-bos --signer-workflow kingcharleslzy-ai/bizhub-bos/.github/workflows/release-e2e.yml
+```
+
+**已知限制**：值班工人仍须在异地备份和恢复演练解锁访问之后再开启；桌面客户端与手机 App 仍是内测；`v0.8.0`、`v0.3.0` 及各历史预览版标签照旧保留。
+
+**Highlights (English)**
+
+- Generally available generic release `v0.9.0` ("必知 · BizHub BOS v0.9.0"). All three images (`bizhub-erp`, `bizhub-generic-runtime`, `bizhub-generic-edge`) are rebuilt in lockstep from generic core commit `c31d05aa252b` (`c31d05aa252b38a819552b853087a8e57f455a93`) and pulled anonymously from public GHCR by immutable `@sha256:` digest. Attested `install/manifest.json` SHA-256: `bc3d476379cc3ada0be71af0739d38f6f28ed9160f2f572564c480efeaeb37ca`.
+- Site-wide desktop web visual polish and alignment across shared components, tables, toolbars, and cards.
+- Thin-shell generic core with native ERPNext document editing and a 26-item ERPNext v16 official settings reference index.
+- External AI onboarding index (`/app/llms.txt`) and native role-scoped ERPNext user permissions over `POST /api/v2/mcp` after offsite backup drill activation.
+- Isolated same-host encrypted offsite restore drill, offline `.pth` customer-pack overlay with isolated staging verification, and cross-schema upgrade rehearsal with persistent frozen snapshot restore.
+- Desktop client locale pinned to Simplified Chinese (`zh-CN`).
+
 ## v0.8.0
 
 首个正式通用版。本版起品牌为「必知 · BizHub BOS」，安装器只认新仓库地址 `kingcharleslzy-ai/bizhub-bos`。

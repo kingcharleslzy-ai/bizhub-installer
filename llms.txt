@@ -1,4 +1,4 @@
-# 必知 · BizHub BOS (v0.8.0 / ERPNext v16.61.0)
+# 必知 · BizHub BOS (v0.9.0 / ERPNext v16.61.0)
 > 单公司私有部署企业经营系统公开引导索引；全程严禁在聊天中索取管理员密码或密钥。
 - 站点状态只读检查：`GET /backup-status.json`（先核 `site_stage` 完成异地加密备份与恢复演练解锁）
 - 唯一权威建站与定制技能：[SKILL.md](plugins/bizhub-core/skills/bizhub-bootstrap/SKILL.md) 及 [26 项官方配置表](plugins/bizhub-core/skills/bizhub-bootstrap/references/erpnext-v16-official-settings.md)

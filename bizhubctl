@@ -47,7 +47,7 @@ from urllib.request import Request, urlopen
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 
-VERSION = "0.8.0"
+VERSION = "0.9.0"
 COMPOSE_PROJECT = "bizhub"
 RUNTIME_CONTAINER = "bizhub-runtime"
 EDGE_CONTAINER = "bizhub-edge"
@@ -59,7 +59,7 @@ INGRESS_ROLES = ("collector", "generic_reader")
 PUBLIC_REPOSITORY = "kingcharleslzy-ai/bizhub-bos"
 # The reviewed manifest bytes (including the private build workflow, run,
 # attempt and SHA), pinned together with the three public image pins.
-REVIEWED_MANIFEST_SHA256 = "ef88e74a923fc6433edd72bb123e0c2406441babbd193294ee5a9dd7339f7844"
+REVIEWED_MANIFEST_SHA256 = "bc3d476379cc3ada0be71af0739d38f6f28ed9160f2f572564c480efeaeb37ca"
 PREVIEW3_SOURCE = "3b94d5fce13c52c63245ce73523aaa94433a68ae"
 CLOUD_DUTY_TRACKS = ("off", "agno_api")
 MODEL_KEYS = ("DEEPSEEK_API_KEY", "KIMI_CODE_API_KEY", "DASHSCOPE_API_KEY", "SUPERVISOR_CLIPROXY_API_KEY")
@@ -79,15 +79,15 @@ REQUIRED_SERVICES = (
 
 # Pinned immutable public container images (updated together with install/bootstrap.yaml).
 PINNED_IMAGES: dict[str, str] = {
-    "erp": "ghcr.io/kingcharleslzy-ai/bizhub-erp@sha256:66607aebd2fb11555613c154cb811f60af8148d7a5cad08eb3240c1fb945485d",
-    "runtime": "ghcr.io/kingcharleslzy-ai/bizhub-generic-runtime@sha256:4d703bf5104a6d951dfc9b922e306eb2c48db42ca5ebe0006441d7ddcb73daf5",
-    "edge": "ghcr.io/kingcharleslzy-ai/bizhub-generic-edge@sha256:66c531768e55c73cc27902d706e09499ac6968382585905dd20234bf1cc984b1",
+    "erp": "ghcr.io/kingcharleslzy-ai/bizhub-erp@sha256:8a3c32c387933cc85bd43b411315ccbd4a8913c1eb311c8fff4eecdbe04994c0",
+    "runtime": "ghcr.io/kingcharleslzy-ai/bizhub-generic-runtime@sha256:73d2c8261055bb50cf1aea5e2e0d24075294779535a40696b1b26370f0e90541",
+    "edge": "ghcr.io/kingcharleslzy-ai/bizhub-generic-edge@sha256:c6a4e8b4a2312c3ecf3b73cfbddc668fc0bd535ee71917dec69c32ee729e5259",
     "mariadb": "mariadb:11.8@sha256:f9c8e1499321d4fef75cd16828bfa6e64a108710ab50c27a27e27812f22afc24",
     "redis": "redis:6.2-alpine@sha256:3f9c6e23ed6bea3b41d0ef709fc164c1a0b7c00d5a21a60e0e9c33ada5496881",
 }
 # Registry releases pull every image by digest; archive bundles stay empty.
 IMAGE_BUNDLES: dict[str, dict[str, str]] = {}
-CORE_SOURCE_COMMIT = "360724781273e44e155adf4fb0854457a324c099"
+CORE_SOURCE_COMMIT = "c31d05aa252b38a819552b853087a8e57f455a93"
 # Registry-transport manifests may only name these repositories, each pinned by
 # "@" plus the manifest's own OCI digest; never a tag or another repository.
 REGISTRY_REPOSITORIES = {
