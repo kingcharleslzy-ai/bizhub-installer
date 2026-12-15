@@ -4,7 +4,7 @@ status: stable
 repository:
   id: github://kingcharleslzy-ai/bizhub-bos
   url: https://github.com/kingcharleslzy-ai/bizhub-bos
-  release_tag: v0.8.0
+  release_tag: v0.9.0
   checksums_path: install/CHECKSUMS.sha256
 
 delivery:
@@ -19,16 +19,16 @@ delivery:
   customer_extension_guide: docs/customer-skill-extension.md
 
 container_images:
-  core_source_commit: 360724781273e44e155adf4fb0854457a324c099
+  core_source_commit: 5f35bf8674112d143c0c28000ebc2546657309e7
   transport: registry
   manifest_path: install/manifest.json
-  manifest_sha256: ef88e74a923fc6433edd72bb123e0c2406441babbd193294ee5a9dd7339f7844
-  erp: ghcr.io/kingcharleslzy-ai/bizhub-erp@sha256:66607aebd2fb11555613c154cb811f60af8148d7a5cad08eb3240c1fb945485d
-  erp_config_id: sha256:9274a6e4053b96d7ec4d0c243368fbd800ec447a098dc3e295443a62f7375ab0
-  runtime: ghcr.io/kingcharleslzy-ai/bizhub-generic-runtime@sha256:4d703bf5104a6d951dfc9b922e306eb2c48db42ca5ebe0006441d7ddcb73daf5
-  runtime_config_id: sha256:cf55bd10685ea0e31c629ded9709fda85b349ade73137790f308e10adbad926c
-  edge: ghcr.io/kingcharleslzy-ai/bizhub-generic-edge@sha256:66c531768e55c73cc27902d706e09499ac6968382585905dd20234bf1cc984b1
-  edge_config_id: sha256:a9e3a0232b17c11f5edd42eded10329e28472b181fa589dd834ff0238c8544f6
+  manifest_sha256: 79070b3dd0f54f6e1c76c6e8c8f99716739c350615dfc0b924c9a435c33fc8b3
+  erp: ghcr.io/kingcharleslzy-ai/bizhub-erp@sha256:6b244cb85cceee68f5d6e8fa397d27fc50ef21ff34fd5b0e4e6f274a6a188c43
+  erp_config_id: sha256:da62a72182d1c15f4f0f62bb4bf97c22558191f1a2c70ac8f93ed78b3b7deeb5
+  runtime: ghcr.io/kingcharleslzy-ai/bizhub-generic-runtime@sha256:8cd531074ebb90f5b1bfd4399b55d65f193ef40449b923304565eb7898514e5b
+  runtime_config_id: sha256:58ea80841c6ba6dfd18d101f9cdc170afd2e340d7926232ce96867fba4e4a771
+  edge: ghcr.io/kingcharleslzy-ai/bizhub-generic-edge@sha256:981a97fa63d6f0b5d9f10c51419660573d604082a0b3221ee3228b78267078d8
+  edge_config_id: sha256:4cbb325c325e51ced2a5c20b54fa5808dd3420b091bd88f01712b1c2e98f88b7
   mariadb: mariadb:11.8@sha256:f9c8e1499321d4fef75cd16828bfa6e64a108710ab50c27a27e27812f22afc24
   redis: redis:6.2-alpine@sha256:3f9c6e23ed6bea3b41d0ef709fc164c1a0b7c00d5a21a60e0e9c33ada5496881
 
@@ -44,7 +44,7 @@ agent_host_setup:
   start_new_task_after_install: true
 
 supported_target:
-  os: Ubuntu 24.04
+  os: Ubuntu 22.04+ / Debian 12+ (Ubuntu 24.04 recommended)
   runtime: Docker Engine + Docker Compose v2
   database: MariaDB 11.8 (ERPNext)
   tenancy: one_company_one_instance
@@ -63,7 +63,6 @@ capabilities:
   upgrade_rollback: true
   loopback_only_access: true
   plan_bound_container_resource_limits: true
-  effective_linux_cgroup_v2_readback: true
   arbitrary_shell_via_mcp: false
   arbitrary_url_via_mcp: false
   database_direct_write: false

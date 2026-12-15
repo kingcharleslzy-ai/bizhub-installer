@@ -1,47 +1,73 @@
-"""Scope machine credentials at the two HTTP entry points of the generic stack."""
-from html import unescape
+"""Scope machine credentials and offsite backup lease at the two HTTP entry points of the generic stack."""
 from datetime import datetime
+from html import unescape
 import hashlib
 import json
 import math
 import os
-import re
-import time
-import secrets
 from pathlib import Path
+import re
+import secrets
+import time
+from urllib.parse import urlsplit
 
-READABLE = ("Company", "Sales Invoice", "Sales Order", "Purchase Order", "Purchase Invoice",
-            "Stock Entry", "Purchase Receipt", "Delivery Note", "Payment Entry", "Journal Entry")
-RESERVED_SERVICE_SLUGS = frozenset({
-    "bizhub-readonly", "bizhub-task", "bizhub-ingress", "bizhub-direct", "bizhub-gateway",
+BACKUP_LEASE_SECONDS = 259200
+BACKUP_WARN_SECONDS = 86400
+RESERVED_SERVICE_SLUGS = frozenset({"bizhub-readonly", "bizhub-task", "bizhub-ingress", "bizhub-direct", "bizhub-gateway"})
+READONLY_AUTH_METHODS = frozenset({"login", "logout"})
+READONLY_AUTH_PATHS = frozenset({"/api/auth/login", "/api/auth/logout"})
+READONLY_FRAPPE_METHODS = frozenset({
+    "frappe.auth.get_logged_user", "frappe.client.get_list", "frappe.client.get_count", "frappe.client.get_value",
+    "frappe.client.get", "frappe.client.get_single_value", "frappe.client.has_permission", "frappe.desk.query_report.run",
+    "frappe.desk.query_report.get_script", "frappe.desk.reportview.get", "frappe.desk.reportview.get_count",
+    "frappe.desk.form.load.getdoc", "frappe.desk.form.load.get_docinfo", "frappe.desk.form.load.getdoctype",
+    "frappe.desk.form.linked_with.get", "frappe.desk.search.search_link",
 })
+READONLY_MCP_TOOLS = frozenset({"get_document", "list_documents", "count_documents", "get_doctype_schema",
+                                "search_doctypes", "get_method_schema", "search_methods", "list_document_methods"})
+HEARTBEAT_TODO_KEY = "duty:desk:consumer-heartbeat"
 SERVICE_FIELDS = {
-    "ToDo": {"name", "status", "allocated_to", "description", "modified", "creation"},
+    "ToDo": {"name", "bizhub_todo_key", "status", "allocated_to", "description", "modified", "creation"},
     "Comment": {"name", "owner", "content", "comment_email", "creation", "reference_name", "reference_doctype", "comment_type"},
     "Communication": {"name", "bizhub_source_key", "subject", "sender_full_name", "content", "communication_date",
                       "creation", "message_id", "status", "modified", "bizhub_read_state", "bizhub_read_result",
                       "reference_doctype", "reference_name"},
 }
 LIST_METHOD = "/api/method/frappe.client.get_list"
-PERMISSION_METHOD = "/api/method/frappe.client.has_permission"
 COMMENT_METHOD = "frappe.desk.form.utils.add_comment"
+DIRECT_INBOX = "bizhub:submissions"
 
 
-def allowed_call(payload, tools):
+def _normalized_method(path: str) -> str | None:
+    clean = path.rstrip("/")
+    for prefix in ("/api/method/", "/api/v2/method/"):
+        if clean.startswith(prefix):
+            return clean.removeprefix(prefix)
+    return None
+
+
+def _is_readonly_auth(path: str) -> bool:
+    clean = path.rstrip("/")
+    return clean in READONLY_AUTH_PATHS or _normalized_method(clean) in READONLY_AUTH_METHODS
+
+
+def _is_readonly_rpc_post(method: str, path: str) -> bool:
+    return method == "POST" and _normalized_method(path) in READONLY_FRAPPE_METHODS
+
+
+def _is_readonly_mcp_payload(payload: object) -> bool:
     if not isinstance(payload, dict):
         return False
     if payload.get("method") in ("initialize", "notifications/initialized", "ping", "tools/list", "server/discover"):
         return True
-    params = payload.get("params", {})
-    if payload.get("method") != "tools/call" or not isinstance(params, dict) or params.get("name") not in tools:
+    params = payload.get("params")
+    if payload.get("method") != "tools/call" or not isinstance(params, dict):
         return False
-    args = params.get("arguments", {})
-    if not isinstance(args, dict):
-        return False
-    if params["name"] in ("trace_document_chain", "get_document", "list_documents", "count_documents"):
-        return args.get("doctype") in READABLE and (
-            args["doctype"] != "Company" or args.get("name") == os.environ["ERPNEXT_COMPANY"])
-    return True
+    name = params.get("name")
+    if name in READONLY_MCP_TOOLS:
+        return True
+    args = params.get("arguments")
+    return name == "call_method" and isinstance(args, dict) and args.get("method") in READONLY_FRAPPE_METHODS
 
 
 def service_list(frappe, request, kind, scope):
@@ -54,6 +80,8 @@ def service_list(frappe, request, kind, scope):
         filters = args.get("filters") or []
         fields = json.loads(fields) if isinstance(fields, str) else fields
         filters = json.loads(filters) if isinstance(filters, str) else filters
+        if isinstance(filters, dict):
+            filters = [[k, v[0], v[1]] if isinstance(v, list) and len(v) == 2 else [k, "=", v] for k, v in filters.items()]
         start = int(args.get("limit_start", 0))
         limit = int(args.get("limit_page_length", 0))
         order = args.get("order_by") or "creation asc"
@@ -74,9 +102,19 @@ def service_list(frappe, request, kind, scope):
     return Response(frappe.as_json({key: rows}), mimetype="application/json")
 
 
-def has_access(*, synthetic_read=False, direct=False, expected_expiry=None):
+def _read_access_record():
     try:
         lease = json.loads(Path("/run/bizhub/access.json").read_text())
+        return lease if isinstance(lease, dict) else None
+    except (OSError, ValueError):
+        return None
+
+
+def has_access(*, synthetic_read=False, direct=False, expected_expiry=None):
+    try:
+        lease = _read_access_record()
+        if not lease or lease.get("frozen") is True:
+            return False
         expires = lease["expires"]
         if type(expires) not in (float, int) or not math.isfinite(expires):
             return False
@@ -88,12 +126,10 @@ def has_access(*, synthetic_read=False, direct=False, expected_expiry=None):
         return False
 
 
-def _read_access_record():
-    try:
-        lease = json.loads(Path("/run/bizhub/access.json").read_text())
-        return lease if isinstance(lease, dict) else None
-    except (OSError, ValueError):
-        return None
+def has_readonly_grace() -> bool:
+    lease = _read_access_record()
+    exp = lease.get("expires") if lease and lease.get("frozen") is not True else None
+    return bool(lease and lease.get("ever_live") is True and type(exp) in (int, float) and math.isfinite(exp) and exp > 0)
 
 
 def public_backup_status():
@@ -101,36 +137,60 @@ def public_backup_status():
     lease = _read_access_record()
     try:
         record = json.loads(Path("/run/bizhub/backup.json").read_bytes())
-        status = record["status"]
-        point = record["recovery_point"]
-        expiry = datetime.fromisoformat(point).timestamp() + 86400 if point else None
+        status, point = record["status"], record["recovery_point"]
+        point_ts = datetime.fromisoformat(point).timestamp() if point else None
+        expiry = point_ts + BACKUP_LEASE_SECONDS if point_ts is not None else None
         if status in ("ok", "failed", "unverified", "recovered_paused"):
             verified = (status == "ok" and record.get("offsite_verified") is True and record.get("rehearsal") is False
                         and expiry is not None and has_access(expected_expiry=expiry))
-            if status == "recovered_paused":
-                stage = "recovered_paused"
-            elif has_access():
-                stage = "live"
-            else:
-                ever_live = (
-                    lease is None
-                    or lease.get("ever_live") is True
-                    or record.get("offsite_verified") is True
-                    or (type(lease.get("expires")) in (int, float) and math.isfinite(lease["expires"]) and lease["expires"] > 0)
-                )
-                stage = "backup_lease_expired" if ever_live else ("backup_pending_drill" if point else "new_install")
-            return {"status": status, "gap": "since recovery_point" if status == "ok" else "unknown",
-                    "recovery_point": point, "rehearsal": record.get("rehearsal") is True,
-                    "offsite_verified": verified, "site_stage": stage}
+            overdue_24h = bool(point_ts is not None and (time.time() - point_ts) >= BACKUP_WARN_SECONDS)
+            ever_live = (lease is None or lease.get("ever_live") is True or record.get("offsite_verified") is True
+                         or (type(lease.get("expires")) in (int, float) and math.isfinite(lease["expires"]) and lease["expires"] > 0))
+            stage = ("recovered_paused" if status == "recovered_paused" else "live" if has_access()
+                     else "backup_lease_expired" if ever_live else "backup_pending_drill" if point else "new_install")
+            return {
+                "status": "failed" if (status == "ok" and stage == "live" and overdue_24h) else status,
+                "gap": "since recovery_point" if status == "ok" else "unknown", "recovery_point": point,
+                "rehearsal": record.get("rehearsal") is True, "offsite_verified": verified, "site_stage": stage,
+                "backup_overdue": bool(stage in ("live", "backup_lease_expired") and overdue_24h),
+                "read_only_degraded": bool(stage == "backup_lease_expired" and has_readonly_grace()),
+            }
     except (OSError, ValueError, KeyError, TypeError, OverflowError):
         pass
     return {"status": "unverified", "gap": "unknown", "recovery_point": None,
-            "offsite_verified": False, "site_stage": "backup_lease_expired"}
+            "offsite_verified": False, "site_stage": "backup_lease_expired",
+            "backup_overdue": False, "read_only_degraded": False}
+
+
+def _valid_duty_comment_html(content: str, expected_version: str | None) -> tuple[str, dict] | None:
+    match = re.fullmatch(r'<p data-bizhub-duty-tag="(claim|release|note|ask|rerun|result|consumer_heartbeat|duty_control)" '
+                         r'data-bizhub-duty="([^"<>]+)">(?:[^<>]|<br>)+</p>', content)
+    if not match:
+        return None
+    try:
+        meta = json.loads(unescape(match[2]))
+    except ValueError:
+        return None
+    tag = match[1]
+    if not isinstance(meta, dict) or meta.get("t") != tag:
+        return None
+    if expected_version is None:
+        return (tag, meta) if tag in {"consumer_heartbeat", "duty_control"} else None
+    base = {"id", "t", "at", "version"}
+    allowed = {"claim": base, "release": base, "note": base, "ask": base | {"suggestions"},
+               "rerun": base | {"hint", "source_message_ids"}, "result": base | {"outcome"}}.get(tag)
+    if (not allowed or not isinstance(meta.get("id"), str) or not isinstance(meta.get("at"), str)
+            or meta.get("version") != expected_version or not set(meta) <= allowed):
+        return None
+    return tag, meta
 
 
 def task_request(frappe, request, user):
     from frappe.desk.form.utils import add_comment
     from werkzeug.wrappers import Response
+
+    if not has_access():
+        raise frappe.PermissionError
 
     def assigned(name):
         if not isinstance(name, str) or not name:
@@ -140,31 +200,67 @@ def task_request(frappe, request, user):
             raise frappe.PermissionError
         return doc
 
-    args = frappe.form_dict
-    scope = [["allocated_to", "=", user], ["status", "=", "Open"]]
-    if request.method == "POST" and request.path == "/api/method/" + COMMENT_METHOD:
-        if (not has_access() or set(args) != {"reference_doctype", "reference_name", "content", "comment_email", "comment_by"}
+    def heartbeat_todo(name):
+        if not isinstance(name, str) or not name:
+            raise frappe.PermissionError
+        doc = frappe.get_doc("ToDo", name)
+        if doc.allocated_to != user or getattr(doc, "bizhub_todo_key", None) != HEARTBEAT_TODO_KEY:
+            raise frappe.PermissionError
+        return doc
+
+    args, open_scope = frappe.form_dict, [["allocated_to", "=", user], ["status", "=", "Open"]]
+    if request.method == "POST" and _normalized_method(request.path) == COMMENT_METHOD:
+        if (set(args) != {"reference_doctype", "reference_name", "content", "comment_email", "comment_by"}
                 or args.reference_doctype != "ToDo" or args.comment_email != user or args.comment_by != user
-                or not isinstance(args.content, str) or not args.content.strip() or len(args.content) > 8192):
+                or not isinstance(args.content, str) or not args.content.strip() or len(args.content) > 16384):
             raise frappe.PermissionError
         parent = assigned(args.reference_name)
-        # Only the three assignment actions, or escaped plain text from the pinned preview.
-        if "<" in args.content or ">" in args.content:
-            match = re.fullmatch(r'<p data-bizhub-duty-tag="(claim|ask|note)" data-bizhub-duty="([^"<>]+)">'
-                                 r'(?:[^<>]|<br>)+</p>', args.content)
-            if not match:
-                raise frappe.PermissionError
-            try:
-                meta = json.loads(unescape(match[2]))
-            except ValueError:
-                raise frappe.PermissionError from None
-            if (not isinstance(meta, dict) or set(meta) != {"id", "t", "at", "version"}
-                    or meta["t"] != match[1] or meta["version"] != str(parent.modified)):
-                raise frappe.PermissionError
+        if ("<" in args.content or ">" in args.content) and not _valid_duty_comment_html(args.content, str(parent.modified)):
+            raise frappe.PermissionError
         doc = add_comment("ToDo", parent.name, args.content, user, user)
-        return Response(frappe.as_json({"message": {"name": doc.name, "content": doc.content}}),
-                        mimetype="application/json")
-    if request.method == "POST" and request.path == LIST_METHOD:
+        return Response(frappe.as_json({"message": {"name": doc.name, "content": doc.content}}), mimetype="application/json")
+    if request.method == "POST" and request.path == "/api/resource/ToDo":
+        req_fields = ("allocated_to", "bizhub_todo_key", "status", "description")
+        if (set(args) - {"cmd"} != set(req_fields) or args.get("allocated_to") != user
+                or args.get("bizhub_todo_key") != HEARTBEAT_TODO_KEY or args.get("status") != "Closed"
+                or args.get("description") != "后台任务心跳"):
+            raise frappe.PermissionError
+        doc = frappe.get_doc({"doctype": "ToDo", **{k: args[k] for k in req_fields}}).insert(ignore_permissions=True)
+        return Response(frappe.as_json({"data": {"name": doc.name, "status": doc.status}}), mimetype="application/json")
+    if request.method == "PUT" and (match := re.fullmatch(r"/api/resource/ToDo/([^/]+)", request.path)):
+        if set(args) - {"cmd", "doctype", "name"} != {"status"} or args.get("status") != "Closed":
+            raise frappe.PermissionError
+        parent = assigned(match[1])
+        latest = frappe.get_list("Comment", filters=[["reference_doctype", "=", "ToDo"], ["reference_name", "=", parent.name],
+                                 ["comment_type", "=", "Comment"], ["owner", "=", user]],
+                                 fields=["content"], order_by="creation desc", limit_page_length=1)
+        parsed = _valid_duty_comment_html(str(latest[0].get("content") or ""), str(parent.modified)) if latest else None
+        if not parsed or parsed[0] != "result" or parsed[1].get("outcome") in {"handoff_dev", "waiting_owner"}:
+            raise frappe.PermissionError
+        parent.status = "Closed"
+        parent.save(ignore_permissions=True)
+        return Response(frappe.as_json({"data": {"name": parent.name, "status": parent.status}}), mimetype="application/json")
+    if request.method == "POST" and request.path == "/api/resource/Comment":
+        if (set(args) - {"cmd"} != {"reference_doctype", "reference_name", "comment_type", "content"}
+                or args.get("reference_doctype") != "ToDo" or args.get("comment_type") != "Comment"
+                or not isinstance(args.get("content"), str) or not _valid_duty_comment_html(args["content"], None)):
+            raise frappe.PermissionError
+        hb = heartbeat_todo(args.get("reference_name"))
+        doc = frappe.get_doc({"doctype": "Comment", "reference_doctype": "ToDo", "reference_name": hb.name,
+                              "comment_type": "Comment", "content": args["content"]}).insert(ignore_permissions=True)
+        return Response(frappe.as_json({"data": {"name": doc.name, "content": doc.content}}), mimetype="application/json")
+    if request.method == "PUT" and (match := re.fullmatch(r"/api/resource/Comment/([^/]+)", request.path)):
+        if (set(args) - {"cmd", "doctype", "name"} != {"content"}
+                or not isinstance(args.get("content"), str) or not _valid_duty_comment_html(args["content"], None)):
+            raise frappe.PermissionError
+        doc = frappe.get_doc("Comment", match[1], for_update=True)
+        if doc.owner != user or doc.reference_doctype != "ToDo" or doc.comment_type != "Comment":
+            raise frappe.PermissionError
+        heartbeat_todo(doc.reference_name)
+        doc.content = args["content"]
+        doc.save(ignore_permissions=True)
+        return Response(frappe.as_json({"data": {"name": doc.name, "content": doc.content}}), mimetype="application/json")
+    if request.method == "POST" and _normalized_method(request.path) == "frappe.client.get_list":
         kind = args.get("doctype")
     elif request.method == "GET" and (match := re.fullmatch(r"/api/resource/(ToDo|Comment)(?:/([^/]+))?", request.path)):
         kind, name = match.groups()
@@ -172,62 +268,31 @@ def task_request(frappe, request, user):
             if kind != "ToDo":
                 raise frappe.PermissionError
             doc = assigned(name)
-            return Response(frappe.as_json({"data": {f: doc.get(f) for f in SERVICE_FIELDS[kind]}}),
-                            mimetype="application/json")
+            return Response(frappe.as_json({"data": {f: doc.get(f) for f in SERVICE_FIELDS[kind]}}), mimetype="application/json")
     else:
         raise frappe.PermissionError
-    if kind == "Comment":
-        names = frappe.get_list("ToDo", filters=scope, pluck="name", limit_page_length=0)
-        scope = [["reference_doctype", "=", "ToDo"], ["reference_name", "in", names],
-                 ["comment_type", "=", "Comment"]] if names else []
-    elif kind != "ToDo":
+    scope = list(open_scope)
+    if kind == "ToDo":
+        raw = args.get("filters") or []
+        parsed = (json.loads(raw) if isinstance(raw, str) else raw) if raw else []
+        if (isinstance(parsed, dict) and parsed.get("bizhub_todo_key") == HEARTBEAT_TODO_KEY) or (
+            isinstance(parsed, list) and any(isinstance(f, list) and len(f) == 3 and (
+                f[:3] == ["bizhub_todo_key", "=", HEARTBEAT_TODO_KEY] or f[:3] == ["status", "=", "Closed"]) for f in parsed)):
+            scope = [["allocated_to", "=", user]]
+    elif kind == "Comment":
+        names = (frappe.get_list("ToDo", filters=open_scope, pluck="name", limit_page_length=0)
+                 + frappe.get_list("ToDo", filters=[["allocated_to", "=", user], ["bizhub_todo_key", "=", HEARTBEAT_TODO_KEY]], pluck="name", limit_page_length=0))
+        scope = [["reference_doctype", "=", "ToDo"], ["reference_name", "in", names], ["comment_type", "=", "Comment"]] if names else []
+    else:
         raise frappe.PermissionError
     return service_list(frappe, request, kind, scope)
 
 
-DIRECT_INBOX = "bizhub:submissions"
-
-
 def unique_company(frappe, company):
-    # Never filter a second visible company out of the result.
     rows = frappe.get_list("Company", fields=["name"], limit_page_length=2)
     if rows != [{"name": company}]:
         raise frappe.PermissionError
     return rows
-
-
-def readonly_method(frappe, request):
-    """Serve only name lookups and native read checks. Never dispatch arbitrary RPC arguments."""
-    from werkzeug.wrappers import Response
-
-    args = frappe.form_dict
-    kind = args.get("doctype")
-    company = os.environ["ERPNEXT_COMPANY"]
-    if (request.method != "GET" or kind not in READABLE or not company or request.get_data()
-            or any(len(values) != 1 for _, values in request.args.lists())):
-        raise frappe.PermissionError
-    if request.path == LIST_METHOD:
-        if (set(args) - {"doctype", "fields", "limit_page_length"}
-                or args.get("fields", '["name"]') != '["name"]' or args.get("limit_page_length", "2") != "2"):
-            raise frappe.PermissionError
-        result = unique_company(frappe, company) if kind == "Company" else frappe.get_list(
-            kind, fields=["name"], filters={"company": company}, limit_page_length=2)
-    else:
-        if (set(args) - {"doctype", "docname", "perm_type", "ptype"}
-                or ("perm_type" in args) == ("ptype" in args)
-                or args.get("perm_type", args.get("ptype")) != "read"):
-            raise frappe.PermissionError
-        name = args.get("docname", company if kind == "Company" else None)
-        if kind == "Company":
-            if name != company:
-                raise frappe.PermissionError
-        elif not name or not frappe.get_list(kind, filters={"name": name, "company": company},
-                                             fields=["name"], limit_page_length=1):
-            raise frappe.PermissionError
-        if not frappe.has_permission(kind, "read", name):
-            raise frappe.PermissionError
-        result = {"has_permission": True}
-    return Response(frappe.as_json({"message": result}), mimetype="application/json")
 
 
 def direct_request(frappe, request):
@@ -308,7 +373,6 @@ def direct_request(frappe, request):
                        for f, key in zip(filters, ("attached_to_doctype", "attached_to_name", "is_private", "content_hash")))
                 or filters[0][2] != "Communication" or type(filters[2][2]) is not int or filters[2][2] != 1):
             raise frappe.PermissionError
-        # Fetch one past the ten-file batch cap, or look up one exact digest on older runtimes.
         if len(filters) == 3:
             if fields != ["name", "file_name", "content_hash"] or limit != 11:
                 raise frappe.PermissionError
@@ -343,7 +407,6 @@ def direct_request(frappe, request):
             if file.file_name in names and hashlib.sha256(file.get_content(encodings=[])).hexdigest() == digest:
                 return reply("message", {"name": file.name})
         inserted = frappe.get_doc(dict(doctype="File", **target, file_name=original.filename, content=raw)).insert()
-        # A just-inserted File can still return the incoming content from memory.
         file = attachment(inserted.name, doc.name)
         if hashlib.sha256(file.get_content(encodings=[])).hexdigest() != digest:
             raise frappe.ValidationError("Stored attachment differs from the original upload")
@@ -404,39 +467,35 @@ def direct_request(frappe, request):
 
 
 def ingress_request(frappe, request):
-    """Only received chat records for the configured groups, never a ledger operation."""
+    """Multi-channel intake & reader Communication/File operations; never a ledger operation."""
     from werkzeug.wrappers import Response
 
-    groups = [g.strip() for g in os.environ.get("WECHAT_GROUPS", "").split(",") if g.strip()]
+    company = os.environ.get("ERPNEXT_COMPANY", "").strip()
+    if not company or not has_access():
+        raise frappe.PermissionError
     args = frappe.form_dict
-    path = "/api/resource/Communication"
-    if not groups or DIRECT_INBOX in {g.casefold() for g in groups} or not has_access():
-        raise frappe.PermissionError
-    fixed = {"communication_type": "Communication", "communication_medium": "Chat", "sent_or_received": "Received"}
-    if ((request.method == "GET" and request.path == path) or
-            (request.method == "POST" and request.path == LIST_METHOD and args.get("doctype") == "Communication")):
-        return service_list(frappe, request, "Communication", [
-            ["subject", "in", groups], ["bizhub_source_key", "like", "opening:wechat_messages:%"],
-            *[[k, "=", v] for k, v in fixed.items()]])
-    updates = {"status", "bizhub_read_state", "bizhub_read_result"}
-    if request.method == "POST" and request.path == path and set(args) <= updates | set(fixed) | {
-            "subject", "sender_full_name", "content", "communication_date", "message_id", "bizhub_source_key"}:
-        doc = frappe.get_doc({"doctype": "Communication", **args})
-        new = True
-    elif request.method == "PUT" and (match := re.fullmatch(path + r"/([^/]+)", request.path)) and set(args) <= updates:
-        doc = frappe.get_doc("Communication", match[1], for_update=True)
-        doc.update(args)
-        new = False
-    else:
-        raise frappe.PermissionError
-    if (doc.subject not in groups or any(doc.get(k) != v for k, v in fixed.items())
-            or not re.fullmatch(r"opening:wechat_messages:[0-9]+", doc.get("bizhub_source_key") or "")):
-        raise frappe.PermissionError
-    if new:
-        doc.insert()
-    else:
-        doc.save()
-    return Response(frappe.as_json({"data": {"name": doc.name, "status": doc.status}}), mimetype="application/json")
+    if request.method in ("GET", "POST") and _normalized_method(request.path) == "frappe.core.doctype.user.user.get_current_user_roles":
+        return frappe.api.handle(request)
+    if request.method == "GET" and _normalized_method(request.path) == "frappe.client.get_list" and args.get("doctype") == "Company":
+        return Response(frappe.as_json({"message": unique_company(frappe, company)}), mimetype="application/json")
+    if request.method == "GET" and request.path.startswith("/private/files/"):
+        rows = frappe.get_list("File", filters={"is_private": 1, "file_url": request.path,
+                               "attached_to_doctype": "Communication"}, fields=["name"], limit_page_length=1)
+        if not rows:
+            raise frappe.PermissionError
+        file = frappe.get_doc("File", rows[0]["name"])
+        file.check_permission("read")
+        return Response(file.get_content(encodings=[]), mimetype="application/octet-stream",
+                        headers={"Cache-Control": "no-store", "Content-Disposition": "attachment"})
+    if _normalized_method(request.path) == "frappe.client.get_list" and request.method in ("GET", "POST") and args.get("doctype") in ("Communication", "File"):
+        return frappe.api.handle(request)
+    if request.method == "POST" and _normalized_method(request.path) == "upload_file" and args.get("doctype") == "Communication":
+        return frappe.api.handle(request)
+    if request.method == "GET" and re.fullmatch(r"/api/(?:resource|v2/document)/(?:Communication|File)(?:/[^/]+)?/?", request.path):
+        return frappe.api.handle(request)
+    if request.method in ("POST", "PUT") and re.fullmatch(r"/api/(?:resource|v2/document)/Communication(?:/[^/]+)?/?", request.path):
+        return frappe.api.handle(request)
+    raise frappe.PermissionError
 
 
 def _is_reserved_service_user(user, site=None):
@@ -483,8 +542,26 @@ def _ensure_service_token_only_guard(frappe, web):
         env = getattr(req, "environ", None)
         sess_user = str(getattr(getattr(frappe, "session", None), "user", "") or "")
         sess_site = getattr(getattr(frappe, "local", None), "site", None)
-        if isinstance(env, dict) and "HTTP_AUTHORIZATION" not in env and _is_reserved_service_user(sess_user, sess_site):
-            raise frappe.PermissionError
+        if isinstance(env, dict):
+            if _is_reserved_service_user(sess_user, sess_site):
+                auth_hdr = str(env.get("HTTP_AUTHORIZATION") or "").strip()
+                tok_match = re.fullmatch(r"(?i)token\s+([^:\s]+):([^\s]+)", auth_hdr)
+                get_val = getattr(getattr(frappe, "db", None), "get_value", None)
+                user_key = str(get_val("User", sess_user, "api_key") or "").strip() if (tok_match and callable(get_val)) else ""
+                if not tok_match or (callable(get_val) and (not user_key or not secrets.compare_digest(tok_match.group(1), user_key))):
+                    raise frappe.PermissionError
+            elif "HTTP_AUTHORIZATION" not in env and not has_access() and has_readonly_grace():
+                path = str(getattr(req, "path", "") or env.get("PATH_INFO") or "")
+                method = str(getattr(req, "method", "") or env.get("REQUEST_METHOD") or "GET").upper()
+                fdict = getattr(frappe, "form_dict", None)
+                cmd = str((fdict.get("cmd") if hasattr(fdict, "get") else getattr(fdict, "cmd", None)) or "").strip()
+                allowed = (
+                    (method in ("GET", "HEAD") and (not cmd or cmd in READONLY_FRAPPE_METHODS))
+                    or (method == "POST" and _is_readonly_auth(path) and cmd in ("", "login", "logout"))
+                    or (_is_readonly_rpc_post(method, path) and (not cmd or cmd in READONLY_FRAPPE_METHODS))
+                )
+                if not allowed:
+                    raise frappe.PermissionError
         return result
 
     web.validate_auth = guarded_validate_auth
@@ -507,8 +584,8 @@ def ledger(environ, start_response):
     _ensure_service_token_only_guard(frappe, web)
     request = Request(environ)
     mcp = request.path.rstrip("/") == "/api/v2/mcp"
-    identify = request.path == "/api/method/frappe.auth.get_logged_user"
-    ai_access = request.path.rstrip("/") == "/api/method/bizhub_ai_access"
+    identify = _normalized_method(request.path) == "frappe.auth.get_logged_user"
+    ai_access = _normalized_method(request.path) == "bizhub_ai_access"
     if "HTTP_AUTHORIZATION" not in environ and not mcp and not identify and not ai_access:
         return web.application(environ, start_response)
     delegated_web = False
@@ -531,7 +608,7 @@ def ledger(environ, start_response):
             response = task_request(frappe, request, user)
         elif user == f"bizhub-direct@{site}" and roles == {"BizHub 直投收件"}:
             response = direct_request(frappe, request)
-        elif user == f"bizhub-ingress@{site}" and roles == {"BizHub 收件服务"}:
+        elif user == f"bizhub-ingress@{site}" and "BizHub 收件服务" in roles and roles <= {"BizHub 收件服务", "Super Email User"}:
             response = ingress_request(frappe, request)
         elif user == f"bizhub-gateway@{site}" and roles == {"BizHub 身份核验"} and request.method == "GET":
             match = re.fullmatch(r"/api/resource/User/([^/]+)", request.path)
@@ -539,27 +616,30 @@ def ledger(environ, start_response):
                 raise frappe.PermissionError
             profile = frappe.get_doc("User", match[1])
             profile.check_permission("read")
-            # Expose only a boolean indicator of whether an API key exists; never return api_key or touch api_secret.
             data = {"name": profile.name, "enabled": profile.enabled, "full_name": profile.full_name,
                     "roles": [{"role": row.role} for row in profile.roles],
                     "has_api_key": bool(str(getattr(profile, "api_key", None) or "").strip())}
             response = Response(frappe.as_json({"data": data}), mimetype="application/json")
-        elif roles == {"BizHub 只读查询"} and request.path in (LIST_METHOD, PERMISSION_METHOD):
-            response = readonly_method(frappe, request)
         elif roles == {"BizHub 只读查询"}:
             if mcp:
-                if not allowed_call(request.get_json(), {"get_document", "list_documents", "count_documents",
-                                                        "get_doctype_schema", "search_doctypes"}):
+                if not _is_readonly_mcp_payload(request.get_json(silent=True)):
                     raise frappe.PermissionError
-            else:
-                route = re.fullmatch(r"/api/(?:resource|v2/document)/([^/]+)(?:/([^/]+))?/?", request.path)
-                if (request.method != "GET" or not route or route[1] not in READABLE
-                        or "run_method" in frappe.form_dict or "method" in frappe.form_dict
-                        or (route[1] == "Company" and route[2] != os.environ["ERPNEXT_COMPANY"])):
-                    raise frappe.PermissionError
+            elif request.method not in ("GET", "HEAD") and not _is_readonly_rpc_post(request.method, request.path):
+                raise frappe.PermissionError
+            if not request.path.startswith("/api/"):
+                delegated_web = True
+                frappe.destroy()
+                return web.application(environ, start_response)
             response = frappe.api.handle(request)
         elif not _is_reserved_service_user(user, site):
-            if not (has_access() or (not mcp and request.method in ("GET", "HEAD") and has_access(synthetic_read=True))):
+            grace = has_readonly_grace()
+            allowed = (
+                has_access()
+                or (not mcp and request.method in ("GET", "HEAD") and (has_access(synthetic_read=True) or grace))
+                or (not mcp and grace and _is_readonly_rpc_post(request.method, request.path))
+                or (mcp and grace and _is_readonly_mcp_payload(request.get_json(silent=True)))
+            )
+            if not allowed:
                 raise frappe.PermissionError
             if not request.path.startswith("/api/"):
                 delegated_web = True
@@ -593,143 +673,16 @@ def gateway():
             path = scope["path"].rstrip("/")
             if path == "/_backup_status" and scope["method"] in ("GET", "HEAD"):
                 return await Response(json.dumps(public_backup_status()), media_type="application/json")(scope, receive, send)
-            if path in ("/_access", "/_read_access"):
-                active = has_access(synthetic_read=path == "/_read_access")
+            if path == "/_read_access":
+                active = has_access(synthetic_read=True) or has_readonly_grace()
                 return await Response(status_code=204 if active else 403)(scope, receive, send)
-            if path == "/api/bots/mcp" and scope["method"] == "POST":
+            if path == "/_access":
                 req = Request(scope, receive)
-                secret = os.environ.get("ERPNEXT_READER_AGENT_API_TOKEN")
-                if not secret or not secrets.compare_digest(req.headers.get("authorization", "").encode(),
-                                                            ("token " + secret).encode()):
-                    return await Response(status_code=403)(scope, receive, send)
-                body = await req.body()
-                try:
-                    payload = json.loads(body)
-                except ValueError:
-                    return await Response(status_code=400)(scope, receive, send)
-                if not allowed_call(payload, {"trace_document_chain", "erp_search_reports", "erp_get_report_meta",
-                                              "readonly_compute"}):
-                    return await Response('{"error":"Permission denied by service role"}', 403,
-                                          media_type="application/json")(scope, receive, send)
-                original = receive
-
-                async def replay():
-                    nonlocal body
-                    if body is None:
-                        return await original()
-                    data, body = body, None
-                    return {"type": "http.request", "body": data, "more_body": False}
-
-                receive = replay
+                orig_method = (req.headers.get("x-original-method") or scope["method"]).upper()
+                orig_path = urlsplit(req.headers.get("x-original-uri") or "").path.rstrip("/")
+                active = has_access() or (has_readonly_grace() and (
+                    orig_method in ("GET", "HEAD") or _is_readonly_auth(orig_path) or _is_readonly_rpc_post(orig_method, orig_path)))
+                return await Response(status_code=204 if active else 403)(scope, receive, send)
         return await app(scope, receive, send)
 
     return guarded
-
-
-async def record_note(erp, name, text):
-    """Only plain-text comments. No action envelopes, task creation or owner replies."""
-    from html import escape
-    safe = escape(text.strip())[:8000]
-    if not safe:
-        raise ValueError("missing duty result")
-    user = os.environ["ERPNEXT_DUTY_TASK_USER"]
-    note = await erp.call(COMMENT_METHOD, reference_doctype="ToDo", reference_name=name, content=safe,
-                          comment_email=user, comment_by=user)
-    rows = await erp.list("Comment", fields=["name", "reference_name", "content"],
-                          filters=[["name", "=", note["name"]]], live=True)
-    if len(rows) != 1 or rows[0]["reference_name"] != name or rows[0]["content"] != note["content"]:
-        raise RuntimeError("could not verify assigned task comment")
-
-
-async def duty_cycle(erp):
-    """Bind the pinned API worker's existing hooks to the public, assignment-only board."""
-    from backend.modules.platform.agent_runtime.cloud_duty_worker import run_cloud_duty_cycle_once
-    from backend.architecture.profile_registry import get_runtime_registry
-
-    async def assigned(_session, *, action, preview):
-        nonlocal pending
-        if action != "next" or not preview:
-            raise PermissionError
-        user = await erp.read_method("frappe.auth.get_logged_user")
-        if user != os.environ["ERPNEXT_DUTY_TASK_USER"]:
-            raise PermissionError
-        tasks = await erp.list("ToDo", fields=["name", "description", "allocated_to", "modified"],
-                               filters=[["status", "=", "Open"]], order_by="creation asc, name asc", live=True)
-        comments = await erp.list("Comment", fields=["reference_name", "comment_email"],
-                                  filters=[["comment_type", "=", "Comment"]], live=True)
-        answered = {c["reference_name"] for c in comments if c["comment_email"] == user}
-        pending = next((t for t in tasks if t["allocated_to"] == user and t["name"] not in answered), None)
-        if not pending:
-            return {"status": "empty"}
-        if not has_access():
-            raise PermissionError("no live duty lease")
-        return {"status": "preview", "task_id": pending["name"]}
-
-    async def advise(**_):
-        # The image's default tools include accounting actions and private sources.
-        # Do not expose them to the model or persist its response in the status file.
-        import asyncio
-        from agno.agent import Agent
-        resolve = get_runtime_registry().resolve_capability
-        module = "platform.agent_interface.composition"
-        primary, fallback = resolve(module, "resolve_bot_route_configs")("duty-desk")
-        model = resolve(module, "build_routed_agno_model")(
-            agent_id="duty-desk", agent_label="云端值班台", primary_config=primary,
-            fallback_config=fallback, track_activity=True)
-        agent = Agent(name="cloud-duty-desk", model=model, tools=[], markdown=False,
-                      instructions="只根据这张待办给出简短处理建议。资料不全请说明还缺什么。不能替人操作或授权。")
-        reply = await asyncio.wait_for(agent.arun(str(pending["description"])[:8000]), timeout=600)
-        if not isinstance(reply.content, str) or not reply.content.strip():
-            raise ValueError("no duty note")
-        current = await erp.list("ToDo", fields=["modified"], filters=[["name", "=", pending["name"]],
-                                 ["status", "=", "Open"]], live=True)
-        if len(current) != 1 or current[0]["modified"] != pending["modified"]:
-            raise RuntimeError("assignment changed")
-        await record_note(erp, pending["name"], reply.content)
-        return "comment verified"
-
-    async def report_failure(_session, **_):
-        # The worker already stores the failure locally. There is no global heartbeat ToDo.
-        return
-
-    pending = None
-    return await run_cloud_duty_cycle_once(track_override="agno_api", duty_board_fn=assigned,
-                                           agno_runner_fn=advise, heartbeat_fn=report_failure)
-
-
-async def duty():
-    import asyncio
-    from backend import worker_main as worker
-    from backend.modules.platform.operations.erpnext_client import ErpClient
-
-    # Only preview.3 uses this adapter. Never clear or run through a persisted pause.
-    path = Path(os.environ["BIZHUB_CLOUD_DUTY_STATUS_PATH"])
-    if path.exists():
-        state = json.loads(path.read_bytes())
-        if state.get("status") in {"blocked", "paused", "error"} or state.get("auth_expired"):
-            raise RuntimeError("review the paused duty status before resuming")
-    await worker.ensure_live_database_ready()
-    worker.initialize_runtime()
-    stop = asyncio.Event()
-    worker.install_shutdown_signal_handlers(asyncio.get_running_loop(), stop.set)
-    client = ErpClient(base_url=os.environ["ERPNEXT_BASE_URL"], site=os.environ["ERPNEXT_SITE"],
-                       token=os.environ["ERPNEXT_DUTY_TASK_API_TOKEN"])
-    try:
-        while not stop.is_set():
-            result = await duty_cycle(client)
-            if result.get("status") == "error" and result.get("model_invoked"):
-                # Keep the failed state visible. Do not repeatedly charge for the same task.
-                await stop.wait()
-                break
-            try:
-                await asyncio.wait_for(stop.wait(), timeout=120)
-            except TimeoutError:
-                pass
-    finally:
-        await client.close()
-        await worker.dispose_live_database()
-
-
-if __name__ == "__main__":
-    import asyncio
-    asyncio.run(duty())

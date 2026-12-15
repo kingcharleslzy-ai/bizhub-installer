@@ -1,5 +1,46 @@
 # Changelog
 
+## v0.9.0
+
+公开正式通用版 `v0.9.0`。三件通用镜像从最新精修主线一次重打并按 `@sha256:` 固定摘要从公开 GHCR 匿名增量拉取，同源于通用底座提交 `5f35bf867411`（完整提交号 `5f35bf8674112d143c0c28000ebc2546657309e7`），镜像来源清单 `install/manifest.json` 的 SHA-256 为 `79070b3dd0f54f6e1c76c6e8c8f99716739c350615dfc0b924c9a435c33fc8b3`，随本版一起由 GitHub 制品证明签名。
+
+**亮点**
+
+- **全站电脑端视觉精修与对齐收口。** 电脑网页端全站共用组件、表格字号间距、操作栏、状态标签与卡片边线统一精修对齐，常用页面视觉层级更清晰。
+- **通用底座薄壳化与原生单据编辑。** 卸掉多余自造中间壳，回归 ERPNext 原生单据、字段与打印链路，内置 26 项官方设置只读对照索引，优先用账本自带标准开关和角色配置解决企业需求。
+- **外部 AI 引导开账与原生成员分级账号权限。** 提供 `/app/llms.txt` 公开只读引导索引；完成异地加密备份恢复演练解锁后，外部 AI 直连原生 `POST /api/v2/mcp` 与 `POST /api/bots/mcp`，100% 交回 ERPNext 原生账号与岗位角色分级控权（老板/管理员账号拥有全权，员工账号按岗位受限，定制利润与成本报表按财务/管理员角色隔离），彻底移除网关越权手工白名单与限时维护窗口外壳。
+- **彻底拆除通用版硬配额与过度安全审查重壳。** 移除每日调用次数、单并发排队、本地用量双账本死锁等自造硬配额限制（保留非阻塞软统计与防死循环轮数护栏），恢复站内总管快模型、长对话工具结果压缩与录入工作台拍照/语音/文本智能预填。
+- **多工人并存、国内模型直连与官方数电票畅通解析。** 支持单机按需同时开启多渠道收件（企业微信、飞书、钉钉、IMAP 邮箱）、自动读单与云端值班，解绑老微信群强锁，支持客户直连 DeepSeek / Kimi / 通义千问等国内大模型接口并恢复通用值班台只读查账与第一级数据配置待办处理能力；外来文件解析完整兼容国家税务局官方数电票内嵌税务 XML 的 PDF、常规 Excel/WPS 表格与高像素手机拍单照片。
+- **老板专属跨表只读 SQL 与上线后 72 小时备份宽限只读降级。** 安装与扩展升级时自动为物理只读数据库小号动态授予业务主表、明细子表及定制业务表只读权限（硬排除认证、会话与薪酬隐私表）；首次上线前仍须通过异地加密备份恢复演练（支持 SFTP 自定义端口与常见 restic 远端仓库），已上线站点备份租约放宽至 72 小时宽限期（满 24 小时顶栏提醒，超 72 小时仅拦写新账、照常放行登录与只读看账导出）；消除维护中断永久锁死状态，支持重启/升级/备份自愈恢复；内网模式放行异地组网网段（`100.64.0.0/10`、`fc00::/7`）并自动适配局域网 HTTP 登录凭证。
+- **同机隔离恢复演练、离线 `.pth` 私有扩展叠层与跨表结构升级快照保护。** 支持在空闲内存充足（`>= 2.5 GiB`）的同机三容器隔离栈中做异地恢复演练、定制扩展包自检与跨表结构升级预演，中断或失败时可从持久冻结快照确定性还原。
+- **桌面端固定简体中文。** 桌面客户端界面与原生菜单默认语言固定为简体中文（`zh-CN`）。
+
+**三镜像固定摘要清单**
+
+| 组件 | 公开镜像固定地址（`registry_ref`） | 清单摘要（`oci_digest`） | 配置摘要（`config_id`） |
+| --- | --- | --- | --- |
+| `erp`（账本） | `ghcr.io/kingcharleslzy-ai/bizhub-erp@sha256:6b244cb85cceee68f5d6e8fa397d27fc50ef21ff34fd5b0e4e6f274a6a188c43` | `sha256:6b244cb85cceee68f5d6e8fa397d27fc50ef21ff34fd5b0e4e6f274a6a188c43` | `sha256:da62a72182d1c15f4f0f62bb4bf97c22558191f1a2c70ac8f93ed78b3b7deeb5` |
+| `runtime`（通用运行时） | `ghcr.io/kingcharleslzy-ai/bizhub-generic-runtime@sha256:8cd531074ebb90f5b1bfd4399b55d65f193ef40449b923304565eb7898514e5b` | `sha256:8cd531074ebb90f5b1bfd4399b55d65f193ef40449b923304565eb7898514e5b` | `sha256:58ea80841c6ba6dfd18d101f9cdc170afd2e340d7926232ce96867fba4e4a771` |
+| `edge`（网页入口） | `ghcr.io/kingcharleslzy-ai/bizhub-generic-edge@sha256:981a97fa63d6f0b5d9f10c51419660573d604082a0b3221ee3228b78267078d8` | `sha256:981a97fa63d6f0b5d9f10c51419660573d604082a0b3221ee3228b78267078d8` | `sha256:4cbb325c325e51ced2a5c20b54fa5808dd3420b091bd88f01712b1c2e98f88b7` |
+
+**核验方法**
+
+```bash
+git checkout v0.9.0
+python3 scripts/verify_checksums.py
+gh attestation verify install/CHECKSUMS.sha256 --repo kingcharleslzy-ai/bizhub-bos --signer-workflow kingcharleslzy-ai/bizhub-bos/.github/workflows/release-e2e.yml
+gh attestation verify install/manifest.json --repo kingcharleslzy-ai/bizhub-bos --signer-workflow kingcharleslzy-ai/bizhub-bos/.github/workflows/release-e2e.yml
+```
+
+**已知限制**：值班工人仍须在异地备份和恢复演练解锁访问之后再开启；桌面客户端与手机 App 仍是内测；`v0.8.0`、`v0.3.0` 及各历史预览版标签照旧保留。
+
+**Highlights (English)**
+
+- Generally available generic release `v0.9.0` ("必知 · BizHub BOS v0.9.0"). All three images (`bizhub-erp`, `bizhub-generic-runtime`, `bizhub-generic-edge`) are rebuilt in lockstep from generic core commit `5f35bf867411` (`5f35bf8674112d143c0c28000ebc2546657309e7`) and pulled anonymously from public GHCR by immutable `@sha256:` digest. Attested `install/manifest.json` SHA-256: `79070b3dd0f54f6e1c76c6e8c8f99716739c350615dfc0b924c9a435c33fc8b3`.
+- Site-wide desktop web visual polish, thin-shell generic core with native ERPNext document editing, 26-item ERPNext v16 official settings reference index, `/app/llms.txt` onboarding, and 100% native ERPNext role-scoped permissions across `/api/v2/mcp` and `/api/bots/mcp`.
+- Full removal of artificial hard daily/concurrency quota shells and over-restrictive gateway whitelists: restores fast auxiliary supervisor routing, long-turn tool compression, AI entry prefill, multi-worker coexistence (`channel_intake`, `generic_reader`, `cloud_duty_desk`) with direct domestic LLM keys, official Chinese e-invoice embedded-XML PDF & Office spreadsheet parsing, owner-scoped cross-table read-only SQL (`bizhub_ai_ro` across main, child, and custom business tables), 72-hour live backup lease grace with read-only degradation, self-healing `maintenance_interrupted` recovery, and CGNAT/ULA private mesh networking.
+- Same-host isolated 3-container encrypted offsite restore drill (`>= 2.5 GiB` free RAM guard), offline `.pth` customer-pack overlay with role-isolated cost reports, cross-schema upgrade rehearsal with persistent frozen snapshot restore, and desktop client locale pinned to Simplified Chinese (`zh-CN`).
+
 ## v0.8.0
 
 首个正式通用版。本版起品牌为「必知 · BizHub BOS」，安装器只认新仓库地址 `kingcharleslzy-ai/bizhub-bos`。

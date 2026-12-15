@@ -12,33 +12,33 @@
     "PYTHON_IMAGE": "python:3.12.12-slim-bookworm@sha256:593bd06efe90efa80dc4eee3948be7c0fde4134606dd40d8dd8dbcade98e669c"
   },
   "github_run_attempt": 1,
-  "github_run_id": 49090540559,
+  "github_run_id": 49474478505,
   "images": [
     {
-      "config_id": "sha256:9274a6e4053b96d7ec4d0c243368fbd800ec447a098dc3e295443a62f7375ab0",
+      "config_id": "sha256:da62a72182d1c15f4f0f62bb4bf97c22558191f1a2c70ac8f93ed78b3b7deeb5",
       "name": "erp",
-      "oci_digest": "sha256:66607aebd2fb11555613c154cb811f60af8148d7a5cad08eb3240c1fb945485d",
-      "registry_ref": "ghcr.io/kingcharleslzy-ai/bizhub-erp@sha256:66607aebd2fb11555613c154cb811f60af8148d7a5cad08eb3240c1fb945485d",
+      "oci_digest": "sha256:6b244cb85cceee68f5d6e8fa397d27fc50ef21ff34fd5b0e4e6f274a6a188c43",
+      "registry_ref": "ghcr.io/kingcharleslzy-ai/bizhub-erp@sha256:6b244cb85cceee68f5d6e8fa397d27fc50ef21ff34fd5b0e4e6f274a6a188c43",
       "transport": "registry"
     },
     {
-      "config_id": "sha256:cf55bd10685ea0e31c629ded9709fda85b349ade73137790f308e10adbad926c",
+      "config_id": "sha256:58ea80841c6ba6dfd18d101f9cdc170afd2e340d7926232ce96867fba4e4a771",
       "name": "runtime",
-      "oci_digest": "sha256:4d703bf5104a6d951dfc9b922e306eb2c48db42ca5ebe0006441d7ddcb73daf5",
-      "registry_ref": "ghcr.io/kingcharleslzy-ai/bizhub-generic-runtime@sha256:4d703bf5104a6d951dfc9b922e306eb2c48db42ca5ebe0006441d7ddcb73daf5",
+      "oci_digest": "sha256:8cd531074ebb90f5b1bfd4399b55d65f193ef40449b923304565eb7898514e5b",
+      "registry_ref": "ghcr.io/kingcharleslzy-ai/bizhub-generic-runtime@sha256:8cd531074ebb90f5b1bfd4399b55d65f193ef40449b923304565eb7898514e5b",
       "transport": "registry"
     },
     {
-      "config_id": "sha256:a9e3a0232b17c11f5edd42eded10329e28472b181fa589dd834ff0238c8544f6",
+      "config_id": "sha256:4cbb325c325e51ced2a5c20b54fa5808dd3420b091bd88f01712b1c2e98f88b7",
       "name": "edge",
-      "oci_digest": "sha256:66c531768e55c73cc27902d706e09499ac6968382585905dd20234bf1cc984b1",
-      "registry_ref": "ghcr.io/kingcharleslzy-ai/bizhub-generic-edge@sha256:66c531768e55c73cc27902d706e09499ac6968382585905dd20234bf1cc984b1",
+      "oci_digest": "sha256:981a97fa63d6f0b5d9f10c51419660573d604082a0b3221ee3228b78267078d8",
+      "registry_ref": "ghcr.io/kingcharleslzy-ai/bizhub-generic-edge@sha256:981a97fa63d6f0b5d9f10c51419660573d604082a0b3221ee3228b78267078d8",
       "transport": "registry"
     }
   ],
-  "installer_min": "v0.8.0-preview.3",
+  "installer_min": "v0.9.0",
   "lock_digests": {
-    "generic.lock.json": "sha256:9bc64b906ef0d0fd467cb455b58f8c2752ddae7cb9921ece8e4bf41ec5e44dbb",
+    "generic.lock.json": "sha256:9f791a126c570ab32d3ebd3b5c35f6b87bd0ab1016d85f7e657ee1b5ef1d5656",
     "package-lock.json": "sha256:7c1977d28055522bf48da711e4e511c1aa2a1ef054a4bbe027dfcda8cc1189ab",
     "requirements-tencent-live.lock": "sha256:87189a7d156debe744afbf12c1c4299ed55bfac5426c0f9dea4f11aefe5c1423"
   },
@@ -47,8 +47,8 @@
   "reader_roles": [
     "generic-reader"
   ],
-  "registry_digest": "sha256:bb83647ebaeed39c2b62ba9673ce3830655c89c006ca3b93faabf17ce0dd3a14",
-  "source_sha": "360724781273e44e155adf4fb0854457a324c099",
+  "registry_digest": "sha256:ed1e54adfed286d4ccd14fa07a68732d9275c5c31f850ca49fe61cd0fd0924f9",
+  "source_sha": "5f35bf8674112d143c0c28000ebc2546657309e7",
   "workers": [
     "channel_intake",
     "cloud_duty_desk",

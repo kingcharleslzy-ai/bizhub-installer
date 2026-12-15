@@ -25,8 +25,8 @@
 > [!NOTE]
 > 能力随固定版本逐步开放。某个固定版本到底带哪些能力，以该版本的
 > [更新记录](CHANGELOG.md)、该版本自带的说明和装后 `bizhubctl verify`
-> 回读为准。当前正式通用版是 `v0.8.0`：三件镜像从公开镜像仓库按固定摘要增量拉取，
-> 可选工人默认全部关闭、按批准的计划逐个开启；桌面客户端与手机 App 仍是内测。
+> 回读为准。当前正式通用版是 `v0.9.0`：三件镜像从公开镜像仓库按固定摘要增量拉取，
+> 可选工人默认关闭、支持按需组合同时开启（多渠道收件、自动读单、云端值班）；桌面客户端与手机 App 仍是内测。
 
 ## 先在线试一试
 
@@ -50,7 +50,7 @@
 
 | 项目 | 最低安全起步 | 推荐（宽裕） |
 | --- | --- | --- |
-| 操作系统 | Ubuntu 24.04（x86_64） | Ubuntu 24.04（x86_64） |
+| 操作系统 | Ubuntu 22.04+ / Debian 12+（推荐 Ubuntu 24.04 x86_64） | Ubuntu 24.04（x86_64） |
 | 容器环境 | Docker Engine + Docker Compose v2 | Docker Engine + Docker Compose v2 |
 | 处理器 | 4 核 | 4 核 |
 | 内存 | **8 GB**，另配 **4 GB 交换空间（Swap）** | **16 GB** |
@@ -116,7 +116,7 @@
 | `erp-websocket` | 实时推送 | 约 45 MiB | 256 MiB |
 | `erp-frontend` | 账本网页转发 | 约 8 MiB | 128 MiB |
 | `bizhub-edge` | 统一入口 | 约 15 MiB | 192 MiB |
-| `bizhub-runtime` | 通用业务与 AI 运行服务 | 约 310 MiB | 默认 1024 MiB（计划参数可调） |
+| `bizhub-runtime` | 通用业务与 AI 运行服务 | 约 310 MiB | 默认 2048 MiB（计划参数可调） |
 | `cloud-duty` | 可选：云端值班 | 约 280 MiB | 768 MiB |
 | `generic-worker` | 可选：读单等通用工人 | 约 260 MiB | 768 MiB |
 
@@ -134,9 +134,8 @@
 2. **装系统**：全新安装 Ubuntu 24.04（x86_64）和 Docker，用网线接入公司网络，
    在路由器上给它固定一个内网地址。
 3. **选访问方式**（安装计划里的“访问方式”）：
-   - **只在公司内网用**：选 `private`，同事在公司网络里用浏览器打开
-     `http://<内网地址>:<端口>/app`。内网明文访问需要在计划里显式写上
-     `--allow-http-private`，计划会醒目标出来。
+   - **只在公司内网或异地组网里用**：选 `private`，支持局域网内网地址以及异地组网虚拟网卡地址（`100.64.0.0/10`、`fc00::/7`）；同事用浏览器打开
+     `http://<内网地址>:<端口>/app`，未配 HTTPS 域名时自动适配普通 HTTP 登录凭证。
    - **在外面也要用，但没有公网 IP**：选 `cloudflare`，用 Cloudflare Tunnel
      加密通道。机器不用开放任何端口，也不需要公网 IP；需要一个托管在
      Cloudflare 的域名。因为机器不直接对外提供端口，通常也不涉及网站备案
@@ -159,9 +158,10 @@
 
 | 渠道 | 固定版本 | 身份 | 用途 |
 | --- | --- | --- | --- |
-| 正式通用版（推荐） | [`v0.8.0`](https://github.com/kingcharleslzy-ai/bizhub-bos/releases/tag/v0.8.0) | 解析并核验这个固定标签 | ERPNext + 通用 BOS + 预构建网页入口的一键整套，三件镜像按固定摘要增量拉取（通用底座 `360724781273`） |
+| 正式通用版（推荐） | [`v0.9.0`](https://github.com/kingcharleslzy-ai/bizhub-bos/releases/tag/v0.9.0) | 解析并核验这个固定标签 | ERPNext + 通用 BOS + 预构建网页入口的一键整套，三件镜像按固定摘要增量拉取（通用底座 `5f35bf867411`） |
+| 上一正式版 | [`v0.8.0`](https://github.com/kingcharleslzy-ai/bizhub-bos/releases/tag/v0.8.0) | 解析并核验这个固定标签 | 上一正式通用版（通用底座 `360724781273`），供已装用户核验或回退对照 |
 | 旧稳定版 | [`v0.3.0`](https://github.com/kingcharleslzy-ai/bizhub-bos/releases/tag/v0.3.0) | `1782417f4b05bb8abf657066f217453410128b92` | 旧版单公司部署（早期内核，不含上文通用版能力） |
-| 旧预览版 | [`v0.8.0-preview.3`](https://github.com/kingcharleslzy-ai/bizhub-bos/releases/tag/v0.8.0-preview.3) | 解析并核验这个固定标签 | 通用版的上一个预览（通用底座 `3b94d5fce13c`），仅供已装用户对照 |
+| 旧预览版 | [`v0.8.0-preview.3`](https://github.com/kingcharleslzy-ai/bizhub-bos/releases/tag/v0.8.0-preview.3) | 解析并核验这个固定标签 | 通用版的早期预览（通用底座 `3b94d5fce13c`），仅供已装用户对照 |
 
 > [!IMPORTANT]
 > **仓库改名后的旧版本取法。** 本仓已从 `bizhub-installer` 改名为 `bizhub-bos`，
@@ -171,7 +171,7 @@
 > 不要把它的 `origin` 改成新地址，否则安装器会以“来源不是官方公开仓”拒绝。
 > 改名后发布的固定版本起只认新地址 `kingcharleslzy-ai/bizhub-bos`。
 
-正式通用版 `v0.8.0` 在全新空白机上通过了青屿样板 30 天整月真账六关验收和私有词扫描；
+正式通用版 `v0.9.0` 延续青屿样板 30 天整月真账六关验收基线并通过私有词扫描；
 发布工作流先在全新 Ubuntu 24.04 上匿名拉取三件镜像，跑通冷装、九步业务流、备份恢复和
 升级回退，再对校验和清单与镜像清单做 GitHub 制品证明。每套真实部署在客户数据进入前，仍须自行核验自己的 HTTPS 证书、域名或
 Cloudflare Tunnel。固定版本不授权迁移客户数据、切换正式写入方或装进已有的私有系统。
@@ -238,9 +238,8 @@ sudo ./bizhubctl status
 ```
 
 `domain` 和 `cloudflare` 让应用只监听本机回环地址，外面一律走 HTTPS；
-`private` 必须写明一个内网地址；`loopback` 只供本机或 SSH 端口转发访问。
-计划会绑定内存、额外交换空间、CPU 和进程数上限，`verify` 同时核对 Docker
-设置和容器实际生效的 cgroup v2 数值，缺失、无限制、读不出或对不上都算失败。
+`private` 支持局域网地址与异地组网地址（`100.64.0.0/10`、`fc00::/7`）；`loopback` 只供本机或 SSH 端口转发访问。
+计划会绑定内存、额外交换空间、CPU 和进程数上限，`verify` 会核对全部容器健康与 Docker 资源配置。
 
 固定路径：配置 `/etc/bizhub`；数据库和安装状态 `/var/lib/bizhub`；备份
 `/var/backups/bizhub`。
@@ -314,15 +313,9 @@ bizhubctl install 或 update
 
 ## 可选通用工人
 
-全局后台循环和所有可选工人默认关闭。每个计划用一个 `--worker` 选择一种工人，
-`--worker off` 关闭；不写则保留现有选择。安装的镜像必须实现该角色及其防护。
-详见[工人前提和签名镜像组](docs/operations.md#generic-workers)。
+全局后台循环和所有可选工人默认关闭。可通过 `--worker` 按需开启一个或多个组合工种（例如 `--worker channel_intake,generic_reader`），也可与 `--cloud-duty agno_api` 同时并存开启（单台主机即可同时运行多渠道收件、自动读单与云端值班）；`--worker off` 关闭。支持直连客户自配的国内大模型接口（如 DeepSeek、Kimi、通义千问）或兼容模型网关，不强制绑定老微信群名单。详见[工人前提和签名镜像组](docs/operations.md#generic-workers)。
 
-值班工人（**在线大模型接口值班**）默认关闭：先停掉
-其他调度，把模型钥匙（如 `DEEPSEEK_API_KEY`）写进仅 root 可读的
-`/etc/bizhub/secrets.env`，用 `--cloud-duty agno_api` 生成计划并按校验码批准；
-`--cloud-duty off` 关闭。值班工人只读自己被分配的未关闭任务和评论，只能评论建议，
-不能改任务状态、审批、改派或执行记账动作；它不持有数据库登录、管理员令牌或读单钥匙。
+值班工人（**在线大模型接口值班**）默认关闭：把模型钥匙（如 `DEEPSEEK_API_KEY` 或 `KIMI_CODE_API_KEY`）写进仅 root 可读的 `/etc/bizhub/secrets.env`，用 `--cloud-duty agno_api` 生成计划并按校验码批准；`--cloud-duty off` 关闭。值班工人使用只读查账账号读取 ERPNext 单据与报表，处理值班任务板第一级数据与配置待办或向管理员提问，不持有数据库管理员密码或主写账令牌。
 
 > [!NOTE]
 > `v0.8.0` 起值班工人每次领件前先用任务账号读暂停开关；这个账号要等异地备份和恢复演练
@@ -363,7 +356,7 @@ static web edge with desktop and mobile web pages. All parts come from pinned
 immutable public container images; the target never builds frontend code.
 
 - **Install only from a fixed release** listed above, never from `main`.
-  The current generally available release is `v0.8.0`; it pulls all three
+  The current generally available release is `v0.9.0`; it pulls all three
   images from public GHCR by immutable digest, layer by layer.
   This repository was renamed from `bizhub-installer` to `bizhub-bos`; the
   installer inside `v0.8.0-preview.3` and `v0.3.0` accepts only the old origin,
