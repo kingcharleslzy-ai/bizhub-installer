@@ -132,6 +132,7 @@ protocol.registerSchemesAsPrivileged([
   },
 ]);
 app.enableSandbox();
+app.commandLine.appendSwitch("lang", "zh-CN");
 if (process.env.BIZHUB_DESKTOP_USER_DATA_ROOT) {
   app.setPath(
     "userData",
