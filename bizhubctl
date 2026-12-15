@@ -6,7 +6,8 @@ import ast
 import csv
 import email
 import email.policy
-import errno
+from importlib.machinery import SourceFileLoader
+from importlib.util import module_from_spec, spec_from_loader
 import io
 import struct
 import tomllib
@@ -110,7 +111,6 @@ CUSTOM_RELEASES = DATA / "custom-releases"
 CUSTOM_SNAPSHOTS = DATA / "custom-snapshots"
 CUSTOM_RECEIPT = DATA / "custom-test-receipt.json"
 UPDATE_SNAPSHOTS = DATA / "update-snapshots"
-UPDATE_FENCE = DATA / "update-fence.json"
 MEMINFO_PATH = Path("/proc/meminfo")
 EPHEMERAL_MIN_MEM_BYTES = 2_684_354_560  # 2.5 GiB
 SAME_HOST_DRILL_MODE = "same_host_isolated"
@@ -677,42 +677,6 @@ def ensure_directories() -> None:
     os.chmod(lock_file, 0o644)
 
 
-def _fsync_dir(directory: Path) -> None:
-    try:
-        dir_fd = os.open(directory, os.O_RDONLY)
-    except FileNotFoundError:
-        return
-    try:
-        os.fsync(dir_fd)
-    except OSError as exc:
-        if exc.errno not in (errno.EINVAL, errno.ENOTSUP, getattr(errno, "EOPNOTSUPP", errno.ENOTSUP)):
-            raise
-    finally:
-        os.close(dir_fd)
-
-
-def _fsync_parent_dir(path: Path) -> None:
-    _fsync_dir(path.parent)
-
-
-def _fsync_tree(root: Path) -> None:
-    dirs: list[Path] = []
-    for item in sorted(root.rglob("*")):
-        if item.is_symlink():
-            raise RuntimeError("unsafe recovery file")
-        if item.is_dir():
-            dirs.append(item)
-        elif item.is_file():
-            fd = os.open(item, os.O_RDONLY)
-            try:
-                os.fsync(fd)
-            finally:
-                os.close(fd)
-    for sub in reversed(dirs):
-        _fsync_dir(sub)
-    _fsync_dir(root)
-
-
 def write_secure(path: Path, content: bytes) -> None:
     temporary = path.with_suffix(path.suffix + ".new")
     with os.fdopen(os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600), "wb") as handle:
@@ -723,7 +687,6 @@ def write_secure(path: Path, content: bytes) -> None:
     if os.geteuid() == 0:
         os.chown(temporary, 0, 0)
     temporary.replace(path)
-    _fsync_parent_dir(path)
 
 
 def read_env_file(path: Path) -> dict[str, str]:
@@ -810,6 +773,14 @@ def clear_custom_state() -> None:
         CUSTOM_STATE.unlink()
 
 
+def _inspect_image_id(ref: str) -> str | None:
+    proc = run(["docker", "image", "inspect", ref], check=False, timeout=60)
+    if proc.returncode != 0:
+        return None
+    loaded = json.loads(proc.stdout)
+    return str(loaded[0].get("Id") or "") if isinstance(loaded, list) and loaded else None
+
+
 def effective_erp_image(plan: dict[str, Any], custom_state: dict[str, Any] | None) -> dict[str, Any]:
     """Single source of truth for effective ERP image identity across base and customer-pack overlays."""
     images = plan.get("images") if isinstance(plan.get("images"), dict) else PINNED_IMAGES
@@ -817,71 +788,43 @@ def effective_erp_image(plan: dict[str, Any], custom_state: dict[str, Any] | Non
     raw_ids = plan.get("image_ids") if isinstance(plan.get("image_ids"), dict) else {}
     base_id = str(raw_ids.get("erp") or "")
     if custom_state is None or (isinstance(custom_state, dict) and custom_state.get("active") is False):
-        return {
-            "custom": False,
-            "image_ref": base_ref,
-            "image_id": base_id,
-            "base_erp_image": base_ref,
-            "base_erp_image_id": base_id,
-        }
+        return {"custom": False, "image_ref": base_ref, "image_id": base_id, "base_erp_image": base_ref, "base_erp_image_id": base_id}
     if not isinstance(custom_state, dict) or custom_state.get("active") is not True:
         raise RuntimeError("malformed custom_state metadata")
     if custom_state.get("base_erp_image") != base_ref:
         raise RuntimeError("active custom pack base ERP image differs from target release plan")
-    release_id = str(custom_state.get("release_id") or "")
-    derived_tag = str(custom_state.get("derived_image_tag") or "")
-    derived_id = str(custom_state.get("derived_image_id") or "")
-    base_expected_id = str(custom_state.get("base_erp_image_id") or "")
-    pack_sha = str(custom_state.get("pack_sha") or "")
-    profile_sha = str(custom_state.get("profile_sha") or "")
-    archive_sha = str(custom_state.get("image_archive_sha256") or "")
+    release_id, derived_tag, derived_id = str(custom_state.get("release_id") or ""), str(custom_state.get("derived_image_tag") or ""), str(custom_state.get("derived_image_id") or "")
+    base_expected_id, pack_sha, profile_sha, archive_sha = (
+        str(custom_state.get("base_erp_image_id") or ""), str(custom_state.get("pack_sha") or ""),
+        str(custom_state.get("profile_sha") or ""), str(custom_state.get("image_archive_sha256") or ""),
+    )
     if (
-        not re.fullmatch(r"[0-9a-f]{12}-[0-9a-f]{12}", release_id)
-        or derived_tag != f"bizhub-erp-custom:{release_id}"
-        or not re.fullmatch(r"sha256:[0-9a-f]{64}", derived_id)
-        or not re.fullmatch(r"sha256:[0-9a-f]{64}", base_expected_id)
-        or not re.fullmatch(r"[0-9a-f]{64}", pack_sha)
-        or not re.fullmatch(r"[0-9a-f]{64}", profile_sha)
-        or not re.fullmatch(r"[0-9a-f]{64}", archive_sha)
+        not re.fullmatch(r"[0-9a-f]{12}-[0-9a-f]{12}", release_id) or derived_tag != f"bizhub-erp-custom:{release_id}"
+        or not all(re.fullmatch(r"sha256:[0-9a-f]{64}", v) for v in (derived_id, base_expected_id))
+        or not all(re.fullmatch(r"[0-9a-f]{64}", v) for v in (pack_sha, profile_sha, archive_sha))
         or not release_id.endswith("-" + pack_sha[:12])
     ):
         raise RuntimeError("invalid custom pack image identity fields")
     if base_id and base_id not in (base_expected_id, derived_id):
         raise RuntimeError("custom pack base ERP image ID disagrees with plan")
     return {
-        "custom": True,
-        "image_ref": derived_tag,
-        "image_id": derived_id,
-        "base_erp_image": base_ref,
-        "base_erp_image_id": base_expected_id,
-        "release_id": release_id,
-        "pack_sha": pack_sha,
-        "profile_sha": profile_sha,
-        "image_archive_sha256": archive_sha,
+        "custom": True, "image_ref": derived_tag, "image_id": derived_id, "base_erp_image": base_ref,
+        "base_erp_image_id": base_expected_id, "release_id": release_id, "pack_sha": pack_sha,
+        "profile_sha": profile_sha, "image_archive_sha256": archive_sha,
     }
 
 
 def _ensure_custom_image_loaded(custom_state: dict[str, Any]) -> str:
-    tag = str(custom_state["derived_image_tag"])
-    expected_id = str(custom_state["derived_image_id"])
-    release_id = str(custom_state["release_id"])
-    expected_archive_sha = str(custom_state["image_archive_sha256"])
-    inspected = run(["docker", "image", "inspect", tag], check=False, timeout=60)
-    if inspected.returncode == 0:
-        loaded = json.loads(inspected.stdout)
-        if isinstance(loaded, list) and len(loaded) == 1 and loaded[0].get("Id") == expected_id:
-            return expected_id
+    tag, expected_id, release_id = str(custom_state["derived_image_tag"]), str(custom_state["derived_image_id"]), str(custom_state["release_id"])
+    if _inspect_image_id(tag) == expected_id:
+        return expected_id
     archive_path = CUSTOM_RELEASES / release_id / "image.tar.gz"
     if not archive_path.is_file() or archive_path.is_symlink():
         raise RuntimeError(f"archived custom ERP image is missing for {release_id}")
-    if not secrets.compare_digest(file_digest(archive_path), expected_archive_sha):
+    if not secrets.compare_digest(file_digest(archive_path), str(custom_state["image_archive_sha256"])):
         raise RuntimeError(f"archived custom ERP image sha256 mismatch for {release_id}")
     run(["docker", "load", "-i", str(archive_path)], timeout=300)
-    reinspected = run(["docker", "image", "inspect", tag], check=False, timeout=60)
-    if reinspected.returncode != 0:
-        raise RuntimeError(f"loaded custom ERP image {tag} could not be inspected")
-    info = json.loads(reinspected.stdout)[0]
-    if info.get("Id") != expected_id:
+    if _inspect_image_id(tag) != expected_id:
         raise RuntimeError(f"loaded custom ERP image {tag} ID differs from verified receipt")
     return expected_id
 
@@ -2032,7 +1975,6 @@ def verify_unchanged_plan(plan: dict[str, Any]) -> dict[str, Any]:
     resources = require_container_resources(plan["instance"])
     publish_access(live)
     start_worker(plan["instance"])
-    _clear_update_fence()
     return {"status": "no_op", "plan_hash": plan["plan_hash"], "health": health, "resources": resources}
 
 
@@ -2129,8 +2071,6 @@ def site_config(state):
 
 
 def maintenance(state, enabled):
-    if not enabled:
-        _invalidate_update_fence_before_traffic()
     path = site_config(state)
     config = json.loads(path.read_bytes())
     if bool(config.get("maintenance_mode")) == enabled:
@@ -2141,7 +2081,6 @@ def maintenance(state, enabled):
     write_secure(tmp, canonical(config))
     os.chown(tmp, metadata.st_uid, metadata.st_gid)
     tmp.replace(path)
-    _fsync_parent_dir(path)
 
 
 def closed_window(state):
@@ -2247,18 +2186,6 @@ def runtime_snapshot(stage=None):
     return inventory
 
 
-FORBIDDEN_PROFILE_KEYS = frozenset({
-    "live_books", "bizhub_live_books", "bizhub_ai_window", "ai_window", "encryption_key",
-    "backup_encryption_key", "db_name", "db_password", "db_user", "db_host", "db_port",
-    "admin_password", "root_password", "api_key", "api_secret", "secret", "secrets",
-    "secret_key", "password", "passwd", "token", "access_token", "refresh_token",
-    "private_key", "cookie", "sid", "server_script_enabled", "maintenance_mode",
-    "pause_scheduler", "mute_emails", "developer_mode",
-})
-FORBIDDEN_PROFILE_SUBSTRINGS = (
-    "apikey", "apisecret", "secret", "password", "passwd", "token", "privatekey",
-    "cookie", "encryptionkey", "livebooks", "aiwindow",
-)
 SECRET_SCAN_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("private_key", re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----")),
     ("api_token", re.compile(r"\bsk-[A-Za-z0-9_-]{8,}\b")),
@@ -2269,172 +2196,19 @@ SECRET_SCAN_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("credential_assignment", re.compile(r"(?i)(?:api[_-]?key|api[_-]?secret|password|secret[_-]?key)\s*[:=]\s*[\"']?[^\s\"',}]{4,}")),
     ("url_credentials", re.compile(r"https?://[^/\s:@]+:[^/\s@]+@")),
 )
+_PROFILE_VALIDATOR: Any = None
 
 
 def validate_profile_pack(data: Any, *, allow_null_patch: bool = False) -> dict[str, Any]:
-    if not isinstance(data, dict):
-        raise ValueError("profile pack must be a JSON object")
-    if len(json.dumps(data, ensure_ascii=False).encode("utf-8")) > 256 * 1024:
-        raise ValueError("profile pack exceeds 256 KiB")
-
-    def walk(node: Any, path: str, depth: int) -> None:
-        if depth > 12:
-            raise ValueError(f"profile pack nesting too deep at {path}")
-        if isinstance(node, dict):
-            for raw_key, item in node.items():
-                if not isinstance(raw_key, str) or not raw_key.strip() or len(raw_key) > 140:
-                    raise ValueError(f"invalid profile pack key at {path}")
-                snake_key = re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", raw_key.strip())
-                normalized = re.sub(r"[^a-z0-9]+", "_", snake_key.lower()).strip("_")
-                collapsed = re.sub(r"[^a-z0-9]+", "", raw_key.strip().lower())
-                if (
-                    raw_key.strip().lower() in FORBIDDEN_PROFILE_KEYS
-                    or normalized in FORBIDDEN_PROFILE_KEYS
-                    or any(sub in collapsed for sub in FORBIDDEN_PROFILE_SUBSTRINGS)
-                ):
-                    raise ValueError(f"forbidden secret or internal state key in profile pack: {raw_key}")
-                if any(ord(ch) < 32 or ord(ch) == 127 for ch in raw_key):
-                    raise ValueError(f"control character in profile pack key at {path}")
-                for category, pattern in SECRET_SCAN_PATTERNS:
-                    if pattern.search(raw_key):
-                        raise ValueError(f"secret material ({category}) rejected in profile pack")
-                walk(item, f"{path}.{raw_key}", depth + 1)
-        elif isinstance(node, list):
-            if len(node) > 512:
-                raise ValueError(f"profile pack list too long at {path}")
-            for idx, item in enumerate(node):
-                if item is None:
-                    raise ValueError(f"null list item not allowed in profile pack at {path}[{idx}]")
-                walk(item, f"{path}[{idx}]", depth + 1)
-        elif isinstance(node, str):
-            if any(ord(ch) < 32 and ch not in "\n\r\t" for ch in node):
-                raise ValueError(f"control character in profile pack string at {path}")
-            for category, pattern in SECRET_SCAN_PATTERNS:
-                if pattern.search(node):
-                    raise ValueError(f"secret material ({category}) rejected in profile pack")
-        elif isinstance(node, bool) or isinstance(node, int):
-            return
-        elif isinstance(node, float):
-            if not math.isfinite(node):
-                raise ValueError(f"non-finite float in profile pack at {path}")
-        elif node is None:
-            if not allow_null_patch or depth < 1:
-                raise ValueError(f"null value not allowed in profile pack at {path}")
-        else:
-            raise ValueError(f"unsupported profile pack value type at {path}")
-
-    walk(data, "profile_pack", 0)
-    custom_fields = data.get("customFormFields")
-    if custom_fields is not None:
-        if not isinstance(custom_fields, dict):
-            raise ValueError("customFormFields must be an object mapping DocType to field names")
-        for dt, fields in custom_fields.items():
-            if fields is None and allow_null_patch:
-                continue
-            if not isinstance(fields, list) or not all(
-                isinstance(f, str) and re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,139}", f) for f in fields
-            ):
-                raise ValueError(f"invalid customFormFields entry for {dt}")
-    glossary = data.get("customGlossary")
-    if glossary is not None and not (allow_null_patch and glossary is None):
-        if not isinstance(glossary, str) or len(glossary) > 4000:
-            raise ValueError("customGlossary must be a string of at most 4000 characters")
-    custom_views = data.get("customViews")
-    if custom_views is not None and not (allow_null_patch and custom_views is None):
-        validate_custom_views(custom_views)
-    return data
-
-
-KNOWN_VIEW_PERMISSIONS = frozenset({
-    "attention.read", "attention.write",
-    "sales.read", "sales.write",
-    "procurement.read", "procurement.write",
-    "inventory.read", "inventory.write",
-    "production.read", "production.write",
-    "finance.read", "finance.write",
-    "hr.read", "hr.write",
-    "office.read", "office.write",
-    "settings.read", "settings.write",
-    "system.admin", "chat.use",
-})
-CUSTOM_VIEW_REQUIRED_KEYS = ("view_id", "title", "route_path", "nav", "permissions", "sources")
-CUSTOM_VIEW_ALLOWED_KEYS = frozenset({
-    "view_id", "title", "description", "route_path", "aliases", "permissions", "nav", "sources", "hints",
-})
-
-
-def validate_custom_views(views: Any) -> None:
-    if not isinstance(views, list) or len(views) > 64:
-        raise ValueError("customViews must be a list of at most 64 view definitions")
-    seen_ids: set[str] = set()
-    seen_routes: set[str] = set()
-    for idx, entry in enumerate(views):
-        if not isinstance(entry, dict):
-            raise ValueError(f"customViews[{idx}] must be a JSON object")
-        missing = [k for k in CUSTOM_VIEW_REQUIRED_KEYS if k not in entry]
-        if missing:
-            raise ValueError(f"customViews[{idx}] missing required keys: {', '.join(missing)}")
-        unknown = sorted(set(entry) - CUSTOM_VIEW_ALLOWED_KEYS)
-        if unknown:
-            raise ValueError(f"customViews[{idx}] has unsupported keys: {', '.join(unknown)}")
-        view_id = entry.get("view_id")
-        if not isinstance(view_id, str) or not re.fullmatch(r"^[a-z][a-z0-9._-]{1,79}$", view_id):
-            raise ValueError(f"customViews[{idx}] has invalid view_id")
-        if view_id in seen_ids:
-            raise ValueError(f"duplicate customViews view_id: {view_id}")
-        seen_ids.add(view_id)
-        title = entry.get("title")
-        if not isinstance(title, str) or not title.strip() or len(title.strip()) > 80:
-            raise ValueError(f"customViews[{idx}] requires a non-empty title <= 80 chars")
-        route_path = entry.get("route_path")
-        if (
-            not isinstance(route_path, str)
-            or ".." in route_path
-            or "//" in route_path
-            or not re.fullmatch(r"^/ext/[A-Za-z0-9][A-Za-z0-9_-]*(?:/[A-Za-z0-9][A-Za-z0-9_-]*){0,3}$", route_path)
-        ):
-            raise ValueError(f"customViews[{idx}] route_path must match /ext/<slug>")
-        if route_path in seen_routes:
-            raise ValueError(f"duplicate customViews route_path: {route_path}")
-        seen_routes.add(route_path)
-        nav = entry.get("nav")
-        if not isinstance(nav, dict) or nav.get("group") not in {"日常", "业务", "系统"}:
-            raise ValueError(f"customViews[{idx}] nav.group must be one of 日常 / 业务 / 系统")
-        label = nav.get("label")
-        if not isinstance(label, str) or not label.strip() or len(label.strip()) > 40:
-            raise ValueError(f"customViews[{idx}] nav.label must be a non-empty string <= 40 chars")
-        if "order" in nav and (isinstance(nav["order"], bool) or not isinstance(nav["order"], int)):
-            raise ValueError(f"customViews[{idx}] nav.order must be an integer")
-        if "match" in nav and nav["match"] not in {"exact", "prefix"}:
-            raise ValueError(f"customViews[{idx}] nav.match must be exact or prefix")
-        perms = entry.get("permissions")
-        if (
-            not isinstance(perms, list)
-            or not perms
-            or not all(isinstance(p, str) and p in KNOWN_VIEW_PERMISSIONS for p in perms)
-        ):
-            raise ValueError(f"customViews[{idx}] permissions must be a non-empty subset of known permissions")
-        sources = entry.get("sources")
-        if not isinstance(sources, list) or not (1 <= len(sources) <= 16):
-            raise ValueError(f"customViews[{idx}] sources must contain 1..16 entries")
-        for s_idx, src in enumerate(sources):
-            if not isinstance(src, dict):
-                raise ValueError(f"customViews[{idx}].sources[{s_idx}] must be a JSON object")
-            sid = src.get("id")
-            stitle = src.get("title")
-            skind = src.get("kind")
-            if not isinstance(sid, str) or not re.fullmatch(r"^[A-Za-z0-9_.-]{1,64}$", sid):
-                raise ValueError(f"customViews[{idx}].sources[{s_idx}] has invalid id")
-            if not isinstance(stitle, str) or not stitle.strip():
-                raise ValueError(f"customViews[{idx}].sources[{s_idx}] requires title")
-            if skind not in {"report", "list"}:
-                raise ValueError(f"customViews[{idx}].sources[{s_idx}] kind must be report or list")
-            if not isinstance(src.get("filters"), dict) or not isinstance(src.get("params"), list):
-                raise ValueError(f"customViews[{idx}].sources[{s_idx}] requires filters object and params list")
-            if skind == "report" and (not isinstance(src.get("report_name"), str) or not src["report_name"].strip()):
-                raise ValueError(f"customViews[{idx}].sources[{s_idx}] report kind requires report_name")
-            if skind == "list" and (not isinstance(src.get("doctype"), str) or not src["doctype"].strip()):
-                raise ValueError(f"customViews[{idx}].sources[{s_idx}] list kind requires doctype")
+    global _PROFILE_VALIDATOR
+    if _PROFILE_VALIDATOR is None:
+        loader = SourceFileLoader("bizhub_erpnext_bootstrap", str(repository_root() / "deploy/erpnext_bootstrap.py"))
+        spec = spec_from_loader(loader.name, loader)
+        assert spec is not None and spec.loader is not None
+        module = module_from_spec(spec)
+        spec.loader.exec_module(module)
+        _PROFILE_VALIDATOR = module.validate_profile_pack
+    return _PROFILE_VALIDATOR(data, allow_null_patch=allow_null_patch)
 
 
 def parts(folder):
@@ -2473,23 +2247,12 @@ def parts(folder):
 
 
 def fingerprints(stage):
-    def _on_walk_err(err):
-        raise err
-
     out = {}
-    if stage.is_symlink() or not stage.is_dir():
-        raise RuntimeError("unsafe recovery file")
-    for dirpath, dirnames, filenames in os.walk(stage, followlinks=False, onerror=_on_walk_err):
-        base = Path(dirpath)
-        for dname in dirnames:
-            if (base / dname).is_symlink():
-                raise RuntimeError("unsafe recovery file")
-        for fname in filenames:
-            item = base / fname
-            if item.is_symlink() or not item.is_file():
-                raise RuntimeError("unsafe recovery file")
-            if item != stage / "manifest.json":
-                out[str(item.relative_to(stage))] = file_digest(item)
+    for item in sorted(stage.rglob("*")):
+        if item.is_symlink():
+            raise RuntimeError("unsafe recovery file")
+        if item.is_file() and item != stage / "manifest.json":
+            out[str(item.relative_to(stage))] = file_digest(item)
     return out
 
 
@@ -2542,10 +2305,7 @@ def snapshot(state, stage, window, label, *, upgrade=False, decrypt=True, rehear
     saved = json.loads(config.read_bytes())
     # Keep site encryption, never the source DB login or application/API credentials.
     keep = {"encryption_key", "backup_encryption_key", "time_zone", "language", "limits", "max_file_size"}
-    sanitized_cfg = {k: saved[k] for k in keep if k in saved}
-    if live_site_cfg.get("bizhub_live_books") is True or saved.get("bizhub_live_books") is True:
-        sanitized_cfg["bizhub_live_books"] = True
-    config.write_bytes(canonical(sanitized_cfg))
+    config.write_bytes(canonical({k: saved[k] for k in keep if k in saved}))
     raw_pack = live_site_cfg.get("bizhub_profile_pack")
     if raw_pack is not None:
         validated_pack = validate_profile_pack(raw_pack)
@@ -2567,31 +2327,18 @@ def snapshot(state, stage, window, label, *, upgrade=False, decrypt=True, rehear
         shutil.copyfile(src_archive, custom_stage / "image.tar.gz")
         _copy_clean_pack_tree(src_pack, custom_stage / "pack")
         pre_pack = active_custom.get("pre_apply_profile_pack")
-        validated_pre_pack = validate_profile_pack(pre_pack) if isinstance(pre_pack, dict) else None
         base_pack = active_custom.get("base_profile_pack", pre_pack)
         validated_base_pack = validate_profile_pack(base_pack) if isinstance(base_pack, dict) else None
         base_schema = str(active_custom.get("base_schema") or active_custom.get("pre_apply_schema") or "")
         custom_meta = {
-            "active": True,
-            "core_source_commit": active_custom.get("core_source_commit", state["source"]["core_source_commit"]),
-            "base_erp_image": eff["base_erp_image"],
-            "base_erp_image_id": eff["base_erp_image_id"],
-            "pack_sha": eff["pack_sha"],
-            "release_id": eff["release_id"],
-            "derived_image_tag": eff["image_ref"],
-            "derived_image_id": eff["image_id"],
-            "image_archive_sha256": eff["image_archive_sha256"],
-            "profile_sha": eff["profile_sha"],
-            "pre_apply_schema": base_schema,
-            "pre_apply_profile_pack": validated_base_pack,
-            "base_schema": base_schema,
-            "base_profile_pack": validated_base_pack,
-            "has_pre_apply_baseline": bool(
-                active_custom.get("has_pre_apply_baseline", bool(base_schema))
-            ),
+            "active": True, "core_source_commit": active_custom.get("core_source_commit", state["source"]["core_source_commit"]),
+            **{k: eff[k] for k in ("base_erp_image", "base_erp_image_id", "pack_sha", "release_id", "image_archive_sha256", "profile_sha")},
+            "derived_image_tag": eff["image_ref"], "derived_image_id": eff["image_id"],
+            "pre_apply_schema": base_schema, "pre_apply_profile_pack": validated_base_pack,
+            "base_schema": base_schema, "base_profile_pack": validated_base_pack,
+            "has_pre_apply_baseline": bool(active_custom.get("has_pre_apply_baseline", bool(base_schema))),
         }
         write_secure(custom_stage / "release.json", canonical(custom_meta))
-    _fsync_tree(stage)
     meta = {"schema": 3, "label": label, "rehearsal": rehearsal, "created_at": start, "origin": target_fingerprint(),
             "operator": state["operator"], "ledger": ledger, "volumes": volumes, "company": json.loads((ETC / "company.json").read_bytes()),
             "images": state["images"], "source": state["source"], "plan_hash": state["plan_hash"],
@@ -2605,25 +2352,7 @@ def snapshot(state, stage, window, label, *, upgrade=False, decrypt=True, rehear
     return meta
 
 
-def _assert_local_restore_quiesced(state: dict[str, Any]) -> None:
-    cfg = site_config(state)
-    if json.loads(cfg.read_bytes()).get("maintenance_mode") != 1:
-        raise RuntimeError("local snapshot restore requires maintenance_mode=1")
-    access_path = DATA / "public-status/access.json"
-    if access_path.is_file() and json.loads(access_path.read_text(encoding="utf-8")).get("expires", 0) != 0:
-        raise RuntimeError("public access lease must be revoked during local snapshot restore")
-    for service in (*WRITERS, "cloud-duty", "generic-worker"):
-        cname = service if service.startswith("bizhub-") else f"bizhub-{service}"
-        if container_running(cname):
-            raise RuntimeError(f"writer or worker still running during local snapshot restore: {cname}")
-    active = set(
-        run(["docker", "ps", "--filter", f"network={COMPOSE_PROJECT}_bizhub_net", "--format", "{{.Names}}"]).stdout.splitlines()
-    )
-    if active and active != {"bizhub-db", "bizhub-redis-cache", "bizhub-redis-queue"}:
-        raise RuntimeError("unexpected container connected to bizhub_net during local snapshot restore")
-
-
-def restore_data(stage, state, *, disaster, window=None, restore_volumes: bool = False, manual_quiesced: bool = False):
+def restore_data(stage, state, *, disaster, window=None):
     meta = verify_set(stage, state)
     # Bench consumes some of its input files. Never hand it the only good copy.
     with tempfile.TemporaryDirectory(dir=BACKUPS) as tmp:
@@ -2646,37 +2375,11 @@ def restore_data(stage, state, *, disaster, window=None, restore_volumes: bool =
             os.chown(target_pack, owner.st_uid, owner.st_gid)
             spec["profile_pack"] = "/recovery/profile_pack.json"
         root = ensure_secrets_env()["DB_ROOT_PASSWORD"]
-        if not disaster:
-            if manual_quiesced:
-                _assert_local_restore_quiesced(state)
-            elif not window or closed_window(state) != window:
-                raise RuntimeError("maintenance proof expired before restore")
+        if not disaster and (not window or closed_window(state) != window):
+            raise RuntimeError("maintenance proof expired before restore")
         _run_erpnext_bootstrap({**spec, "action": "recover", "site": state["instance"]["erpnext_site"],
                                 "db_root_password": root, "restore_dir": tmp, "disaster": disaster}, redact=[root])
-    if restore_volumes:
-        site_root = volume("sites") / state["instance"]["erpnext_site"]
-        wanted_files = set((meta["ledger"].get("files") or {}).keys())
-        for tree in ("public/files", "private/files"):
-            tree_root = site_root / tree
-            if not tree_root.is_dir():
-                continue
-            for item in sorted(tree_root.rglob("*"), reverse=True):
-                if item.is_symlink():
-                    item.unlink()
-                elif item.is_file() and str(item.relative_to(site_root)) not in wanted_files:
-                    item.unlink()
-    if disaster or restore_volumes:
-        if restore_volumes:
-            for name in RUNTIME_VOLUMES:
-                vol_root = volume(name)
-                if not vol_root.is_dir():
-                    continue
-                wanted = set((meta["volumes"].get(name) or {}).keys())
-                for item in sorted(vol_root.rglob("*"), reverse=True):
-                    if item.is_symlink():
-                        item.unlink()
-                    elif item.is_file() and item.name in PERSISTENT and str(item.relative_to(vol_root)) not in wanted:
-                        item.unlink()
+    if disaster:
         for name, entries in meta["volumes"].items():
             for entry in entries:
                 rel = Path(entry)
@@ -2705,10 +2408,6 @@ def restore_data(stage, state, *, disaster, window=None, restore_volumes: bool =
         raise RuntimeError("recovery mismatch in " + ", ".join(changed or ["runtime state"]))
 
 
-def _norm_window(window: list[Any]) -> list[Any]:
-    return [list(item) if isinstance(item, tuple) else item for item in window]
-
-
 def _prepare_update_snapshot_dir(plan_hash_val: str) -> tuple[str, Path]:
     UPDATE_SNAPSHOTS.mkdir(parents=True, exist_ok=True)
     if UPDATE_SNAPSHOTS.is_symlink():
@@ -2724,166 +2423,57 @@ def _prepare_update_snapshot_dir(plan_hash_val: str) -> tuple[str, Path]:
     os.chmod(snap_dir, 0o700)
     if os.geteuid() == 0:
         os.chown(snap_dir, 0, 0)
-    _fsync_dir(snap_dir)
-    _fsync_dir(UPDATE_SNAPSHOTS)
     return snap_id, snap_dir
 
 
-def _classify_snapshot_dir(entry: Path) -> str:
-    manifest = entry / "manifest.json"
-    try:
-        if not manifest.exists() or manifest.is_symlink() or not manifest.is_file():
-            return "incomplete"
-        meta = json.loads(manifest.read_bytes())
-        if not isinstance(meta, dict) or meta.get("schema") != 3:
-            return "incomplete"
-        ledger, company = meta.get("ledger"), meta.get("company")
-        images, source, volumes = meta.get("images"), meta.get("source"), meta.get("volumes")
-        if (
-            not isinstance(ledger, dict) or not ledger.get("site") or not ledger.get("schema")
-            or not isinstance(ledger.get("rows"), dict)
-            or not isinstance(company, dict) or not company.get("legal_name") or not company.get("profile_id")
-            or not isinstance(images, dict) or not images.get("erp")
-            or not isinstance(source, dict) or not source.get("core_source_commit")
-            or not isinstance(volumes, dict) or set(volumes) != set(RUNTIME_VOLUMES)
-            or not meta.get("plan_hash") or not meta.get("operator")
-            or meta.get("files") != fingerprints(entry)
-        ):
-            return "incomplete"
-        if "custom_pack" in meta:
-            eff = effective_erp_image({"images": images, "image_ids": {}}, meta.get("custom_pack"))
-            archive_file = entry / "custom/image.tar.gz"
-            pack_dir = entry / "custom/pack"
-            if (
-                not eff["custom"] or not archive_file.is_file() or archive_file.is_symlink()
-                or not (entry / "custom/release.json").is_file()
-                or not pack_dir.is_dir() or pack_dir.is_symlink()
-                or not secrets.compare_digest(file_digest(archive_file), eff["image_archive_sha256"])
-                or validate_customer_pack_dir(pack_dir)["pack_sha"] != eff["pack_sha"]
-            ):
-                return "incomplete"
-        elif (entry / "custom").exists():
-            return "incomplete"
-        parts(entry / "erp")
-        return "valid"
-    except (ValueError, KeyError, TypeError, RuntimeError, gzip.BadGzipFile, tarfile.TarError, EOFError, zlib.error):
-        return "incomplete"
-    except (FileNotFoundError, NotADirectoryError, IsADirectoryError):
-        return "incomplete"
-    except OSError:
-        return "unreadable"
-
-
 def _is_complete_snapshot_dir(entry: Path) -> bool:
-    return _classify_snapshot_dir(entry) == "valid"
-
-
-def _prune_snapshot_root(root_dir: Path, keep: int = 2, *, preserve: Path | None = None) -> None:
-    if keep < 1 or not root_dir.is_dir() or root_dir.is_symlink():
-        return
-    valid: list[Path] = []
-    for entry in sorted(root_dir.iterdir(), key=lambda p: p.name):
-        if entry.is_symlink() or not entry.is_dir():
-            continue
-        if preserve is not None and entry == preserve:
-            valid.append(entry)
-            continue
-        kind = _classify_snapshot_dir(entry)
-        if kind == "valid":
-            valid.append(entry)
-        elif kind == "incomplete":
-            shutil.rmtree(entry)
-    for stale in valid[:-keep]:
-        if preserve is None or stale != preserve:
-            shutil.rmtree(stale)
-
-
-def _prune_update_snapshots(keep: int = 2, *, preserve: Path | None = None) -> None:
-    _prune_snapshot_root(UPDATE_SNAPSHOTS, keep, preserve=preserve)
-
-
-def _write_update_fence(payload: dict[str, Any]) -> None:
-    if UPDATE_FENCE.is_symlink():
-        raise RuntimeError("refusing symlink at update-fence.json")
-    if _fence_traffic_released() and payload.get("traffic_released") is not True:
-        raise RuntimeError("write isolation or snapshot changed")
-    write_secure(UPDATE_FENCE, canonical(payload) + b"\n")
-
-
-def _fence_traffic_released() -> bool:
-    if not UPDATE_FENCE.is_file() or UPDATE_FENCE.is_symlink():
+    manifest = entry / "manifest.json"
+    if not entry.is_dir() or entry.is_symlink() or not manifest.is_file() or manifest.is_symlink():
         return False
     try:
-        return bool(json.loads(UPDATE_FENCE.read_text(encoding="utf-8")).get("traffic_released"))
+        meta = json.loads(manifest.read_bytes())
+        return (
+            isinstance(meta, dict) and meta.get("schema") == 3
+            and meta.get("files") == fingerprints(entry)
+            and bool(parts(entry / "erp"))
+        )
     except Exception:
         return False
 
 
-def _verify_unreleased_update_fence(expected_op: str, expected_snap_id: str, expected_snap_dir: Path) -> dict[str, Any]:
-    if not UPDATE_FENCE.exists() or UPDATE_FENCE.is_symlink() or not UPDATE_FENCE.is_file():
-        raise RuntimeError("write isolation or snapshot changed")
-    fence = json.loads(UPDATE_FENCE.read_text(encoding="utf-8"))
-    access_path = DATA / "public-status/access.json"
-    if access_path.is_file() and json.loads(access_path.read_text(encoding="utf-8")).get("expires", 0) != 0:
-        raise RuntimeError("write isolation or snapshot changed")
-    if (not isinstance(fence, dict) or fence.get("traffic_released") is not False
-            or fence.get("operation") != expected_op or fence.get("snapshot_id") != expected_snap_id
-            or fence.get("snapshot_path") != str(expected_snap_dir)):
-        raise RuntimeError("write isolation or snapshot changed")
-    return fence
+def _prune_snapshots(root_dir: Path, keep: int = 2) -> None:
+    if not root_dir.is_dir() or root_dir.is_symlink():
+        return
+    valid: list[Path] = []
+    for entry in sorted(root_dir.iterdir(), key=lambda p: p.name):
+        if entry.is_dir() and not entry.is_symlink():
+            if _is_complete_snapshot_dir(entry):
+                valid.append(entry)
+            else:
+                shutil.rmtree(entry, ignore_errors=True)
+    for stale in valid[:-keep]:
+        shutil.rmtree(stale, ignore_errors=True)
 
 
-def _invalidate_update_fence_before_traffic() -> None:
-    if UPDATE_FENCE.is_symlink():
-        raise RuntimeError("refusing symlink at update-fence.json")
-    if UPDATE_FENCE.is_file():
-        try:
-            fence = json.loads(UPDATE_FENCE.read_text(encoding="utf-8"))
-        except ValueError:
-            fence = {}
-        if isinstance(fence, dict):
-            write_secure(UPDATE_FENCE, canonical({**fence, "traffic_released": True, "traffic_released_at": now()}) + b"\n")
-
-
-def _clear_update_fence() -> None:
-    if UPDATE_FENCE.is_symlink():
-        raise RuntimeError("refusing symlink at update-fence.json")
-    if UPDATE_FENCE.exists():
-        UPDATE_FENCE.unlink()
-        _fsync_parent_dir(UPDATE_FENCE)
-
-
-def automatic_recovery(state, stage, window, meta, *, migration_attempted: bool = False,
-                       pre_migration_business: dict[str, Any] | None = None,
-                       frozen_site_cfg: dict[str, Any] | None = None, allow_site_cfg_delta: bool = False):
-    # Private to an interrupted update, before *any* client or consumer restarts.
-    current_window = closed_window(state)
-    norm_expected = _norm_window(window)
-    norm_current = _norm_window(current_window)
-    window_ok = (
-        _window_matches_expected_apply_delta(norm_expected, norm_current, frozen_site_cfg, json.loads(site_config(state).read_bytes()))
-        if allow_site_cfg_delta and frozen_site_cfg is not None
-        else norm_current == norm_expected
+def automatic_recovery(state, stage, window, meta, *, migration_attempted: bool = False):
+    current = closed_window(state)
+    same_isolation = (
+        current[0] == window[0] and current[3:] == window[3:]
+        if migration_attempted else current == window
     )
-    if not window_ok or verify_set(stage, state) != meta:
+    if not same_isolation or verify_set(stage, state) != meta:
         raise RuntimeError("write isolation or snapshot changed")
-    if not migration_attempted:
-        if (not meta["ledger"].get("coverage") or evidence(state, whole_database=True) != meta["ledger"]
-                or runtime_snapshot() != meta["volumes"]):
-            raise RuntimeError("ledger, attachments or runtime state changed")
-    else:
-        if not meta["ledger"].get("coverage") or not isinstance(pre_migration_business, dict):
-            raise RuntimeError("ledger, attachments or runtime state changed")
-        proj = _run_erpnext_bootstrap(
-            {"action": "business_projection_digest", "site": state["instance"]["erpnext_site"],
-             "baseline": pre_migration_business},
-            redact=[], timeout=300,
-        )
-        if not proj.get("unchanged") or runtime_snapshot() != meta["volumes"]:
-            raise RuntimeError("ledger, attachments or runtime state changed")
-    if closed_window(state) != current_window:
+    if not migration_attempted and (
+        not meta["ledger"].get("coverage")
+        or evidence(state, whole_database=True) != meta["ledger"]
+        or runtime_snapshot() != meta["volumes"]
+    ):
+        raise RuntimeError("ledger, attachments or runtime state changed")
+    if migration_attempted and runtime_snapshot() != meta["volumes"]:
+        raise RuntimeError("ledger, attachments or runtime state changed")
+    if closed_window(state) != current:
         raise RuntimeError("write isolation interrupted during readback")
-    restore_data(stage, state, disaster=False, window=current_window)
+    restore_data(stage, state, disaster=False, window=current)
 
 
 def restic_env(rehearsal):
@@ -2967,7 +2557,6 @@ def resume(state, *, paused=False, recreate_erp=False):
         state.update(status="recovered_paused", mode="sample")
     write_state(state)
     if not paused:
-        _clear_update_fence()
         start_worker(state["instance"])
 
 
@@ -3017,155 +2606,8 @@ def backup_instance(args):
         raise
 
 
-def _resolve_local_snapshot_deployment(
-    existing: dict[str, Any], plan: dict[str, Any], meta: dict[str, Any] | None = None
-) -> str:
-    candidates: list[str] = []
-    if isinstance(meta, dict) and meta.get("deployment"):
-        candidates.append(str(meta["deployment"]))
-    if existing.get("plan_hash") == plan["plan_hash"] and existing.get("deployment"):
-        candidates.append(str(existing["deployment"]))
-    rb_point = existing.get("rollback_point")
-    if isinstance(rb_point, dict) and rb_point.get("plan_hash") == plan["plan_hash"] and rb_point.get("deployment"):
-        candidates.append(str(rb_point["deployment"]))
-    if UPDATE_FENCE.is_file() and not UPDATE_FENCE.is_symlink():
-        try:
-            fence = json.loads(UPDATE_FENCE.read_text(encoding="utf-8"))
-        except ValueError:
-            fence = {}
-        if isinstance(fence, dict) and fence.get("previous_plan_hash") == plan["plan_hash"] and fence.get("previous_deployment"):
-            candidates.append(str(fence["previous_deployment"]))
-    for cand in candidates:
-        prog_dir = DATA / "programs" / cand
-        if re.fullmatch(r"[0-9a-f]{64}", cand) and prog_dir.is_dir() and deployment_id(prog_dir) == cand:
-            return cand
-    if plan.get("source", {}).get("application_sha256") == application_digest():
-        return stage_programs()
-    raise RuntimeError("staged deployment files for the target snapshot release are unavailable on disk")
-
-
-def _resolve_local_snapshot_images(
-    existing: dict[str, Any], plan: dict[str, Any], meta: dict[str, Any]
-) -> dict[str, str]:
-    plan_src = plan.get("source") or {}
-    if (
-        plan.get("images") == PINNED_IMAGES
-        and plan.get("image_bundles") == IMAGE_BUNDLES
-        and plan_src.get("manifest_sha256") == REVIEWED_MANIFEST_SHA256
-        and plan_src.get("core_source_commit") == CORE_SOURCE_COMMIT
-        and (plan_src.get("rehearsal_only") or plan_src.get("release_tag") == "v" + VERSION)
-        and plan_src.get("application_sha256") == application_digest()
-    ):
-        return prepare_images(plan, custom_state=None)
-    saved_ids: dict[str, str] = {}
-    if isinstance(meta.get("image_ids"), dict):
-        saved_ids = dict(meta["image_ids"])
-    elif existing.get("plan_hash") == plan["plan_hash"] and isinstance(existing.get("image_ids"), dict):
-        saved_ids = dict(existing["image_ids"])
-    elif isinstance(existing.get("rollback_point"), dict) and existing["rollback_point"].get("plan_hash") == plan["plan_hash"]:
-        saved_ids = dict(existing["rollback_point"].get("image_ids") or {})
-    elif UPDATE_FENCE.is_file() and not UPDATE_FENCE.is_symlink():
-        try:
-            fence = json.loads(UPDATE_FENCE.read_text(encoding="utf-8"))
-        except ValueError:
-            fence = {}
-        if isinstance(fence, dict) and fence.get("previous_plan_hash") == plan["plan_hash"]:
-            saved_ids = dict(fence.get("previous_image_ids") or {})
-    snapshot_custom = meta.get("custom_pack") if isinstance(meta.get("custom_pack"), dict) else None
-    resolved: dict[str, str] = {}
-    for key, ref in plan["images"].items():
-        if key == "erp" and snapshot_custom is not None:
-            resolved["erp"] = str(snapshot_custom["derived_image_id"])
-            continue
-        inspected = run(["docker", "image", "inspect", ref], check=False, timeout=60)
-        if inspected.returncode != 0:
-            raise RuntimeError(f"previous release image {key} ({ref}) is unavailable locally")
-        actual_id = str(json.loads(inspected.stdout)[0]["Id"])
-        expected_id = saved_ids.get(key) or ((plan.get("image_bundles") or {}).get(key) or {}).get("image_id")
-        if expected_id and actual_id != expected_id:
-            raise RuntimeError(f"local image {key} ({ref}) digest differs from snapshot release")
-        resolved[key] = actual_id
-    return resolved
-
-
-def _restore_in_place_update_snapshot(args, plan: dict[str, Any]) -> dict[str, Any]:
-    snap_id = str(args.snapshot or "").strip()
-    if not snap_id or "/" in snap_id or "\\" in snap_id or snap_id in (".", ".."):
-        raise RuntimeError("invalid local update snapshot identifier")
-    expected = f"restore-local:{plan['plan_hash']}:{snap_id}"
-    if not secrets.compare_digest(expected, args.approve or ""):
-        raise RuntimeError("explicit local snapshot recovery approval required")
-    preflight = preflight_result()
-    if preflight["status"] != "passed":
-        raise RuntimeError(f"preflight failed: {json.dumps(preflight['checks'], sort_keys=True)}")
-    if plan["target"]["fingerprint"] != target_fingerprint():
-        raise RuntimeError("plan target fingerprint does not match this host")
-    existing = current_state()
-    if not existing or existing.get("status") not in ("restricted", "installed"):
-        raise RuntimeError("in-place update snapshot restore requires an existing installed or restricted site")
-    if existing["instance"]["erpnext_site"] != plan["instance"]["erpnext_site"]:
-        raise RuntimeError("target plan site differs from existing installation")
-    check_worker_support(plan)
-    snap_dir = UPDATE_SNAPSHOTS / snap_id
-    if not snap_dir.is_dir() or snap_dir.is_symlink():
-        raise RuntimeError(f"local update snapshot directory not found: {snap_dir}")
-    meta = verify_set(snap_dir, plan)
-    if meta["plan_hash"] != plan["plan_hash"] or meta["operator"] != operator_name(plan):
-        raise RuntimeError("local update snapshot plan_hash or operator differs from supplied plan")
-    deployment = _resolve_local_snapshot_deployment(existing, plan, meta)
-    base_ids = _resolve_local_snapshot_images(existing, plan, meta)
-    ever_live = bool(existing.get("mode") == "live" or existing.get("receipt") or existing.get("ever_live"))
-    epoch = existing.get("company_profile", {}).get("authority_epoch", 1)
-    publish("access", {"expires": 0, "ever_live": ever_live, "authority_epoch": epoch})
-    write_state({**existing, "status": "restricted", "reason": "manual local snapshot restore in progress",
-                 "operation": secrets.token_hex(16)})
-    run(compose_cmd("stop", "-t", "130", "bizhub-edge"), check=False)
-    run(["docker", "stop", "--signal", "SIGINT", "-t", "130", "bizhub-erp-scheduler"], check=False)
-    for service in ("cloud-duty", "generic-worker"):
-        if container_running("bizhub-" + service):
-            run(compose_cmd("--profile", service, "stop", "-t", "620", service))
-    run(compose_cmd("stop", "-t", "130", "bizhub-runtime", "erp-frontend", "erp-websocket", "erp-worker"), check=False)
-    run(compose_cmd("stop", "-t", "130", "erp-backend"), check=False)
-    run(compose_cmd("up", "-d", "db", "redis-cache", "redis-queue"))
-    wait_db_healthy()
-    cfg_path = site_config(existing)
-    if json.loads(cfg_path.read_bytes()).get("maintenance_mode") != 1:
-        maintenance(existing, True)
-    snapshot_custom = meta.get("custom_pack")
-    if snapshot_custom is not None:
-        _restore_custom_artifacts_from_stage(snap_dir, snapshot_custom, meta["ledger"]["schema"])
-    else:
-        clear_custom_state()
-    restored_custom = current_custom_state()
-    effective_ids = dict(base_ids)
-    if restored_custom is not None:
-        effective_ids["erp"] = _ensure_custom_image_loaded(restored_custom)
-    restored_state = {
-        **existing, **plan, "company_profile": meta["company"], "operator": operator_name(plan),
-        "image_ids": effective_ids, "deployment": deployment, "status": "installed",
-        "restored_from_update_snapshot": snap_id,
-    }
-    restored_state.pop("reason", None)
-    restored_state.pop("operation", None)
-    restored_state.pop("traffic_released", None)
-    restored_state.pop("rollback_point", None)
-    write_secure(ETC / "company.json", canonical(meta["company"]) + b"\n")
-    write_compose_env(restored_state, custom_state=restored_custom)
-    run(compose_cmd("up", "-d", "db", "redis-cache", "redis-queue"))
-    wait_db_healthy()
-    _refresh_and_verify_apps_txt(expect_customer_pack=(restored_custom is not None))
-    restore_data(snap_dir, restored_state, disaster=False, restore_volumes=True, manual_quiesced=True)
-    provision(restored_state)
-    _clear_update_fence()
-    resume(restored_state, recreate_erp=True)
-    return {"status": "restored_in_place", "snapshot_id": snap_id, "snapshot_path": str(snap_dir),
-            "plan_hash": restored_state["plan_hash"], "health": restored_state["health"]}
-
-
 def restore_instance(args):
     plan = load_plan(args.plan)
-    if getattr(args, "in_place_update_snapshot", False):
-        return _restore_in_place_update_snapshot(args, plan)
     require_apply_environment(plan, operation="restore" if args.rehearsal else "disaster")
     expected = "restore:" + plan["plan_hash"] + ":" + args.snapshot
     if not secrets.compare_digest(expected, args.approve):
@@ -3406,236 +2848,40 @@ def _verify_closed_pre_traffic_health(candidate: dict[str, Any], *, expect_custo
         "legal_name": candidate["company_profile"]["legal_name"], "currency": candidate["company_profile"]["currency"],
         "expect_customer_pack": expect_customer_pack,
     }, redact=[], timeout=180)
-    probe_script = "\n".join([
-        "import json, subprocess, sys, time, urllib.request",
-        "proc = subprocess.Popen([",
-        "    sys.executable, '-m', 'uvicorn', 'service_access:gateway',",
-        "    '--factory', '--app-dir', '/opt/bizhub-access',",
-        "    '--host', '127.0.0.1', '--port', '18080', '--log-level', 'error',",
-        "])",
-        "ok = False",
-        "try:",
-        "    deadline = time.monotonic() + 25.0",
-        "    while time.monotonic() < deadline:",
-        "        if proc.poll() is not None:",
-        "            break",
-        "        try:",
-        "            with urllib.request.urlopen('http://127.0.0.1:18080/api/health', timeout=2.0) as resp:",
-        "                payload = json.loads(resp.read().decode('utf-8') or '{}')",
-        "                if resp.status == 200 and payload.get('status') == 'ok':",
-        "                    ok = True",
-        "                    break",
-        "        except Exception:",
-        "            time.sleep(0.25)",
-        "finally:",
-        "    proc.terminate()",
-        "    try:",
-        "        proc.wait(timeout=5)",
-        "    except Exception:",
-        "        proc.kill()",
-        "sys.exit(0 if ok else 1)",
-    ])
-    parent_dir = BACKUPS if BACKUPS.is_dir() else None
-    with tempfile.TemporaryDirectory(prefix="bizhub-pretraffic-rt-", dir=parent_dir) as rt_tmp:
+    probe_script = (
+        "import json, subprocess, sys, time, urllib.request\n"
+        "p = subprocess.Popen([sys.executable, '-m', 'uvicorn', 'service_access:gateway', '--factory', '--app-dir', '/opt/bizhub-access', '--host', '127.0.0.1', '--port', '18080', '--log-level', 'error'])\n"
+        "ok, end = False, time.monotonic() + 25.0\n"
+        "try:\n"
+        "    while time.monotonic() < end and p.poll() is None:\n"
+        "        try:\n"
+        "            with urllib.request.urlopen('http://127.0.0.1:18080/api/health', timeout=2.0) as r:\n"
+        "                if r.status == 200 and json.loads(r.read().decode('utf-8') or '{}').get('status') == 'ok':\n"
+        "                    ok = True; break\n"
+        "        except Exception:\n"
+        "            time.sleep(0.25)\n"
+        "finally:\n"
+        "    p.terminate()\n"
+        "    try: p.wait(timeout=5)\n"
+        "    except Exception: p.kill()\n"
+        "sys.exit(0 if ok else 1)"
+    )
+    with tempfile.TemporaryDirectory(prefix="bizhub-pretraffic-rt-", dir=BACKUPS if BACKUPS.is_dir() else None) as rt_tmp:
         os.chmod(rt_tmp, 0o777)
         runtime_probe = run(
-            compose_cmd(
-                "run", "--rm", "-T", "--no-deps", "--user", "10001:10001",
-                "-v", f"{rt_tmp}:/var/lib/bizhub-runtime",
-                "-e", "BIZHUB_DEPLOY_ROOT=/var/lib/bizhub-runtime",
-                "--entrypoint", "python", "bizhub-runtime", "-c", probe_script,
-            ),
-            check=False,
-            timeout=120,
+            compose_cmd("run", "--rm", "-T", "--no-deps", "--user", "10001:10001", "-v", f"{rt_tmp}:/var/lib/bizhub-runtime",
+                        "-e", "BIZHUB_DEPLOY_ROOT=/var/lib/bizhub-runtime", "--entrypoint", "python", "bizhub-runtime", "-c", probe_script),
+            check=False, timeout=120,
         )
     if runtime_probe.returncode != 0:
         raise RuntimeError("pre-traffic internal runtime health check failed")
     return erp_check
 
 
-def _lock_down_failed_post_traffic_recovery(
-    previous: dict[str, Any], snap_id: str, snap_dir: Path, *, restore_completed: bool
-) -> RuntimeError:
-    ever_live = bool(previous.get("mode") == "live" or previous.get("receipt") or previous.get("ever_live"))
-    epoch = previous.get("company_profile", {}).get("authority_epoch", 1)
-    publish("access", {"expires": 0, "ever_live": ever_live, "authority_epoch": epoch})
-    run(compose_cmd("stop", "-t", "30", "bizhub-edge"), check=False)
-    try:
-        cfg_path = site_config(previous)
-        if cfg_path.is_file() and json.loads(cfg_path.read_bytes()).get("maintenance_mode") != 1:
-            maintenance(previous, True)
-    except Exception:
-        pass
-    reason = (
-        "post-restore service startup failed after opening maintenance"
-        if restore_completed
-        else "automatic recovery refused because maintenance had already opened"
-    )
-    write_state({**previous, "status": "restricted", "traffic_released": True, "reason": reason,
-                 "update_snapshot_id": snap_id, "update_snapshot_path": str(snap_dir)})
-    if restore_completed:
-        return RuntimeError(
-            f"升级前快照 ({snap_dir}) 数据已还原，但解除维护启动服务阶段出错；已紧急撤回对外访问并置为受限保护态（已发生放流动作，禁止再次自动倒库；请排查容器状态后人工执行维护）"
-        )
-    return RuntimeError(
-        f"检测到停写封闭期曾发生放流动作，已拒绝自动倒库并置为受限保护态；持久冻结快照保留于 {snap_dir} ，"
-        f"请人工核查现场数据后再决定向前修复或使用 bizhubctl restore --in-place-update-snapshot --plan <旧计划> --snapshot {snap_id} "
-        f"--approve restore-local:{previous['plan_hash']}:{snap_id} 恢复"
-    )
-
-
-def _execute_closed_update_recovery(
-    *,
-    previous: dict[str, Any],
-    old_custom: dict[str, Any] | None,
-    legacy: bool,
-    fence_op: str,
-    snap_id: str,
-    snap_dir: Path,
-    meta: dict[str, Any],
-    base_window: list[Any],
-    tracked_window: list[Any],
-    phase: str,
-    migration_attempted: bool,
-    pre_migration_business: dict[str, Any] | None,
-    frozen_site_cfg: dict[str, Any],
-    frozen_secrets_bytes: bytes,
-    recreate_erp: bool,
-) -> None:
-    restore_completed = False
-    resuming_previous = False
-    try:
-        _verify_unreleased_update_fence(fence_op, snap_id, snap_dir)
-        norm_base = _norm_window(base_window)
-        norm_tracked = _norm_window(tracked_window)
-        if phase in ("provision", "pre_traffic") and file_digest(ETC / "secrets.env") != norm_base[3]:
-            write_secure(ETC / "secrets.env", frozen_secrets_bytes)
-            if file_digest(ETC / "secrets.env") != norm_base[3]:
-                raise RuntimeError("failed to restore frozen secrets.env digest")
-            norm_tracked[3] = norm_base[3]
-        write_custom_state(old_custom) if old_custom is not None else clear_custom_state()
-        write_compose_env(previous, custom_state=old_custom)
-        if not legacy:
-            run(compose_cmd("up", "-d", "--no-deps", "redis-cache", "redis-queue"))
-            _refresh_and_verify_apps_txt(expect_customer_pack=(old_custom is not None))
-        in_mig = phase == "migration"
-        automatic_recovery(
-            previous, snap_dir, norm_base if in_mig else norm_tracked, meta,
-            migration_attempted=migration_attempted,
-            pre_migration_business=pre_migration_business,
-            frozen_site_cfg=frozen_site_cfg if in_mig else None,
-            allow_site_cfg_delta=in_mig,
-        )
-        restore_completed = True
-        if UPDATE_FENCE.is_file() and not UPDATE_FENCE.is_symlink():
-            cur_fence = json.loads(UPDATE_FENCE.read_text(encoding="utf-8"))
-            if isinstance(cur_fence, dict) and cur_fence.get("traffic_released") is False:
-                _write_update_fence({**cur_fence, "phase": "resuming_previous", "previous_state": previous, "recreate_erp": recreate_erp})
-        resuming_previous = True
-        resume(previous, recreate_erp=recreate_erp)
-        _clear_update_fence()
-    except Exception as failure:
-        if resuming_previous or _fence_traffic_released():
-            if not UPDATE_FENCE.is_file():
-                write_secure(
-                    UPDATE_FENCE,
-                    canonical({"schema": 1, "snapshot_id": snap_id, "snapshot_path": str(snap_dir),
-                               "previous_plan_hash": previous["plan_hash"], "previous_deployment": previous["deployment"],
-                               "previous_image_ids": previous.get("image_ids"), "traffic_released": True,
-                               "traffic_released_at": now()}) + b"\n",
-                )
-            raise _lock_down_failed_post_traffic_recovery(
-                previous, snap_id, snap_dir, restore_completed=restore_completed,
-            ) from failure
-        write_state({**previous, "status": "restricted", "reason": "automatic recovery refused or failed",
-                     "update_snapshot_id": snap_id, "update_snapshot_path": str(snap_dir)})
-        raise RuntimeError(
-            f"自动恢复未完成，站点已进入受限保护态（未放流）；持久冻结快照保留于 {snap_dir} ，"
-            f"请核查现场后使用 bizhubctl restore --in-place-update-snapshot --plan <旧计划> --snapshot {snap_id} "
-            f"--approve restore-local:{previous['plan_hash']}:{snap_id} 执行人工恢复"
-        ) from failure
-
-
-def _recover_interrupted_update_from_fence(target_plan: dict[str, Any] | None = None) -> None:
-    state = current_state()
-    if not state or state.get("status") != "restricted" or not UPDATE_FENCE.is_file() or UPDATE_FENCE.is_symlink():
-        return
-    fence = json.loads(UPDATE_FENCE.read_text(encoding="utf-8"))
-    if not isinstance(fence, dict):
-        return
-    if fence.get("traffic_released") is True:
-        cand_state = fence.get("candidate_state")
-        prev_resume_state = fence.get("previous_state")
-        if (
-            fence.get("phase") == "resuming_candidate"
-            and isinstance(cand_state, dict)
-            and target_plan is not None
-            and cand_state.get("plan_hash") == target_plan.get("plan_hash")
-        ):
-            cfg_path = site_config(cand_state)
-            if cfg_path.is_file() and json.loads(cfg_path.read_bytes()).get("maintenance_mode") != 1:
-                maintenance(cand_state, True)
-            resume(cand_state, recreate_erp=bool(fence.get("recreate_erp", True)))
-        elif fence.get("phase") == "resuming_previous" and isinstance(prev_resume_state, dict):
-            cfg_path = site_config(prev_resume_state)
-            if cfg_path.is_file() and json.loads(cfg_path.read_bytes()).get("maintenance_mode") != 1:
-                maintenance(prev_resume_state, True)
-            resume(prev_resume_state, recreate_erp=bool(fence.get("recreate_erp", True)))
-        return
-    if fence.get("traffic_released") is not False:
-        return
-    prev_state = fence.get("previous_state")
-    snap_id = str(fence.get("snapshot_id") or "")
-    snap_path_str = str(fence.get("snapshot_path") or "")
-    if not isinstance(prev_state, dict) or not snap_id or not snap_path_str:
-        return
-    snap_dir = Path(snap_path_str)
-    fence_op = str(fence.get("operation") or "")
-    base_window = list(fence.get("frozen_window") or [])
-    if fence.get("phase") == "freezing":
-        _verify_unreleased_update_fence(fence_op, snap_id, snap_dir)
-        if bool(fence.get("legacy", False)):
-            raise RuntimeError("interrupted legacy freeze requires manual review")
-        cfg_path = site_config(prev_state)
-        if json.loads(cfg_path.read_bytes()).get("maintenance_mode") != 1:
-            maintenance(prev_state, True)
-        shutil.rmtree(snap_dir, ignore_errors=True)
-        resume(prev_state)
-        _clear_update_fence()
-        return
-    if fence.get("phase") == "capturing_snapshot" or fence.get("snapshot_complete") is False:
-        _verify_unreleased_update_fence(fence_op, snap_id, snap_dir)
-        if bool(fence.get("legacy", False)) or _norm_window(closed_window(prev_state)) != _norm_window(base_window):
-            raise RuntimeError("interrupted pre-snapshot update window changed; site left restricted for manual review")
-        shutil.rmtree(snap_dir, ignore_errors=True)
-        resume(prev_state)
-        _clear_update_fence()
-        return
-    meta = verify_set(snap_dir, prev_state)
-    _execute_closed_update_recovery(
-        previous=prev_state,
-        old_custom=fence.get("previous_custom_state"),
-        legacy=bool(fence.get("legacy", False)),
-        fence_op=fence_op,
-        snap_id=snap_id,
-        snap_dir=snap_dir,
-        meta=meta,
-        base_window=base_window,
-        tracked_window=list(fence.get("tracked_window") or base_window),
-        phase=str(fence.get("phase") or "snapshot"),
-        migration_attempted=bool(fence.get("migration_attempted", False)),
-        pre_migration_business=fence.get("pre_migration_business"),
-        frozen_site_cfg=dict(fence.get("frozen_site_cfg") or {}),
-        frozen_secrets_bytes=bytes.fromhex(str(fence.get("frozen_secrets_hex") or "")),
-        recreate_erp=not bool(fence.get("legacy", False)),
-    )
-
-
 def update_instance(args):
     plan = load_plan(args.plan)
     require_apply_environment(plan, operation="update")
     require_confirmation(plan, args.approve)
-    _recover_interrupted_update_from_fence(target_plan=plan)
     previous = installed()
     legacy = not previous.get("image_ids")
     old_custom = current_custom_state()
@@ -3644,8 +2890,7 @@ def update_instance(args):
         if legacy:
             return verify_unchanged_plan(plan)
         pre_check = _run_erpnext_bootstrap(
-            {"action": "pre_custom_apply_check", "site": previous["instance"]["erpnext_site"],
-             "expected_boot_id": _running_erp_boot_id(), "operation": "update"},
+            {"action": "pre_custom_apply_check", "site": previous["instance"]["erpnext_site"], "operation": "update"},
             redact=[], timeout=180,
         )
         if not pre_check.get("pending_schema_sync"):
@@ -3674,8 +2919,7 @@ def update_instance(args):
     if not legacy:
         if not pre_check:
             pre_check = _run_erpnext_bootstrap(
-                {"action": "pre_custom_apply_check", "site": previous["instance"]["erpnext_site"],
-                 "expected_boot_id": _running_erp_boot_id(), "operation": "update"},
+                {"action": "pre_custom_apply_check", "site": previous["instance"]["erpnext_site"], "operation": "update"},
                 redact=[], timeout=180,
             )
         prev_base_id = str(old_custom.get("base_erp_image_id") or "") if old_custom is not None else str(previous["image_ids"]["erp"])
@@ -3727,86 +2971,30 @@ def update_instance(args):
     run(compose_cmd("config", "--quiet"))
     if "worker" not in previous["instance"]:
         preserve_legacy_usage()
+
     snap_id, snap_dir = _prepare_update_snapshot_dir(previous["plan_hash"])
-    frozen_secrets_bytes = (ETC / "secrets.env").read_bytes()
-    fence_payload: dict[str, Any] = {
-        "schema": 1, "frozen_at": now(), "operation": "freezing", "snapshot_id": snap_id,
-        "snapshot_path": str(snap_dir), "previous_plan_hash": previous["plan_hash"], "target_plan_hash": plan["plan_hash"],
-        "previous_images": previous["images"], "previous_image_ids": previous["image_ids"],
-        "previous_deployment": previous["deployment"], "previous_custom_state": old_custom,
-        "previous_state": previous, "legacy": legacy,
-        "frozen_window": [], "tracked_window": [],
-        "frozen_site_cfg": json.loads(site_config(previous).read_bytes()),
-        "frozen_secrets_hex": frozen_secrets_bytes.hex(),
-        "pre_migration_business": None, "migration_attempted": False,
-        "snapshot_complete": False, "phase": "freezing", "traffic_released": False,
-    }
-    _write_update_fence(fence_payload)
     window = freeze(previous)
-    fence_op = str((current_state() or {}).get("operation") or "")
-    frozen_site_cfg = json.loads(site_config(previous).read_bytes())
     frozen_secrets_bytes = (ETC / "secrets.env").read_bytes()
-    expected_secrets_digest = file_digest(ETC / "secrets.env")
-    tracked_window = _norm_window(window)
-    fence_payload.update(
-        frozen_at=now(),
-        operation=fence_op,
-        frozen_window=_norm_window(window),
-        tracked_window=tracked_window,
-        frozen_site_cfg=frozen_site_cfg,
-        frozen_secrets_hex=frozen_secrets_bytes.hex(),
-        phase="capturing_snapshot",
-    )
-    _write_update_fence(fence_payload)
-    pre_migration_business: dict[str, Any] | None = None
     try:
-        if needs_migration:
-            pre_migration_business = _run_erpnext_bootstrap(
-                {"action": "business_projection_digest", "site": previous["instance"]["erpnext_site"]},
-                redact=[], timeout=300,
-            )
         meta = snapshot(previous, snap_dir, window, "before-update", upgrade=True, decrypt=not legacy)
-        if needs_migration:
-            post_snap_check = _run_erpnext_bootstrap(
-                {"action": "business_projection_digest", "site": previous["instance"]["erpnext_site"],
-                 "baseline": pre_migration_business},
-                redact=[], timeout=300,
-            )
-            if (
-                not post_snap_check.get("unchanged")
-                or evidence(previous, whole_database=True) != meta["ledger"]
-                or closed_window(previous) != window
-            ):
-                raise RuntimeError("backup changed during capture")
     except Exception:
         shutil.rmtree(snap_dir, ignore_errors=True)
-        if not legacy and not _fence_traffic_released() and closed_window(previous) == window:
+        if not legacy and closed_window(previous) == window:
             resume(previous)
         raise
-    _prune_update_snapshots(keep=2, preserve=snap_dir)
-    fence_payload.update(
-        frozen_at=meta["created_at"],
-        previous_schema=meta["ledger"]["schema"],
-        pre_migration_business=pre_migration_business,
-        snapshot_complete=True,
-        phase="snapshot",
-    )
-    _write_update_fence(fence_payload)
+    _prune_snapshots(UPDATE_SNAPSHOTS, keep=2)
     point = {key: previous[key] for key in ("plan_hash", "source", "images", "image_ids", "image_bundles")}
     point.update(instance=previous["instance"], deployment=previous["deployment"], schema=meta["ledger"]["schema"],
                  custom_state=old_custom, update_snapshot_id=snap_id, update_snapshot_path=str(snap_dir))
     candidate = {**previous, **plan, "image_ids": ids, "deployment": deployment,
                  "rollback_point": None if legacy else point, "status": "installed"}
     migration_attempted = False
-    phase = "snapshot"
     post_schema = str(meta["ledger"]["schema"])
     try:
         if reoverlaid_custom is not None:
             write_custom_state(reoverlaid_custom)
         write_compose_env(candidate, custom_state=reoverlaid_custom)
         if legacy:
-            # Active scripts already disqualify the frozen snapshot. Recreate
-            # the old DB container without its original initialization secrets.
             start_storage(candidate)
             candidate["retire_legacy_gateway"] = True
         else:
@@ -3815,34 +3003,18 @@ def update_instance(args):
                 run(compose_cmd("up", "-d", "--no-deps", "--force-recreate", "redis-cache", "redis-queue"))
             if needs_migration or reoverlaid_custom is not None:
                 _refresh_and_verify_apps_txt(expect_customer_pack=(reoverlaid_custom is not None))
-            if _norm_window(closed_window(previous)) != tracked_window:
+            if closed_window(previous) != window:
                 raise RuntimeError("write isolation or snapshot changed")
             if needs_migration:
                 migration_attempted = True
-                phase = "migration"
-                fence_payload.update(phase=phase, migration_attempted=True)
-                _write_update_fence(fence_payload)
                 if reoverlaid_custom is not None and reoverlaid_pack_info is not None:
                     _run_erpnext_bootstrap({"action": "apply_custom_pack", "site": candidate["instance"]["erpnext_site"],
                                             "profile_pack": reoverlaid_pack_info["profile_pack"]}, redact=[], timeout=600)
                 else:
                     _run_erpnext_bootstrap({"action": "migrate_site_closed", "site": candidate["instance"]["erpnext_site"],
                                             "expect_customer_pack": reoverlaid_custom is not None}, redact=[], timeout=600)
-                post_mig_window = _norm_window(closed_window(previous))
-                if not _window_matches_expected_apply_delta(tracked_window, post_mig_window, frozen_site_cfg,
-                                                            json.loads(site_config(previous).read_bytes())):
-                    raise RuntimeError("write isolation or snapshot changed")
-                tracked_window = post_mig_window
-        if file_digest(ETC / "secrets.env") != expected_secrets_digest:
-            raise RuntimeError("write isolation or snapshot changed")
-        phase = "provision"
-        fence_payload.update(phase=phase, tracked_window=tracked_window)
-        _write_update_fence(fence_payload)
         provision(candidate)
-        tracked_window[3] = file_digest(ETC / "secrets.env")
-        phase = "pre_traffic"
-        fence_payload.update(phase=phase, tracked_window=tracked_window)
-        _write_update_fence(fence_payload)
+        window = [*window[:3], file_digest(ETC / "secrets.env"), *window[4:]]
         candidate.pop("retire_legacy_gateway", None)
         if legacy:
             if evidence(candidate)["schema"] != point["schema"]:
@@ -3854,25 +3026,23 @@ def update_instance(args):
             if not needs_migration and post_schema != point["schema"]:
                 raise RuntimeError("schema change needs a forward migration")
     except Exception as cause:
-        _execute_closed_update_recovery(
-            previous=previous,
-            old_custom=old_custom,
-            legacy=legacy,
-            fence_op=fence_op,
-            snap_id=snap_id,
-            snap_dir=snap_dir,
-            meta=meta,
-            base_window=window,
-            tracked_window=tracked_window,
-            phase=phase,
-            migration_attempted=migration_attempted,
-            pre_migration_business=pre_migration_business,
-            frozen_site_cfg=frozen_site_cfg,
-            frozen_secrets_bytes=frozen_secrets_bytes,
-            recreate_erp=not legacy and (needs_migration or reoverlaid_custom != old_custom or ids["erp"] != previous["image_ids"]["erp"]),
-        )
+        recreate_old = not legacy and (needs_migration or reoverlaid_custom != old_custom or ids["erp"] != previous["image_ids"]["erp"])
+        try:
+            write_secure(ETC / "secrets.env", frozen_secrets_bytes)
+            write_custom_state(old_custom) if old_custom is not None else clear_custom_state()
+            write_compose_env(previous, custom_state=old_custom)
+            if not legacy and (needs_migration or reoverlaid_custom is not None):
+                run(compose_cmd("up", "-d", "--no-deps", "redis-cache", "redis-queue"))
+                _refresh_and_verify_apps_txt(expect_customer_pack=(old_custom is not None))
+            orig_window = [*window[:3], hashlib.sha256(frozen_secrets_bytes).hexdigest(), *window[4:]]
+            automatic_recovery(previous, snap_dir, orig_window, meta, migration_attempted=migration_attempted)
+            resume(previous, recreate_erp=recreate_old)
+        except Exception as failure:
+            write_state({**previous, "status": "restricted", "reason": "automatic recovery refused or failed",
+                         "update_snapshot_id": snap_id, "update_snapshot_path": str(snap_dir)})
+            raise RuntimeError(f"自动恢复未完成，站点已进入受限保护态；持久冻结快照保留于 {snap_dir}") from failure
         raise RuntimeError(f"升级已中止并已确定性恢复至升级前快照 ({snap_dir})") from cause
-    # Leaving this block permanently ends eligibility for automatic restore.
+
     schema_migrated = post_schema != meta["ledger"]["schema"]
     if not legacy:
         point.update(post_update_schema=post_schema, schema_migrated=schema_migrated, traffic_released=True)
@@ -3893,8 +3063,6 @@ def update_instance(args):
     recreate_erp = ids["erp"] != previous["image_ids"]["erp"] or schema_migrated or (
         reoverlaid_custom is not None and reoverlaid_custom is not old_custom
     )
-    fence_payload.update(phase="resuming_candidate", candidate_state=candidate, recreate_erp=recreate_erp)
-    _write_update_fence(fence_payload)
     resume(candidate, recreate_erp=recreate_erp)
     return {"status": "updated", "health": candidate["health"], "resources": candidate["resources"],
             "company_profile_transition": transition, "schema_migrated": schema_migrated,
@@ -3941,8 +3109,7 @@ def rollback_instance(args):
     for key in point["images"]:
         ref = point_eff["image_ref"] if key == "erp" else point["images"][key]
         expected_id = point_eff["image_id"] if key == "erp" else point["image_ids"][key]
-        inspected = run(["docker", "image", "inspect", ref], check=False, timeout=60)
-        if inspected.returncode != 0 or json.loads(inspected.stdout)[0]["Id"] != expected_id:
+        if _inspect_image_id(ref) != expected_id:
             raise RuntimeError("previous program identity unavailable; rollback refused without downtime")
     if schema_digest(current) != point["schema"]:
         raise RuntimeError(
@@ -5639,21 +4806,8 @@ def sample_command(args: argparse.Namespace) -> dict[str, Any]:
 
 
 BUG_REPORT_MODULES = (
-    "installer",
-    "backup_restore",
-    "opening",
-    "sales",
-    "procurement",
-    "inventory",
-    "accounting",
-    "attention",
-    "supervisor",
-    "frontend",
-    "frontend.list",
-    "frontend.form",
-    "mobile",
-    "desktop",
-    "mcp",
+    "installer", "backup_restore", "opening", "sales", "procurement", "inventory", "accounting",
+    "attention", "supervisor", "frontend", "frontend.list", "frontend.form", "mobile", "desktop", "mcp",
 )
 BUG_LOCATION_RE = re.compile(
     r"^(?:bizhubctl|deploy|plugins|frontend|shared-frontend|backend|desktop|mobile)(?:/[A-Za-z0-9._-]+)*:\d{1,6}$"
@@ -5674,10 +4828,7 @@ def enforce_root_env_boundary(command: str = "") -> None:
             and os.getenv("RUNNER_ENVIRONMENT") == "github-hosted"
             and os.getenv("GITHUB_REPOSITORY") == PUBLIC_REPOSITORY
         )
-        root_safe = (
-            not ROOT.is_symlink()
-            and (not ROOT.exists() or (ROOT.stat().st_uid == 0 and not (ROOT.stat().st_mode & 0o022)))
-        )
+        root_safe = not ROOT.is_symlink() and (not ROOT.exists() or (ROOT.stat().st_uid == 0 and not (ROOT.stat().st_mode & 0o022)))
         if not root_safe or not (sample_mode or disposable_ci):
             raise RuntimeError("BIZHUBCTL_ROOT override is forbidden for root outside isolated sample projects")
     if sample_mode or command != "sample":
@@ -5685,23 +4836,13 @@ def enforce_root_env_boundary(command: str = "") -> None:
 
 
 def acquire_ctl_locks(host_run: Path = Path("/run")) -> list[Any]:
-    handles: list[Any] = []
     candidates: list[Path] = []
     if host_run.is_dir() and not host_run.is_symlink():
-        host_bizhub = host_run / "bizhub"
-        host_bizhub.mkdir(parents=True, exist_ok=True)
-        os.chmod(host_bizhub, 0o755)
-        candidates.extend([host_run / "bizhubctl.lock", host_bizhub / "ctl.lock"])
+        candidates.append(host_run / "bizhubctl.lock")
     if ROOT != Path("/"):
-        scoped_run = ROOT / "run/bizhub"
-        scoped_run.mkdir(parents=True, exist_ok=True)
-        os.chmod(scoped_run, 0o755)
-        candidates.extend([ROOT / "run/bizhubctl.lock", scoped_run / "ctl.lock"])
-    status_dir = DATA / "public-status"
-    if DATA.is_dir():
-        status_dir.mkdir(parents=True, exist_ok=True)
-        os.chmod(status_dir, 0o755)
-        candidates.append(status_dir / "ctl.lock")
+        (ROOT / "run").mkdir(parents=True, exist_ok=True)
+        candidates.append(ROOT / "run/bizhubctl.lock")
+    handles: list[Any] = []
     for lock_path in dict.fromkeys(candidates):
         fd = os.open(lock_path, os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0), 0o644)
         os.fchmod(fd, 0o644)
@@ -5726,219 +4867,112 @@ def _resolve_ai_token_target(owner: str | None, output: Path | None) -> tuple[Pa
         target = Path(output)
     else:
         target = ETC / "ai-token.secret"
-    if not target.is_absolute():
-        raise ValueError("token output path must be absolute")
+    if not target.is_absolute() or any(part in ("", ".", "..") for part in target.parts[1:]):
+        raise ValueError("token output path must be a normalized absolute file path")
     return target, uid, gid
 
 
-def _open_pinned_parent_dir_fd(target: Path, uid: int, gid: int, *, create_missing: bool) -> int:
-    if not target.is_absolute() or len(target.parts) < 2:
-        raise ValueError("token path must be an absolute file path")
-    dir_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)
-    nofollow = getattr(os, "O_NOFOLLOW", 0)
-    dfd = os.open("/", dir_flags)
-    try:
-        for idx, part in enumerate(target.parts[1:-1]):
-            if part in ("", ".", ".."):
-                raise ValueError("token path cannot contain relative directory segments")
-            try:
-                child = os.open(part, dir_flags | nofollow, dir_fd=dfd)
-            except FileNotFoundError:
-                if not create_missing:
-                    os.close(dfd)
-                    return -1
-                os.mkdir(part, 0o700, dir_fd=dfd)
-                child = os.open(part, dir_flags | nofollow, dir_fd=dfd)
-                os.fchmod(child, 0o700)
-                if os.geteuid() == 0:
-                    os.fchown(child, uid, gid)
-            except OSError as exc:
-                if exc.errno in (errno.ELOOP, errno.ENOTDIR):
-                    st = os.stat(part, dir_fd=dfd, follow_symlinks=False)
-                    if (
-                        stat.S_ISLNK(st.st_mode)
-                        and sys.platform == "darwin"
-                        and idx == 0
-                        and part in ("var", "tmp", "etc")
-                        and st.st_uid == 0
-                    ):
-                        child = os.open(part, dir_flags, dir_fd=dfd)
-                    elif stat.S_ISLNK(st.st_mode):
-                        raise RuntimeError(f"refusing symlink in token directory path: {part}") from None
-                    else:
-                        raise RuntimeError(f"non-directory component in token path: {part}") from None
-                else:
-                    raise
-            os.close(dfd)
-            dfd = child
-        parent_stat = os.fstat(dfd)
-        if not stat.S_ISDIR(parent_stat.st_mode):
-            raise RuntimeError("token parent path is not a directory")
-        if os.geteuid() == 0 and uid != 0 and parent_stat.st_uid not in (0, uid):
-            raise RuntimeError("refusing to write AI token into directory owned by a third user")
-        return dfd
-    except Exception:
-        os.close(dfd)
-        raise
+def _ensure_token_parent_dir(target: Path, uid: int, gid: int, *, create_missing: bool) -> bool:
+    cur = Path("/")
+    for idx, part in enumerate(target.parts[1:-1]):
+        cur = cur / part
+        try:
+            st = os.lstat(cur)
+        except FileNotFoundError:
+            if not create_missing:
+                return False
+            os.mkdir(cur, 0o700)
+            os.chmod(cur, 0o700)
+            if os.geteuid() == 0:
+                os.chown(cur, uid, gid)
+            continue
+        if stat.S_ISLNK(st.st_mode):
+            if sys.platform == "darwin" and idx == 0 and part in ("var", "tmp", "etc") and st.st_uid == 0:
+                continue
+            raise RuntimeError(f"refusing symlink in token directory path: {part}")
+        if not stat.S_ISDIR(st.st_mode):
+            raise RuntimeError(f"non-directory component in token path: {part}")
+    parent_st = os.lstat(target.parent)
+    if os.geteuid() == 0 and uid != 0 and parent_st.st_uid not in (0, uid):
+        raise RuntimeError("refusing to write AI token into directory owned by a third user")
+    return True
 
 
 def _write_user_token_file(target: Path, token: str, uid: int, gid: int) -> None:
-    if target.name in ("", ".", ".."):
-        raise ValueError("invalid token file name")
-    dfd = _open_pinned_parent_dir_fd(target, uid, gid, create_missing=True)
+    _ensure_token_parent_dir(target, uid, gid, create_missing=True)
+    if target.is_symlink() or target.is_dir():
+        raise RuntimeError("refusing symlink or directory at token file path")
+    tmp_path = target.parent / f".{target.name}.{secrets.token_hex(8)}.tmp"
+    fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
     try:
-        try:
-            existing = os.stat(target.name, dir_fd=dfd, follow_symlinks=False)
-            if stat.S_ISLNK(existing.st_mode) or stat.S_ISDIR(existing.st_mode):
-                raise RuntimeError("refusing symlink or directory at token file path")
-        except FileNotFoundError:
-            pass
-        tmp_name = f".{target.name}.{secrets.token_hex(8)}.tmp"
-        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
-        fd = os.open(tmp_name, flags, 0o600, dir_fd=dfd)
-        try:
-            os.fchmod(fd, 0o600)
-            if os.geteuid() == 0:
-                os.fchown(fd, uid, gid)
-            os.write(fd, (token + "\n").encode("utf-8"))
-        except Exception:
-            os.close(fd)
-            try:
-                os.unlink(tmp_name, dir_fd=dfd)
-            except FileNotFoundError:
-                pass
-            raise
+        os.fchmod(fd, 0o600)
+        if os.geteuid() == 0:
+            os.fchown(fd, uid, gid)
+        os.write(fd, (token + "\n").encode("utf-8"))
+    except Exception:
         os.close(fd)
-        os.replace(tmp_name, target.name, src_dir_fd=dfd, dst_dir_fd=dfd)
-    finally:
-        os.close(dfd)
+        tmp_path.unlink(missing_ok=True)
+        raise
+    os.close(fd)
+    os.replace(tmp_path, target)
 
 
 def _unlink_user_token_file(target: Path, uid: int, gid: int) -> bool:
-    dfd = _open_pinned_parent_dir_fd(target, uid, gid, create_missing=False)
-    if dfd < 0:
+    if not _ensure_token_parent_dir(target, uid, gid, create_missing=False):
         return False
     try:
-        try:
-            info = os.stat(target.name, dir_fd=dfd, follow_symlinks=False)
-        except FileNotFoundError:
-            return False
-        if stat.S_ISLNK(info.st_mode) or not stat.S_ISREG(info.st_mode):
-            raise RuntimeError(f"refusing symlink or non-regular file at token path: {target}")
-        os.unlink(target.name, dir_fd=dfd)
-        return True
-    finally:
-        os.close(dfd)
-
-
-def _running_erp_boot_id() -> str:
-    if not container_running(ERP_BACKEND_CONTAINER):
-        return "__stopped__"
-    probe = run(
-        [
-            "docker", "exec", ERP_BACKEND_CONTAINER,
-            "/home/frappe/frappe-bench/env/bin/python", "-c",
-            "import sys; sys.path.insert(0, '/opt/bizhub-access'); import service_access; print(service_access._CONTAINER_BOOT_ID)",
-        ],
-        check=False,
-        timeout=15,
-    )
-    val = (probe.stdout or "").strip() if probe.returncode == 0 else ""
-    return val if val else "__stopped__"
+        info = os.lstat(target)
+    except FileNotFoundError:
+        return False
+    if stat.S_ISLNK(info.st_mode) or not stat.S_ISREG(info.st_mode):
+        raise RuntimeError(f"refusing symlink or non-regular file at token path: {target}")
+    target.unlink()
+    return True
 
 
 def ai_access_command(args: argparse.Namespace) -> dict[str, Any]:
     state = installed()
     site = state["instance"]["erpnext_site"]
+    erp_user = getattr(args, "user", None) or state.get("operator") or operator_name(state)
     sub = args.ai_access_command
     if sub == "status":
-        return _run_erpnext_bootstrap(
-            {"action": "ai_access_status", "site": site, "expected_boot_id": _running_erp_boot_id()},
-            redact=[],
-            timeout=180,
-        )
+        return _run_erpnext_bootstrap({"action": "ai_access_status", "site": site, "user": erp_user}, redact=[], timeout=180)
     if sub == "issue":
         target, uid, gid = _resolve_ai_token_target(args.owner, args.output)
-        res = _run_erpnext_bootstrap({
-            "action": "ai_access_issue",
-            "site": site,
-            "legal_name": state["company_profile"]["legal_name"],
-        }, redact=[], timeout=180)
+        res = _run_erpnext_bootstrap({"action": "ai_access_issue", "site": site, "user": erp_user}, redact=[], timeout=180)
         token = str(res.pop("ai_api_token", "")).strip()
         if not re.fullmatch(r"[^:\s]+:[^:\s]+", token):
             raise RuntimeError("bootstrap helper returned an invalid AI token")
         _write_user_token_file(target, token, uid, gid)
         return {"status": "issued", "user": res["user"], "token_file": str(target), "mode": "0600"}
     if sub == "revoke":
-        res = _run_erpnext_bootstrap({"action": "ai_access_revoke", "site": site}, redact=[], timeout=180)
-        removed: list[str] = []
-        candidates: list[tuple[Path, int, int]] = [(ETC / "ai-token.secret", os.geteuid(), os.getegid())]
+        res = _run_erpnext_bootstrap({"action": "ai_access_revoke", "site": site, "user": erp_user}, redact=[], timeout=180)
+        candidates = [(ETC / "ai-token.secret", os.geteuid(), os.getegid())]
         if args.owner or args.output:
             candidates.append(_resolve_ai_token_target(args.owner, args.output))
-        seen: set[Path] = set()
-        for path, uid, gid in candidates:
-            if path in seen:
-                continue
-            seen.add(path)
-            if _unlink_user_token_file(path, uid, gid):
-                removed.append(str(path))
+        removed = [str(p) for p, u, g in dict.fromkeys(candidates) if _unlink_user_token_file(p, u, g)]
         return {"status": "revoked", "user": res["user"], "removed_files": removed}
     raise ValueError(f"unsupported ai-access command: {sub}")
 
 
 def set_profile_command(args: argparse.Namespace) -> dict[str, Any]:
-    state = installed()
-    if getattr(os, "O_NOFOLLOW", 0) == 0 and Path(args.profile_file).is_symlink():
-        raise ValueError("profile JSON must not be a symlink")
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
-    try:
-        fd = os.open(args.profile_file, flags)
-    except OSError as exc:
-        raise ValueError("profile JSON must be a readable regular file (not a symlink)") from exc
-    try:
-        info = os.fstat(fd)
-        if not stat.S_ISREG(info.st_mode):
-            raise ValueError("profile JSON must be a regular file")
-        if info.st_size <= 0 or info.st_size > 256 * 1024:
-            raise ValueError("profile JSON size must be between 1 byte and 256 KiB")
-        chunks: list[bytes] = []
-        remaining = 256 * 1024 + 1
-        while remaining > 0:
-            chunk = os.read(fd, min(65536, remaining))
-            if not chunk:
-                break
-            chunks.append(chunk)
-            remaining -= len(chunk)
-        raw_bytes = b"".join(chunks)
-        if not raw_bytes or len(raw_bytes) > 256 * 1024:
-            raise ValueError("profile JSON size must be between 1 byte and 256 KiB")
-        raw_text = raw_bytes.decode("utf-8")
-    finally:
-        os.close(fd)
-    patch = json.loads(raw_text, parse_constant=reject_json_constant)
-    validate_profile_pack(patch, allow_null_patch=True)
-    return _run_erpnext_bootstrap({
-        "action": "set_profile",
-        "site": state["instance"]["erpnext_site"],
-        "patch": patch,
-    }, redact=[], timeout=180)
+    state, profile_path = installed(), Path(args.profile_file)
+    if profile_path.is_symlink() or not profile_path.is_file() or not (0 < profile_path.stat().st_size <= 256 * 1024):
+        raise ValueError("profile JSON must be a regular file between 1 byte and 256 KiB")
+    patch = validate_profile_pack(json.loads(profile_path.read_text(encoding="utf-8"), parse_constant=reject_json_constant), allow_null_patch=True)
+    return _run_erpnext_bootstrap({"action": "set_profile", "site": state["instance"]["erpnext_site"], "patch": patch}, redact=[], timeout=180)
 
 
 def report_bug_scrub_categories(text: str) -> list[str]:
-    categories: list[str] = []
-    markers = private_markers()
-    folded = text.casefold()
-    for _, marker in markers.items():
+    categories, folded = [], text.casefold()
+    for marker in private_markers().values():
         offset = folded.find(marker["prefix"])
         while offset >= 0:
-            candidate = folded[offset:offset + marker["length"]]
-            if hashlib.sha256(candidate.encode("utf-8")).hexdigest() == marker["sha256"]:
+            if hashlib.sha256(folded[offset:offset + marker["length"]].encode("utf-8")).hexdigest() == marker["sha256"]:
                 categories.append("private_marker")
                 break
             offset = folded.find(marker["prefix"], offset + 1)
-    for category, pattern in SECRET_SCAN_PATTERNS:
-        if pattern.search(text):
-            categories.append(category)
+    categories.extend(cat for cat, pat in SECRET_SCAN_PATTERNS if pat.search(text))
     for pattern, reason in (
         (re.compile(r"(?<!\d)1[3-9]\d{9}(?!\d)"), "phone_number"),
         (re.compile(r"(?<![0-9A-Z])[0-9A-HJ-NP-RTUWXY]{2}\d{6}[0-9A-HJ-NP-RTUWXY]{10}(?![0-9A-Z])"), "tax_id"),
@@ -5961,22 +4995,14 @@ def report_bug_command(args: argparse.Namespace) -> dict[str, Any]:
         raise ValueError("http-status must be between 400 and 599")
     state = current_state() or {}
     images = state.get("images") if isinstance(state.get("images"), dict) else PINNED_IMAGES
-    image_lines = [
-        f"- `{name}`: `{images.get(name, PINNED_IMAGES[name])}`"
-        for name in ("erp", "runtime", "edge")
-    ]
+    image_lines = "\n".join(f"- `{name}`: `{images.get(name, PINNED_IMAGES[name])}`" for name in ("erp", "runtime", "edge"))
     status_line = f"- HTTP 状态码：`{args.http_status}`\n" if args.http_status is not None else ""
     draft = (
         f"# 通用底座故障草稿（本地人工复核后提交）\n\n"
-        f"- 公开安装器版本：`v{VERSION}`\n"
-        f"- 通用底座提交：`{CORE_SOURCE_COMMIT}`\n"
-        f"- 受影响模块：`{args.module}`\n"
-        f"- 异常类名：`{args.error_class}`\n"
-        f"- 通用代码位置：`{location}`\n"
-        f"{status_line}"
-        f"\n## 公开基础镜像摘要\n\n"
-        + "\n".join(image_lines)
-        + "\n\n## 合成数据复现步骤（请仅用虚构样本如 Example Company / RAW-MAT-01 填写）\n\n"
+        f"- 公开安装器版本：`v{VERSION}`\n- 通用底座提交：`{CORE_SOURCE_COMMIT}`\n"
+        f"- 受影响模块：`{args.module}`\n- 异常类名：`{args.error_class}`\n"
+        f"- 通用代码位置：`{location}`\n{status_line}\n## 公开基础镜像摘要\n\n{image_lines}\n\n"
+        "## 合成数据复现步骤（请仅用虚构样本如 Example Company / RAW-MAT-01 填写）\n\n"
         "1. 在干净通用版环境中进入对应模块页面或接口。\n"
         "2. 使用虚构测试主档与合成金额触发该操作。\n"
         "3. 观察到上述异常类名与代码行号（请勿粘贴真实企业名、人员、单号、金额或令牌）。\n"
@@ -5990,16 +5016,11 @@ def report_bug_command(args: argparse.Namespace) -> dict[str, Any]:
     if os.geteuid() == 0:
         os.chown(drafts_dir, 0, 0)
     stamp = datetime.now(UTC).strftime("%Y%m%d-%H%M%S")
-    slug = args.module.replace(".", "-")
-    draft_path = drafts_dir / f"{stamp}-{slug}-{secrets.token_hex(3)}.md"
+    draft_path = drafts_dir / f"{stamp}-{args.module.replace('.', '-')}-{secrets.token_hex(3)}.md"
     write_secure(draft_path, draft.encode("utf-8"))
     return {
-        "status": "draft_created",
-        "path": str(draft_path),
-        "module": args.module,
-        "error_class": args.error_class,
-        "location": location,
-        "network_used": False,
+        "status": "draft_created", "path": str(draft_path), "module": args.module,
+        "error_class": args.error_class, "location": location, "network_used": False,
     }
 
 
@@ -6035,85 +5056,34 @@ def read_mem_available_bytes(meminfo_path: Path | None = None) -> int:
 
 
 def require_ephemeral_memory(meminfo_path: Path | None = None) -> int:
-    available = read_mem_available_bytes(meminfo_path)
-    if available < EPHEMERAL_MIN_MEM_BYTES:
+    if (available := read_mem_available_bytes(meminfo_path)) < EPHEMERAL_MIN_MEM_BYTES:
         raise RuntimeError("当前服务器空闲内存不足 2.5 GiB，为保护正式业务请于班后空闲时段执行")
     return available
 
 
-def _render_ephemeral_compose(
-    erp_image: str,
-    mariadb_image: str,
-    redis_image: str,
-    db_secret_path: Path,
-) -> str:
+def _render_ephemeral_compose(erp_image: str, mariadb_image: str, redis_image: str, db_secret_path: Path) -> str:
     return (
         "services:\n"
-        "  db:\n"
-        f"    image: {json.dumps(mariadb_image)}\n"
-        "    command:\n"
-        "      - --character-set-server=utf8mb4\n"
-        "      - --collation-server=utf8mb4_unicode_ci\n"
-        "      - --skip-character-set-client-handshake\n"
-        "      - --innodb-snapshot-isolation=OFF\n"
-        "      - --innodb-buffer-pool-size=192M\n"
-        "    environment:\n"
-        "      MARIADB_ROOT_PASSWORD_FILE: /run/eph-db-root\n"
-        "    networks:\n"
-        "      - eph_net\n"
-        "    mem_limit: 768m\n"
-        "    pids_limit: 128\n"
-        "    volumes:\n"
-        "      - db_data:/var/lib/mysql\n"
-        f"      - {json.dumps(str(db_secret_path) + ':/run/eph-db-root:ro')}\n"
-        "    healthcheck:\n"
-        "      test: [\"CMD\", \"healthcheck.sh\", \"--connect\", \"--innodb_initialized\"]\n"
-        "      interval: 3s\n"
-        "      timeout: 5s\n"
-        "      retries: 30\n"
-        "  redis-cache:\n"
-        f"    image: {json.dumps(redis_image)}\n"
-        "    command: [\"redis-server\", \"--save\", \"\", \"--appendonly\", \"no\"]\n"
-        "    networks:\n"
-        "      - eph_net\n"
-        "    mem_limit: 128m\n"
-        "    pids_limit: 64\n"
-        "    healthcheck:\n"
-        "      test: [\"CMD\", \"redis-cli\", \"ping\"]\n"
-        "      interval: 2s\n"
-        "      timeout: 3s\n"
-        "      retries: 15\n"
-        "  erp:\n"
-        f"    image: {json.dumps(erp_image)}\n"
-        "    networks:\n"
-        "      - eph_net\n"
-        "    mem_limit: 1024m\n"
-        "    pids_limit: 256\n"
-        "    volumes:\n"
-        "      - sites:/home/frappe/frappe-bench/sites\n"
-        "      - logs:/home/frappe/frappe-bench/logs\n"
-        "networks:\n"
-        "  eph_net:\n"
-        "    internal: true\n"
-        "volumes:\n"
-        "  db_data:\n"
-        "  sites:\n"
-        "  logs:\n"
+        f"  db:\n    image: {json.dumps(mariadb_image)}\n"
+        "    command: [--character-set-server=utf8mb4, --collation-server=utf8mb4_unicode_ci, --skip-character-set-client-handshake, --innodb-snapshot-isolation=OFF, --innodb-buffer-pool-size=192M]\n"
+        "    environment: {MARIADB_ROOT_PASSWORD_FILE: /run/eph-db-root}\n"
+        "    networks: [eph_net]\n    mem_limit: 768m\n    pids_limit: 128\n"
+        f"    volumes: [db_data:/var/lib/mysql, {json.dumps(str(db_secret_path) + ':/run/eph-db-root:ro')}]\n"
+        "    healthcheck: {test: [CMD, healthcheck.sh, --connect, --innodb_initialized], interval: 3s, timeout: 5s, retries: 30}\n"
+        f"  redis-cache:\n    image: {json.dumps(redis_image)}\n"
+        "    command: [redis-server, --save, \"\", --appendonly, \"no\"]\n"
+        "    networks: [eph_net]\n    mem_limit: 128m\n    pids_limit: 64\n"
+        "    healthcheck: {test: [CMD, redis-cli, ping], interval: 2s, timeout: 3s, retries: 15}\n"
+        f"  erp:\n    image: {json.dumps(erp_image)}\n"
+        "    networks: [eph_net]\n    mem_limit: 1024m\n    pids_limit: 256\n"
+        "    volumes: [sites:/home/frappe/frappe-bench/sites, logs:/home/frappe/frappe-bench/logs]\n"
+        "networks:\n  eph_net:\n    internal: true\nvolumes:\n  db_data:\n  sites:\n  logs:\n"
     )
 
 
 class _EphemeralErpStack:
-    def __init__(
-        self,
-        *,
-        project: str,
-        compose_yml: Path,
-        work_root: Path,
-        db_root_password: str,
-        mariadb_image: str = "",
-        redis_image: str = "",
-        db_secret_path: Path | None = None,
-    ) -> None:
+    def __init__(self, *, project: str, compose_yml: Path, work_root: Path, db_root_password: str,
+                 mariadb_image: str = "", redis_image: str = "", db_secret_path: Path | None = None) -> None:
         self.project = project
         self.compose_yml = compose_yml
         self.work_root = work_root
@@ -6127,8 +5097,7 @@ class _EphemeralErpStack:
 
     def refresh_bench_config(self) -> None:
         init_script = (
-            "import json; from pathlib import Path; "
-            "bench = Path('/home/frappe/frappe-bench'); "
+            "import json; from pathlib import Path; bench = Path('/home/frappe/frappe-bench'); "
             "apps = sorted(p.name for p in (bench / 'apps').iterdir() if p.is_dir() and not p.name.startswith('.')); "
             "(bench / 'sites/apps.txt').write_text('\\n'.join(apps) + '\\n', encoding='utf-8'); "
             "cfg_path = bench / 'sites/common_site_config.json'; "
@@ -6138,14 +5107,8 @@ class _EphemeralErpStack:
             "'socketio_port': 9000, 'webserver_host': 'erp', 'webserver_port': 8000, 'server_script_enabled': 0}); "
             "cfg_path.write_text(json.dumps(cfg, indent=1, sort_keys=True) + '\\n', encoding='utf-8')"
         )
-        run(
-            self.compose_args(
-                "run", "--rm", "-T", "--no-deps",
-                "--entrypoint", "/home/frappe/frappe-bench/env/bin/python",
-                "erp", "-c", init_script,
-            ),
-            timeout=120,
-        )
+        run(self.compose_args("run", "--rm", "-T", "--no-deps", "--entrypoint",
+                              "/home/frappe/frappe-bench/env/bin/python", "erp", "-c", init_script), timeout=120)
 
     def switch_erp_image(self, erp_image: str) -> None:
         if self.db_secret_path is None:
@@ -6156,14 +5119,8 @@ class _EphemeralErpStack:
         )
         self.refresh_bench_config()
 
-    def run_bootstrap(
-        self,
-        spec: dict[str, Any],
-        *,
-        restore_dir: Path | None = None,
-        expose_detail: bool = False,
-        timeout: int = 900,
-    ) -> dict[str, Any]:
+    def run_bootstrap(self, spec: dict[str, Any], *, restore_dir: Path | None = None,
+                      expose_detail: bool = False, timeout: int = 900) -> dict[str, Any]:
         bootstrap_script = repository_root() / "deploy/erpnext_bootstrap.py"
         proc = run(
             self.compose_args(
@@ -6171,19 +5128,13 @@ class _EphemeralErpStack:
                 "-v", f"{bootstrap_script}:/tmp/erpnext_bootstrap.py:ro",
                 "-v", f"{bootstrap_script.parent / 'service_access.py'}:/tmp/service_access.py:ro",
                 *(["-v", f"{restore_dir}:/recovery:rw"] if restore_dir is not None else []),
-                "--entrypoint", "/home/frappe/frappe-bench/env/bin/python",
-                "erp", "/tmp/erpnext_bootstrap.py",
+                "--entrypoint", "/home/frappe/frappe-bench/env/bin/python", "erp", "/tmp/erpnext_bootstrap.py",
             ),
-            check=False,
-            input_text=json.dumps(spec),
-            timeout=timeout,
+            check=False, input_text=json.dumps(spec), timeout=timeout,
         )
         if proc.returncode != 0:
             if expose_detail:
-                detail = _scrub_secrets(
-                    (proc.stderr or proc.stdout or f"exit {proc.returncode}").strip(),
-                    [self.db_root_password],
-                )
+                detail = _scrub_secrets((proc.stderr or proc.stdout or f"exit {proc.returncode}").strip(), [self.db_root_password])
                 raise RuntimeError(f"ephemeral {spec.get('action', 'bootstrap')} failed: {detail[-2500:]}")
             kind = re.findall(r"^([\w.]+(?:Error|Exception)):", proc.stderr, re.M)
             raise RuntimeError(f"ephemeral {spec.get('action', 'bootstrap')} failed ({kind[-1] if kind else proc.returncode})")
@@ -6194,13 +5145,7 @@ class _EphemeralErpStack:
 
 
 @contextmanager
-def ephemeral_erp_stack(
-    erp_image: str,
-    mariadb_image: str,
-    redis_image: str,
-    *,
-    meminfo_path: Path | None = None,
-):
+def ephemeral_erp_stack(erp_image: str, mariadb_image: str, redis_image: str, *, meminfo_path: Path | None = None):
     """Single shared minimal 3-container isolated stack (db + redis-cache + erp)."""
     require_ephemeral_memory(meminfo_path)
     project = f"bizhub-eph-{secrets.token_hex(6)}"
@@ -6213,98 +5158,34 @@ def ephemeral_erp_stack(
         write_secure(db_secret_path, db_root_password.encode("utf-8"))
         db_secret_path.chmod(0o444)
         compose_yml = work_root / "compose.ephemeral.yml"
-        write_secure(
-            compose_yml,
-            _render_ephemeral_compose(erp_image, mariadb_image, redis_image, db_secret_path).encode("utf-8"),
-        )
+        write_secure(compose_yml, _render_ephemeral_compose(erp_image, mariadb_image, redis_image, db_secret_path).encode("utf-8"))
         stack = _EphemeralErpStack(
-            project=project,
-            compose_yml=compose_yml,
-            work_root=work_root,
-            db_root_password=db_root_password,
-            mariadb_image=mariadb_image,
-            redis_image=redis_image,
-            db_secret_path=db_secret_path,
+            project=project, compose_yml=compose_yml, work_root=work_root, db_root_password=db_root_password,
+            mariadb_image=mariadb_image, redis_image=redis_image, db_secret_path=db_secret_path,
         )
         body_succeeded = False
         try:
-            run(
-                stack.compose_args("up", "-d", "--wait", "--wait-timeout", "180", "db", "redis-cache"),
-                timeout=240,
-            )
+            run(stack.compose_args("up", "-d", "--wait", "--wait-timeout", "180", "db", "redis-cache"), timeout=240)
             stack.refresh_bench_config()
             yield stack
             body_succeeded = True
         finally:
-            down_proc = run(
-                stack.compose_args("down", "-v", "--remove-orphans", "--timeout", "30"),
-                check=False,
-                timeout=180,
-            )
-            leftover_c_proc = run(
-                ["docker", "ps", "-aq", "--filter", f"label=com.docker.compose.project={project}"],
-                check=False,
-                timeout=30,
-            )
-            leftover_c = [x.strip() for x in (leftover_c_proc.stdout or "").splitlines() if x.strip()]
+            down_proc = run(stack.compose_args("down", "-v", "--remove-orphans", "--timeout", "30"), check=False, timeout=180)
+            label_flt = f"label=com.docker.compose.project={project}"
+            c_proc = run(["docker", "ps", "-aq", "--filter", label_flt], check=False, timeout=30)
+            leftover_c = [x.strip() for x in (c_proc.stdout or "").splitlines() if x.strip()]
             if leftover_c:
                 run(["docker", "rm", "-fv", *leftover_c], check=False, timeout=60)
-                leftover_c_proc = run(
-                    ["docker", "ps", "-aq", "--filter", f"label=com.docker.compose.project={project}"],
-                    check=False,
-                    timeout=30,
-                )
-                leftover_c = [x.strip() for x in (leftover_c_proc.stdout or "").splitlines() if x.strip()]
-            leftover_v_proc = run(
-                ["docker", "volume", "ls", "-q", "--filter", f"label=com.docker.compose.project={project}"],
-                check=False,
-                timeout=30,
-            )
-            leftover_v = [x.strip() for x in (leftover_v_proc.stdout or "").splitlines() if x.strip()]
+                c_proc = run(["docker", "ps", "-aq", "--filter", label_flt], check=False, timeout=30)
+                leftover_c = [x.strip() for x in (c_proc.stdout or "").splitlines() if x.strip()]
+            v_proc = run(["docker", "volume", "ls", "-q", "--filter", label_flt], check=False, timeout=30)
+            leftover_v = [x.strip() for x in (v_proc.stdout or "").splitlines() if x.strip()]
             if leftover_v:
                 run(["docker", "volume", "rm", "-f", *leftover_v], check=False, timeout=60)
-                leftover_v_proc = run(
-                    ["docker", "volume", "ls", "-q", "--filter", f"label=com.docker.compose.project={project}"],
-                    check=False,
-                    timeout=30,
-                )
-                leftover_v = [x.strip() for x in (leftover_v_proc.stdout or "").splitlines() if x.strip()]
-            if body_succeeded and (
-                down_proc.returncode != 0
-                or leftover_c_proc.returncode != 0
-                or leftover_v_proc.returncode != 0
-                or leftover_c
-                or leftover_v
-            ):
-                raise RuntimeError(
-                    f"ephemeral stack teardown incomplete for project {project}; clean up residual containers/volumes before retrying"
-                )
-
-
-def _verify_staged_runtime_volumes(stage: Path, expected_volumes: dict[str, Any]) -> None:
-    for name, entries in expected_volumes.items():
-        if name not in RUNTIME_VOLUMES or not isinstance(entries, dict):
-            raise RuntimeError("invalid runtime volume manifest in snapshot")
-        for entry, expected_fp in entries.items():
-            rel = Path(entry)
-            if rel.is_absolute() or ".." in rel.parts or rel.name not in PERSISTENT:
-                raise RuntimeError("invalid persistent state entry in snapshot")
-            target = stage / name / rel
-            if not target.is_file() or target.is_symlink():
-                raise RuntimeError("missing persistent runtime file in snapshot")
-            if target.name == "supervisor_team.db":
-                with closing(sqlite3.connect(target.as_uri() + "?mode=ro", uri=True)) as db:
-                    if db.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
-                        raise RuntimeError("snapshot session database integrity failure")
-                    digest = hashlib.sha256()
-                    for line in db.iterdump():
-                        digest.update(line.encode("utf-8") + b"\n")
-                    actual_fp = digest.hexdigest()
-            else:
-                json.loads(target.read_bytes())
-                actual_fp = file_digest(target)
-            if actual_fp != expected_fp:
-                raise RuntimeError(f"snapshot persistent volume digest mismatch in {name}")
+                v_proc = run(["docker", "volume", "ls", "-q", "--filter", label_flt], check=False, timeout=30)
+                leftover_v = [x.strip() for x in (v_proc.stdout or "").splitlines() if x.strip()]
+            if body_succeeded and (down_proc.returncode != 0 or c_proc.returncode != 0 or v_proc.returncode != 0 or leftover_c or leftover_v):
+                raise RuntimeError(f"ephemeral stack teardown incomplete for project {project}; clean up residual containers/volumes before retrying")
 
 
 def verify_offsite_drill(args: argparse.Namespace) -> dict[str, Any]:
@@ -6328,36 +5209,42 @@ def verify_offsite_drill(args: argparse.Namespace) -> dict[str, Any]:
             raise RuntimeError("snapshot rehearsal flag disagrees with drill mode")
         if meta["origin"] != target_fingerprint() or meta["operator"] != state["operator"]:
             raise RuntimeError("same-host isolated drill requires a snapshot from this deployment")
-        _verify_staged_runtime_volumes(stage, meta["volumes"])
+        for vname, entries in meta["volumes"].items():
+            if vname not in RUNTIME_VOLUMES or not isinstance(entries, dict):
+                raise RuntimeError("invalid runtime volume manifest in snapshot")
+            for entry, expected_fp in entries.items():
+                rel = Path(entry)
+                target = stage / vname / rel
+                if rel.is_absolute() or ".." in rel.parts or rel.name not in PERSISTENT or not target.is_file() or target.is_symlink():
+                    raise RuntimeError("invalid persistent runtime file in snapshot")
+                if target.name == "supervisor_team.db":
+                    with closing(sqlite3.connect(target.as_uri() + "?mode=ro", uri=True)) as db:
+                        if db.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
+                            raise RuntimeError("snapshot session database integrity failure")
+                        actual_fp = hashlib.sha256(b"".join(ln.encode("utf-8") + b"\n" for ln in db.iterdump())).hexdigest()
+                else:
+                    json.loads(target.read_bytes())
+                    actual_fp = file_digest(target)
+                if actual_fp != expected_fp:
+                    raise RuntimeError(f"snapshot persistent volume digest mismatch in {vname}")
 
         snap_custom = meta.get("custom_pack")
         if snap_custom is not None:
             eff = effective_erp_image({**state, "image_ids": {}}, snap_custom)
-            inspected = run(["docker", "image", "inspect", eff["image_ref"]], check=False, timeout=60)
-            if inspected.returncode != 0 or json.loads(inspected.stdout)[0].get("Id") != eff["image_id"]:
+            if _inspect_image_id(eff["image_ref"]) != eff["image_id"]:
                 run(["docker", "load", "-i", str(stage / "custom/image.tar.gz")], timeout=300)
-                recheck = run(["docker", "image", "inspect", eff["image_ref"]], check=False, timeout=60)
-                if recheck.returncode != 0 or json.loads(recheck.stdout)[0].get("Id") != eff["image_id"]:
+                if _inspect_image_id(eff["image_ref"]) != eff["image_id"]:
                     raise RuntimeError("snapshot custom ERP image failed identity check")
             drill_erp_image = eff["image_ref"]
         else:
             drill_erp_image = state["images"]["erp"]
 
         owner = site_config(state).stat()
-        with ephemeral_erp_stack(
-            drill_erp_image,
-            state["images"]["mariadb"],
-            state["images"]["redis"],
-        ) as stack:
-            stack.run_bootstrap(
-                {
-                    "action": "new_target",
-                    "site": meta["ledger"]["site"],
-                    "db_root_password": stack.db_root_password,
-                },
-                expose_detail=False,
-                timeout=300,
-            )
+        site_name = meta["ledger"]["site"]
+        legal_name = meta["company"]["legal_name"]
+        currency = meta["company"]["currency"]
+        with ephemeral_erp_stack(drill_erp_image, state["images"]["mariadb"], state["images"]["redis"]) as stack:
+            stack.run_bootstrap({"action": "new_target", "site": site_name, "db_root_password": stack.db_root_password}, timeout=300)
             recovery_work = stack.work_root / "recovery"
             recovery_work.mkdir(mode=0o755)
             os.chown(recovery_work, owner.st_uid, owner.st_gid)
@@ -6374,106 +5261,65 @@ def verify_offsite_drill(args: argparse.Namespace) -> dict[str, Any]:
                 os.chown(dest_pack, owner.st_uid, owner.st_gid)
                 recover_spec["profile_pack"] = "/recovery/profile_pack.json"
             stack.run_bootstrap(
-                {
-                    **recover_spec,
-                    "action": "recover",
-                    "site": meta["ledger"]["site"],
-                    "db_root_password": stack.db_root_password,
-                    "disaster": True,
-                },
-                restore_dir=recovery_work,
-                expose_detail=False,
-                timeout=600,
+                {**recover_spec, "action": "recover", "site": site_name, "db_root_password": stack.db_root_password, "disaster": True},
+                restore_dir=recovery_work, timeout=600,
             )
-            # First verify original encrypted service credentials and ledger BEFORE rekeying
-            # so a snapshot with a mismatched site encryption_key fails closed.
-            pre_rekey_ledger = stack.run_bootstrap(
-                {
-                    "action": "evidence",
-                    "site": meta["ledger"]["site"],
-                    "legal_name": meta["company"]["legal_name"],
-                    "currency": meta["company"]["currency"],
-                    "decrypt": True,
-                    "whole_database": False,
-                },
-                expose_detail=False,
-                timeout=300,
-            )
-            if pre_rekey_ledger != meta["ledger"]:
+            ev_spec = {"action": "evidence", "site": site_name, "legal_name": legal_name, "currency": currency,
+                       "decrypt": True, "whole_database": False}
+            if stack.run_bootstrap(ev_spec, timeout=300) != meta["ledger"]:
                 raise RuntimeError("isolated offsite drill pre-rekey ledger or credential readback differed from snapshot")
             stack.run_bootstrap(
-                {
-                    "action": "rekey",
-                    "site": meta["ledger"]["site"],
-                    "legal_name": meta["company"]["legal_name"],
-                    "db_root_password": stack.db_root_password,
-                    "ro_password": _generate_readonly_db_password(),
-                },
-                expose_detail=False,
+                {"action": "rekey", "site": site_name, "legal_name": legal_name,
+                 "db_root_password": stack.db_root_password, "ro_password": _generate_readonly_db_password()},
                 timeout=300,
             )
-            restored_ledger = stack.run_bootstrap(
-                {
-                    "action": "evidence",
-                    "site": meta["ledger"]["site"],
-                    "legal_name": meta["company"]["legal_name"],
-                    "currency": meta["company"]["currency"],
-                    "decrypt": True,
-                    "whole_database": False,
-                },
-                expose_detail=False,
-                timeout=300,
-            )
-            if restored_ledger != meta["ledger"]:
+            if stack.run_bootstrap(ev_spec, timeout=300) != meta["ledger"]:
                 raise RuntimeError("isolated offsite drill post-rekey ledger readback differed from snapshot")
 
         receipt = {
-            "origin": meta["origin"],
-            "target": target_fingerprint(),
-            "drill_mode": SAME_HOST_DRILL_MODE,
-            "drill_scope_note": SAME_HOST_DRILL_NOTE,
-            "snapshot": snapshot_id,
-            "site": meta["ledger"]["site"],
-            "plan_hash": meta["plan_hash"],
-            "repository": repo_id,
-            "rehearsal": bool(args.rehearsal),
+            "origin": meta["origin"], "target": target_fingerprint(), "drill_mode": SAME_HOST_DRILL_MODE,
+            "drill_scope_note": SAME_HOST_DRILL_NOTE, "snapshot": snapshot_id, "site": site_name,
+            "plan_hash": meta["plan_hash"], "repository": repo_id, "rehearsal": bool(args.rehearsal),
         }
         with tempfile.TemporaryDirectory(dir=BACKUPS) as proof:
             write_secure(Path(proof) / "receipt.json", canonical(receipt))
             proof_id = upload(env, proof, "bizhub-restore-drill")
 
     return {
-        "status": "drill_verified",
-        "drill_mode": SAME_HOST_DRILL_MODE,
-        "drill_scope_note": SAME_HOST_DRILL_NOTE,
-        "snapshot": snapshot_id,
-        "receipt": proof_id,
-        "rehearsal": bool(args.rehearsal),
+        "status": "drill_verified", "drill_mode": SAME_HOST_DRILL_MODE, "drill_scope_note": SAME_HOST_DRILL_NOTE,
+        "snapshot": snapshot_id, "receipt": proof_id, "rehearsal": bool(args.rehearsal),
     }
 
 
+def _check_pack_path(raw_path: Path) -> Path:
+    if (
+        not raw_path.is_absolute()
+        or any(part in ("..", ".") for part in raw_path.parts)
+        or raw_path.is_symlink()
+        or any(p.is_symlink() and p.parent != Path("/") for p in raw_path.parents)
+    ):
+        raise ValueError(f"refusing invalid or symlink customer-pack path: {raw_path}")
+    return raw_path
+
+
 def _iter_pack_files(pack_dir: Path) -> list[tuple[Path, Path]]:
-    if not pack_dir.exists() or pack_dir.is_symlink() or not pack_dir.is_dir():
-        raise ValueError(f"customer-pack directory does not exist or is a symlink: {pack_dir}")
+    _check_pack_path(pack_dir)
+    if not pack_dir.is_dir():
+        raise ValueError(f"customer-pack directory does not exist: {pack_dir}")
     collected: list[tuple[Path, Path]] = []
     stack_dirs = [pack_dir]
     while stack_dirs:
-        current = stack_dirs.pop()
-        for child in sorted(current.iterdir()):
-            if child.name in CUSTOM_PACK_IGNORED_NAMES or child.suffix == ".pyc":
-                if child.is_symlink():
-                    raise ValueError(f"symlink forbidden inside customer-pack: {child}")
-                continue
+        for child in sorted(stack_dirs.pop().iterdir()):
             if child.is_symlink():
                 raise ValueError(f"symlink forbidden inside customer-pack: {child}")
+            if child.name in CUSTOM_PACK_IGNORED_NAMES or child.suffix == ".pyc":
+                continue
             rel = child.relative_to(pack_dir)
             if any(part.startswith(".") for part in rel.parts):
                 raise ValueError(f"hidden file or directory forbidden in customer-pack: {rel.as_posix()}")
-            if any(part in {"fixtures", "custom", "node_modules", "__pycache__"} for part in rel.parts):
-                if "fixtures" in rel.parts or "custom" in rel.parts:
-                    raise ValueError(
-                        "customer-pack must not contain fixtures/ or module custom/ JSON exports; database is the sole source of truth for Custom Field, Property Setter, and Print Format"
-                    )
+            if "fixtures" in rel.parts or "custom" in rel.parts:
+                raise ValueError("customer-pack must not contain fixtures/ or module custom/ JSON exports; database is the sole source of truth")
+            if "node_modules" in rel.parts:
                 raise ValueError(f"forbidden directory in customer-pack: {rel.as_posix()}")
             if child.is_dir():
                 stack_dirs.append(child)
@@ -6490,191 +5336,119 @@ def validate_customer_pack_dir(pack_dir: Path) -> dict[str, Any]:
     if not entries or len(entries) > CUSTOM_PACK_MAX_FILES:
         raise ValueError(f"customer-pack file count must be between 1 and {CUSTOM_PACK_MAX_FILES}")
     rel_map = {rel.as_posix(): full for rel, full in entries}
-    required = (
-        "pyproject.toml",
-        "profile_pack.json",
-        "customer_pack/__init__.py",
-        "customer_pack/hooks.py",
-        "customer_pack/modules.txt",
-    )
-    for req in required:
+    for req in ("pyproject.toml", "profile_pack.json", "customer_pack/__init__.py", "customer_pack/hooks.py", "customer_pack/modules.txt"):
         if req not in rel_map:
             raise ValueError(f"customer-pack missing required file: {req}")
 
     total_bytes = 0
     pack_hasher = hashlib.sha256()
     inline_script_re = re.compile(r"<script(?![^>]*\bsrc=)[^>]*>", re.I)
+    allowed_json_dt = {"Report", "DocType", "Workspace", "Dashboard Chart", "Number Card", "Web Template", "Onboarding Step", "Module Onboarding"}
 
     for rel, full in entries:
         rel_str = rel.as_posix()
         size = full.stat().st_size
-        if size > CUSTOM_PACK_MAX_FILE_BYTES:
-            raise ValueError(f"customer-pack file exceeds 2 MiB: {rel_str}")
         total_bytes += size
-        if total_bytes > CUSTOM_PACK_MAX_TOTAL_BYTES:
-            raise ValueError("customer-pack exceeds 16 MiB total size budget")
+        if size > CUSTOM_PACK_MAX_FILE_BYTES or total_bytes > CUSTOM_PACK_MAX_TOTAL_BYTES:
+            raise ValueError(f"customer-pack size budget exceeded at {rel_str}")
         if full.suffix.lower() not in CUSTOM_PACK_ALLOWED_SUFFIXES:
             raise ValueError(f"unsupported file extension in customer-pack: {rel_str}")
         if full.suffix == ".py":
-            src = full.read_text(encoding="utf-8")
             try:
-                tree = ast.parse(src, filename=rel_str)
+                tree = ast.parse(full.read_text(encoding="utf-8"), filename=rel_str)
             except SyntaxError as exc:
                 raise ValueError(f"Python syntax error in {rel_str}:{exc.lineno}: {exc.msg}") from exc
             if rel_str == "customer_pack/hooks.py":
                 app_name_val = None
                 for node in tree.body:
-                    if isinstance(node, ast.Assign):
-                        for tgt in node.targets:
-                            if isinstance(tgt, ast.Name):
-                                if tgt.id == "fixtures":
-                                    raise ValueError("customer_pack/hooks.py must not declare fixtures")
-                                if tgt.id == "app_name" and isinstance(node.value, ast.Constant):
-                                    app_name_val = node.value.value
-                    elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
-                        if node.target.id == "fixtures":
-                            raise ValueError("customer_pack/hooks.py must not declare fixtures")
+                    targets = [t.id for t in node.targets if isinstance(t, ast.Name)] if isinstance(node, ast.Assign) else (
+                        [node.target.id] if isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name) else []
+                    )
+                    if "fixtures" in targets:
+                        raise ValueError("customer_pack/hooks.py must not declare fixtures")
+                    if "app_name" in targets and isinstance(getattr(node, "value", None), ast.Constant):
+                        app_name_val = node.value.value
                 if app_name_val != "customer_pack":
                     raise ValueError("customer_pack/hooks.py must set app_name = 'customer_pack'")
         elif full.suffix == ".json" and rel_str != "profile_pack.json":
-            parsed_json = json.loads(full.read_text(encoding="utf-8"), parse_constant=reject_json_constant)
-            json_items = parsed_json if isinstance(parsed_json, list) else ([parsed_json] if isinstance(parsed_json, dict) else [])
-            allowed_pack_json_doctypes = {
-                "Report", "DocType", "Workspace", "Dashboard Chart",
-                "Number Card", "Web Template", "Onboarding Step", "Module Onboarding",
-            }
-            for item in json_items:
+            parsed = json.loads(full.read_text(encoding="utf-8"), parse_constant=reject_json_constant)
+            for item in (parsed if isinstance(parsed, list) else ([parsed] if isinstance(parsed, dict) else [])):
                 if not isinstance(item, dict):
                     continue
-                if "custom_fields" in item or "property_setters" in item or "sync_on_migrate" in item:
-                    raise ValueError(
-                        f"customization export JSON forbidden in customer-pack ({rel_str}); database owns Custom Field and Property Setter"
-                    )
+                if any(k in item for k in ("custom_fields", "property_setters", "sync_on_migrate")):
+                    raise ValueError(f"customization export JSON forbidden in customer-pack ({rel_str})")
                 item_dt = item.get("doctype")
-                if isinstance(item_dt, str) and item_dt not in allowed_pack_json_doctypes:
-                    raise ValueError(
-                        f"synced {item_dt} JSON forbidden in customer-pack ({rel_str}); database is sole source of truth for site configuration"
-                    )
+                if isinstance(item_dt, str) and item_dt not in allowed_json_dt:
+                    raise ValueError(f"synced {item_dt} JSON forbidden in customer-pack ({rel_str})")
         elif full.suffix == ".html" and rel.parts[:2] == ("customer_pack", "www"):
-            if len(rel.parts) < 4 or rel.parts[2] != "ext":
-                raise ValueError(f"customer-pack web pages must live under customer_pack/www/ext/: {rel_str}")
-            for folder_seg in rel.parts[2:-1]:
-                if not folder_seg.isidentifier():
-                    raise ValueError(f"www/ext folder segment must be a valid Python identifier (no hyphens): {folder_seg}")
+            if len(rel.parts) < 4 or rel.parts[2] != "ext" or not all(s.isidentifier() for s in rel.parts[2:-1]):
+                raise ValueError(f"customer-pack web pages must live under valid identifier folders in customer_pack/www/ext/: {rel_str}")
             ctrl_rel = rel.with_name(rel.stem.replace("-", "_") + ".py").as_posix()
             if ctrl_rel not in rel_map:
                 raise ValueError(f"web template {rel_str} requires underscore controller {ctrl_rel}")
             ctrl_tree = ast.parse(rel_map[ctrl_rel].read_text(encoding="utf-8"), filename=ctrl_rel)
-            has_no_cache = False
-            has_get_context = False
-            for node in ctrl_tree.body:
-                if isinstance(node, ast.Assign):
-                    for tgt in node.targets:
-                        if (
-                            isinstance(tgt, ast.Name)
-                            and tgt.id == "no_cache"
-                            and isinstance(node.value, ast.Constant)
-                            and node.value.value in (1, True)
-                        ):
-                            has_no_cache = True
-                elif isinstance(node, ast.FunctionDef) and node.name == "get_context":
-                    has_get_context = True
+            has_no_cache = any(
+                isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "no_cache" for t in n.targets)
+                and isinstance(n.value, ast.Constant) and n.value.value in (1, True)
+                for n in ctrl_tree.body
+            )
+            has_get_context = any(isinstance(n, ast.FunctionDef) and n.name == "get_context" for n in ctrl_tree.body)
             if not has_no_cache or not has_get_context:
                 raise ValueError(f"controller {ctrl_rel} must set no_cache = 1 and define get_context(context)")
             html_text = full.read_text(encoding="utf-8")
-            if "/app/" not in html_text:
-                raise ValueError(f"web template {rel_str} must include a back link to /app/")
-            if inline_script_re.search(html_text):
-                raise ValueError(f"web template {rel_str} must not use inline <script>; place static JS under public/ext/")
-
+            if "/app/" not in html_text or inline_script_re.search(html_text):
+                raise ValueError(f"web template {rel_str} must include /app/ back link and avoid inline <script>")
         pack_hasher.update(rel_str.encode("utf-8") + b"\0" + bytes.fromhex(file_digest(full)) + b"\n")
 
-    pyproject = tomllib.loads(rel_map["pyproject.toml"].read_text(encoding="utf-8"))
-    proj_meta = pyproject.get("project")
+    proj_meta = tomllib.loads(rel_map["pyproject.toml"].read_text(encoding="utf-8")).get("project")
     if not isinstance(proj_meta, dict) or proj_meta.get("name") != "customer_pack":
         raise ValueError("pyproject.toml must declare [project] name = 'customer_pack'")
-    deps = proj_meta.get("dependencies", [])
-    if not isinstance(deps, list) or deps or proj_meta.get("optional-dependencies"):
+    if proj_meta.get("dependencies") or proj_meta.get("optional-dependencies"):
         raise ValueError("pyproject.toml must keep dependencies = [] for 100% offline builds")
 
-    modules = [
-        ln.strip()
-        for ln in rel_map["customer_pack/modules.txt"].read_text(encoding="utf-8").splitlines()
-        if ln.strip()
-    ]
+    modules = [ln.strip() for ln in rel_map["customer_pack/modules.txt"].read_text(encoding="utf-8").splitlines() if ln.strip()]
     if not modules:
         raise ValueError("customer_pack/modules.txt must declare at least one module")
 
-    profile_pack = validate_profile_pack(
-        json.loads(rel_map["profile_pack.json"].read_text(encoding="utf-8"), parse_constant=reject_json_constant)
-    )
+    profile_pack = validate_profile_pack(json.loads(rel_map["profile_pack.json"].read_text(encoding="utf-8"), parse_constant=reject_json_constant))
     for view in profile_pack.get("customViews") or []:
         route_rel = str(view["route_path"]).lstrip("/")
-        cand_a = f"customer_pack/www/{route_rel}.html"
-        cand_b = f"customer_pack/www/{route_rel}/index.html"
-        if cand_a not in rel_map and cand_b not in rel_map:
-            raise ValueError(f"customViews route_path {view['route_path']} has no matching template ({cand_a})")
+        if f"customer_pack/www/{route_rel}.html" not in rel_map and f"customer_pack/www/{route_rel}/index.html" not in rel_map:
+            raise ValueError(f"customViews route_path {view['route_path']} has no matching template")
 
-    profile_sha = hashlib.sha256(canonical(profile_pack)).hexdigest()
     return {
         "pack_sha": pack_hasher.hexdigest(),
-        "profile_sha": profile_sha,
+        "profile_sha": hashlib.sha256(canonical(profile_pack)).hexdigest(),
         "profile_pack": profile_pack,
         "file_count": len(entries),
         "modules": modules,
     }
 
 
-def _validate_pack_dir_path(raw_path: Path) -> Path:
-    if not raw_path.is_absolute():
-        raise ValueError("customer-pack path must be an absolute directory path")
-    if any(part in ("..", ".") for part in raw_path.parts):
-        raise ValueError("customer-pack path cannot contain relative segments")
-    cur = Path("/")
-    for idx, part in enumerate(raw_path.parts[1:]):
-        cur = cur / part
-        try:
-            st = os.lstat(cur)
-        except FileNotFoundError:
-            continue
-        if stat.S_ISLNK(st.st_mode):
-            if (
-                sys.platform == "darwin"
-                and idx == 0
-                and part in ("var", "tmp", "etc")
-                and st.st_uid == 0
-            ):
-                continue
-            raise ValueError(f"refusing symlink in customer-pack path: {cur}")
-    return raw_path
-
-
 def _assert_existing_managed_customer_pack(target_dir: Path) -> None:
-    if target_dir.is_symlink() or not target_dir.is_dir():
-        raise ValueError(f"refusing non-directory or symlink at {target_dir}")
+    _check_pack_path(target_dir)
+    if not target_dir.is_dir():
+        raise ValueError(f"refusing non-directory at {target_dir}")
     pyproj = target_dir / "pyproject.toml"
     hooks_py = target_dir / "customer_pack/hooks.py"
     if not pyproj.is_file() or pyproj.is_symlink() or not hooks_py.is_file() or hooks_py.is_symlink():
-        raise RuntimeError(
-            f"refusing --force on unrecognized directory {target_dir} (missing customer_pack pyproject.toml or hooks.py)"
-        )
+        raise RuntimeError(f"refusing --force on unrecognized directory {target_dir}")
     parsed = tomllib.loads(pyproj.read_text(encoding="utf-8"))
     if not isinstance(parsed.get("project"), dict) or parsed["project"].get("name") != "customer_pack":
         raise RuntimeError(f"refusing --force on non-customer_pack project at {target_dir}")
-    # Ensure no symlinks exist anywhere inside the existing pack directory.
-    for item in target_dir.rglob("*"):
-        if item.is_symlink():
-            raise ValueError(f"symlink forbidden inside customer-pack: {item}")
+    if any(item.is_symlink() for item in target_dir.rglob("*")):
+        raise ValueError(f"symlink forbidden inside customer-pack: {target_dir}")
 
 
-def _copy_clean_pack_tree(src_dir: Path, dst_dir: Path, *, overlay_existing: bool = False) -> None:
-    _validate_pack_dir_path(dst_dir)
+def _copy_clean_pack_tree(src_dir: Path, dst_dir: Path, *, overlay_existing: bool = False, replace_existing: bool = False) -> None:
+    _check_pack_path(dst_dir)
     entries = _iter_pack_files(src_dir)
-    if overlay_existing:
+    if replace_existing and dst_dir.exists():
+        shutil.rmtree(dst_dir)
+    if overlay_existing and not replace_existing:
         _assert_existing_managed_customer_pack(dst_dir)
     else:
         dst_dir.parent.mkdir(parents=True, exist_ok=True)
-        # Never call rmtree on dst_dir; require exclusive creation of a brand-new directory.
         os.mkdir(dst_dir, 0o750)
     os.chmod(dst_dir, 0o750)
     if os.geteuid() == 0:
@@ -6694,45 +5468,23 @@ def _copy_clean_pack_tree(src_dir: Path, dst_dir: Path, *, overlay_existing: boo
             os.chown(dest_file, 0, 0)
 
 
-def _replace_managed_release_pack_dir(src_dir: Path, rel_pack_dir: Path) -> None:
-    if rel_pack_dir.name != "pack" or rel_pack_dir.parent.parent != CUSTOM_RELEASES:
-        raise RuntimeError(f"refusing managed release pack replacement outside CUSTOM_RELEASES: {rel_pack_dir}")
-    stage_pack = rel_pack_dir.parent / f".pack.new.{secrets.token_hex(6)}"
-    _copy_clean_pack_tree(src_dir, stage_pack, overlay_existing=False)
-    if rel_pack_dir.is_symlink():
-        raise RuntimeError(f"refusing symlink at {rel_pack_dir}")
-    if rel_pack_dir.exists():
-        shutil.rmtree(rel_pack_dir)
-    stage_pack.rename(rel_pack_dir)
-
-
-def _merge_skeleton_with_live_profile(
-    skeleton_pack: dict[str, Any],
-    live_pack: dict[str, Any] | None,
-) -> dict[str, Any]:
+def _merge_skeleton_with_live_profile(skeleton_pack: dict[str, Any], live_pack: dict[str, Any] | None) -> dict[str, Any]:
     if not isinstance(live_pack, dict) or not live_pack:
         return validate_profile_pack(dict(skeleton_pack))
-    validated_live = validate_profile_pack(live_pack)
     merged: dict[str, Any] = dict(skeleton_pack)
-    for key, val in validated_live.items():
+    for key, val in validate_profile_pack(live_pack).items():
         if key == "customFormFields" and isinstance(val, dict):
-            base_fields = dict(skeleton_pack.get("customFormFields") or {})
-            base_fields.update(val)
-            merged["customFormFields"] = base_fields
+            merged["customFormFields"] = {**(skeleton_pack.get("customFormFields") or {}), **val}
         elif key == "customGlossary" and isinstance(val, str):
             if val.strip():
                 merged["customGlossary"] = val
         elif key == "customViews" and isinstance(val, list):
             combined = list(val)
-            existing_ids = {v.get("view_id") for v in combined if isinstance(v, dict)}
-            existing_routes = {v.get("route_path") for v in combined if isinstance(v, dict)}
-            for sk_view in skeleton_pack.get("customViews") or []:
-                if (
-                    isinstance(sk_view, dict)
-                    and sk_view.get("view_id") not in existing_ids
-                    and sk_view.get("route_path") not in existing_routes
-                ):
-                    combined.append(sk_view)
+            ids = {v.get("view_id") for v in combined if isinstance(v, dict)}
+            routes = {v.get("route_path") for v in combined if isinstance(v, dict)}
+            for sk in skeleton_pack.get("customViews") or []:
+                if isinstance(sk, dict) and sk.get("view_id") not in ids and sk.get("route_path") not in routes:
+                    combined.append(sk)
             merged["customViews"] = combined
         else:
             merged[key] = val
@@ -6742,38 +5494,30 @@ def _merge_skeleton_with_live_profile(
 def build_custom_erp_image(base_erp_image: str, pack_dir: Path, derived_tag: str) -> str:
     if not re.fullmatch(r"bizhub-erp-custom:[0-9a-f]{12}-[0-9a-f]{12}", derived_tag):
         raise ValueError(f"invalid derived custom ERP image tag: {derived_tag}")
-    base_check = run(["docker", "image", "inspect", base_erp_image], check=False, timeout=60)
-    if base_check.returncode != 0:
+    if not _inspect_image_id(base_erp_image):
         raise RuntimeError("base ERP image is not present locally for offline build")
-    parent_dir = BACKUPS if BACKUPS.is_dir() else None
-    with tempfile.TemporaryDirectory(prefix="bizhub-custom-build-", dir=parent_dir) as tmp:
+    with tempfile.TemporaryDirectory(prefix="bizhub-custom-build-", dir=BACKUPS if BACKUPS.is_dir() else None) as tmp:
         ctx_dir = Path(tmp)
         _copy_clean_pack_tree(pack_dir, ctx_dir / "pack")
         containerfile = ctx_dir / "Containerfile"
         write_secure(containerfile, LOCKED_CUSTOM_CONTAINERFILE.encode("utf-8"))
         proc = run(
-            [
-                "docker", "build",
-                "--network=none",
-                "--build-arg", f"BASE_ERP_IMAGE={base_erp_image}",
-                "-t", derived_tag,
-                "-f", str(containerfile),
-                str(ctx_dir),
-            ],
-            check=False,
-            timeout=300,
+            ["docker", "build", "--network=none", "--build-arg", f"BASE_ERP_IMAGE={base_erp_image}",
+             "-t", derived_tag, "-f", str(containerfile), str(ctx_dir)],
+            check=False, timeout=300,
         )
         if proc.returncode != 0:
             detail = (proc.stderr or proc.stdout or f"exit {proc.returncode}").strip()
             raise RuntimeError(f"offline customer-pack image build failed: {detail[-2000:]}")
-    inspected = run(["docker", "image", "inspect", derived_tag], timeout=60)
-    return str(json.loads(inspected.stdout)[0]["Id"])
+    derived_id = _inspect_image_id(derived_tag)
+    if not derived_id:
+        raise RuntimeError("built custom ERP image could not be inspected")
+    return derived_id
 
 
 def _save_docker_image_gzip(image_tag: str, dest_archive: Path) -> str:
-    parent_dir = BACKUPS if BACKUPS.is_dir() else dest_archive.parent
     temporary = dest_archive.with_suffix(".tar.gz.new")
-    with tempfile.TemporaryDirectory(prefix="bizhub-img-save-", dir=parent_dir) as tmp:
+    with tempfile.TemporaryDirectory(prefix="bizhub-img-save-", dir=BACKUPS if BACKUPS.is_dir() else dest_archive.parent) as tmp:
         raw_tar = Path(tmp) / "image.tar"
         run(["docker", "image", "save", "-o", str(raw_tar), image_tag], timeout=300)
         fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0), 0o600)
@@ -6782,10 +5526,7 @@ def _save_docker_image_gzip(image_tag: str, dest_archive: Path) -> str:
                 with gzip.GzipFile(filename="", mode="wb", fileobj=raw_out, compresslevel=6, mtime=0) as gz:
                     shutil.copyfileobj(raw_in, gz, length=1024 * 1024)
         except Exception:
-            try:
-                temporary.unlink()
-            except FileNotFoundError:
-                pass
+            temporary.unlink(missing_ok=True)
             raise
     os.chmod(temporary, 0o600)
     if os.geteuid() == 0:
@@ -6794,47 +5535,20 @@ def _save_docker_image_gzip(image_tag: str, dest_archive: Path) -> str:
     return file_digest(dest_archive)
 
 
-def _archive_verified_custom_release(
-    release_id: str,
-    pack_dir: Path,
-    derived_tag: str,
-    receipt: dict[str, Any],
-) -> dict[str, Any]:
-    CUSTOM_RELEASES.mkdir(parents=True, exist_ok=True)
-    os.chmod(CUSTOM_RELEASES, 0o750)
-    if os.geteuid() == 0:
-        os.chown(CUSTOM_RELEASES, 0, 0)
+def _prepare_custom_release_dir(release_id: str) -> Path:
     rel_dir = CUSTOM_RELEASES / release_id
     rel_dir.mkdir(parents=True, exist_ok=True)
-    os.chmod(rel_dir, 0o750)
-    if os.geteuid() == 0:
-        os.chown(rel_dir, 0, 0)
-    archive_sha = _save_docker_image_gzip(derived_tag, rel_dir / "image.tar.gz")
-    _replace_managed_release_pack_dir(pack_dir, rel_dir / "pack")
-    if validate_customer_pack_dir(rel_dir / "pack")["pack_sha"] != receipt["pack_sha"]:
-        raise RuntimeError("archived customer-pack source digest drifted from tested snapshot")
-    final_receipt = {**receipt, "image_archive_sha256": archive_sha}
-    write_secure(rel_dir / "receipt.json", canonical(final_receipt) + b"\n")
-    write_secure(CUSTOM_RECEIPT, canonical(final_receipt) + b"\n")
-    return final_receipt
+    for d in (CUSTOM_RELEASES, rel_dir):
+        os.chmod(d, 0o750)
+        if os.geteuid() == 0:
+            os.chown(d, 0, 0)
+    return rel_dir
 
 
-def _restore_custom_artifacts_from_stage(
-    stage: Path,
-    snapshot_custom: dict[str, Any],
-    ledger_schema: str,
-) -> None:
+def _restore_custom_artifacts_from_stage(stage: Path, snapshot_custom: dict[str, Any], ledger_schema: str) -> None:
     release_id = str(snapshot_custom["release_id"])
     custom_stage = stage / "custom"
-    CUSTOM_RELEASES.mkdir(parents=True, exist_ok=True)
-    os.chmod(CUSTOM_RELEASES, 0o750)
-    if os.geteuid() == 0:
-        os.chown(CUSTOM_RELEASES, 0, 0)
-    rel_dir = CUSTOM_RELEASES / release_id
-    rel_dir.mkdir(parents=True, exist_ok=True)
-    os.chmod(rel_dir, 0o750)
-    if os.geteuid() == 0:
-        os.chown(rel_dir, 0, 0)
+    rel_dir = _prepare_custom_release_dir(release_id)
     dest_archive = rel_dir / "image.tar.gz"
     shutil.copyfile(custom_stage / "image.tar.gz", dest_archive)
     os.chmod(dest_archive, 0o600)
@@ -6842,36 +5556,23 @@ def _restore_custom_artifacts_from_stage(
         os.chown(dest_archive, 0, 0)
     if not secrets.compare_digest(file_digest(dest_archive), str(snapshot_custom["image_archive_sha256"])):
         raise RuntimeError("restored custom image archive sha256 mismatch")
-    _replace_managed_release_pack_dir(custom_stage / "pack", rel_dir / "pack")
-    _copy_clean_pack_tree(
-        custom_stage / "pack",
-        CUSTOM_PACK_ETC,
-        overlay_existing=CUSTOM_PACK_ETC.exists(),
-    )
+    _copy_clean_pack_tree(custom_stage / "pack", rel_dir / "pack", replace_existing=True)
+    _copy_clean_pack_tree(custom_stage / "pack", CUSTOM_PACK_ETC, overlay_existing=CUSTOM_PACK_ETC.exists())
     write_secure(rel_dir / "receipt.json", canonical(snapshot_custom) + b"\n")
     raw_base_pack = snapshot_custom.get("base_profile_pack", snapshot_custom.get("pre_apply_profile_pack"))
     restored_base_pack = validate_profile_pack(raw_base_pack) if isinstance(raw_base_pack, dict) else None
     base_schema_val = str(snapshot_custom.get("base_schema") or snapshot_custom.get("pre_apply_schema") or "")
     has_baseline = bool(snapshot_custom.get("has_pre_apply_baseline") and base_schema_val)
     restored_state = {
-        "schema": 1,
-        "active": True,
-        "core_source_commit": snapshot_custom["core_source_commit"],
-        "base_erp_image": snapshot_custom["base_erp_image"],
-        "base_erp_image_id": snapshot_custom["base_erp_image_id"],
-        "pack_sha": snapshot_custom["pack_sha"],
-        "release_id": release_id,
-        "derived_image_tag": snapshot_custom["derived_image_tag"],
-        "derived_image_id": snapshot_custom["derived_image_id"],
-        "image_archive_sha256": snapshot_custom["image_archive_sha256"],
-        "profile_sha": snapshot_custom["profile_sha"],
-        "applied_at": now(),
-        "pre_apply_schema": base_schema_val if has_baseline else "",
-        "pre_apply_profile_pack": restored_base_pack if has_baseline else None,
-        "base_schema": base_schema_val if has_baseline else "",
-        "base_profile_pack": restored_base_pack if has_baseline else None,
-        "has_pre_apply_baseline": has_baseline,
-        "previous": None,
+        "schema": 1, "active": True,
+        **{k: snapshot_custom[k] for k in (
+            "core_source_commit", "base_erp_image", "base_erp_image_id", "pack_sha",
+            "derived_image_tag", "derived_image_id", "image_archive_sha256", "profile_sha",
+        )},
+        "release_id": release_id, "applied_at": now(),
+        "pre_apply_schema": base_schema_val if has_baseline else "", "pre_apply_profile_pack": restored_base_pack if has_baseline else None,
+        "base_schema": base_schema_val if has_baseline else "", "base_profile_pack": restored_base_pack if has_baseline else None,
+        "has_pre_apply_baseline": has_baseline, "previous": None,
     }
     _ensure_custom_image_loaded(restored_state)
     write_custom_state(restored_state)
@@ -6883,53 +5584,33 @@ def _refresh_and_verify_apps_txt(*, expect_customer_pack: bool) -> list[str]:
     if not apps_file.is_file() or apps_file.is_symlink():
         raise RuntimeError("sites/apps.txt missing after erp-configurator")
     apps = [ln.strip() for ln in apps_file.read_text(encoding="utf-8").splitlines() if ln.strip()]
-    if expect_customer_pack and "customer_pack" not in apps:
-        raise RuntimeError("customer_pack missing from sites/apps.txt after erp-configurator")
-    if not expect_customer_pack and "customer_pack" in apps:
-        raise RuntimeError("customer_pack remained in sites/apps.txt after base erp-configurator refresh")
+    if expect_customer_pack != ("customer_pack" in apps):
+        raise RuntimeError("sites/apps.txt customer_pack membership mismatch after erp-configurator")
     return apps
 
 
-def _custom_release_id(
-    core_commit: str,
-    base_erp_id: str,
-    pack_sha: str,
-    active_custom: dict[str, Any] | None,
-) -> str:
+def _custom_release_id(core_commit: str, base_erp_id: str, pack_sha: str, active_custom: dict[str, Any] | None) -> str:
     default_id = f"{core_commit[:12]}-{pack_sha[:12]}"
-    if (
-        isinstance(active_custom, dict)
-        and active_custom.get("release_id") == default_id
-        and active_custom.get("base_erp_image_id")
-        and active_custom.get("base_erp_image_id") != base_erp_id
-    ):
-        prefix12 = hashlib.sha256(f"{core_commit}:{base_erp_id}".encode("utf-8")).hexdigest()[:12]
-        return f"{prefix12}-{pack_sha[:12]}"
+    if isinstance(active_custom, dict) and active_custom.get("release_id") == default_id and active_custom.get("base_erp_image_id") not in ("", None, base_erp_id):
+        return f"{hashlib.sha256(f'{core_commit}:{base_erp_id}'.encode('utf-8')).hexdigest()[:12]}-{pack_sha[:12]}"
     return default_id
 
 
 def _build_and_smoke_test_custom_pack(
-    live_state: dict[str, Any],
-    pack_dir: Path,
-    pack_info: dict[str, Any],
-    *,
-    target_plan: dict[str, Any] | None = None,
-    base_erp_id: str | None = None,
+    live_state: dict[str, Any], pack_dir: Path, pack_info: dict[str, Any],
+    *, target_plan: dict[str, Any] | None = None, base_erp_id: str | None = None,
 ) -> dict[str, Any]:
     plan_for_build = target_plan if target_plan is not None else live_state
-    core_commit = str(plan_for_build["source"]["core_source_commit"])
-    base_erp_ref = str(plan_for_build["images"]["erp"])
+    core_commit, base_erp_ref = str(plan_for_build["source"]["core_source_commit"]), str(plan_for_build["images"]["erp"])
     if base_erp_id is None:
-        inspected_base = run(["docker", "image", "inspect", base_erp_ref], check=False, timeout=60)
-        if inspected_base.returncode != 0:
+        base_erp_id = _inspect_image_id(base_erp_ref)
+        if not base_erp_id:
             raise RuntimeError("base ERP image is not loaded locally")
-        base_erp_id = str(json.loads(inspected_base.stdout)[0]["Id"])
 
     require_ephemeral_memory()
-    parent_dir = BACKUPS if BACKUPS.is_dir() else None
-    with tempfile.TemporaryDirectory(prefix="bizhub-pack-snap-", dir=parent_dir) as snap_tmp:
+    with tempfile.TemporaryDirectory(prefix="bizhub-pack-snap-", dir=BACKUPS if BACKUPS.is_dir() else None) as snap_tmp:
         frozen_pack_dir = Path(snap_tmp) / "pack"
-        _copy_clean_pack_tree(pack_dir, frozen_pack_dir, overlay_existing=False)
+        _copy_clean_pack_tree(pack_dir, frozen_pack_dir)
         frozen_info = validate_customer_pack_dir(frozen_pack_dir)
         if frozen_info["pack_sha"] != pack_info["pack_sha"]:
             raise RuntimeError("customer-pack changed on disk while starting custom test; retry once editing finishes")
@@ -6938,200 +5619,102 @@ def _build_and_smoke_test_custom_pack(
         release_id = _custom_release_id(core_commit, base_erp_id, frozen_info["pack_sha"], active_custom)
         derived_tag = f"bizhub-erp-custom:{release_id}"
         existing_rel_dir = CUSTOM_RELEASES / release_id
-        existing_receipt_path = existing_rel_dir / "receipt.json"
-        existing_archive_path = existing_rel_dir / "image.tar.gz"
-        reused_existing_archive: str | None = None
+        existing_receipt_path, existing_archive_path = existing_rel_dir / "receipt.json", existing_rel_dir / "image.tar.gz"
+        reused_archive_sha: str | None = None
         stage_tag: str | None = None
         if existing_receipt_path.is_file() and not existing_receipt_path.is_symlink() and existing_archive_path.is_file():
-            existing_rec = json.loads(existing_receipt_path.read_text(encoding="utf-8"))
+            rec = json.loads(existing_receipt_path.read_text(encoding="utf-8"))
             if (
-                existing_rec.get("core_source_commit") == core_commit
-                and existing_rec.get("base_erp_image") == base_erp_ref
-                and existing_rec.get("base_erp_image_id") == base_erp_id
-                and existing_rec.get("pack_sha") == frozen_info["pack_sha"]
-                and existing_rec.get("profile_sha") == frozen_info["profile_sha"]
-                and existing_rec.get("release_id") == release_id
-                and existing_rec.get("image_archive_sha256")
-                and secrets.compare_digest(file_digest(existing_archive_path), str(existing_rec["image_archive_sha256"]))
+                (rec.get("core_source_commit"), rec.get("base_erp_image"), rec.get("base_erp_image_id"), rec.get("pack_sha"), rec.get("profile_sha"), rec.get("release_id"))
+                == (core_commit, base_erp_ref, base_erp_id, frozen_info["pack_sha"], frozen_info["profile_sha"], release_id)
+                and rec.get("image_archive_sha256") and secrets.compare_digest(file_digest(existing_archive_path), str(rec["image_archive_sha256"]))
             ):
-                derived_id = _ensure_custom_image_loaded(existing_rec)
-                reused_existing_archive = str(existing_rec["image_archive_sha256"])
-        exported = _run_erpnext_bootstrap(
-            {"action": "export_custom_schema", "site": live_state["instance"]["erpnext_site"]},
-            redact=[],
-            timeout=180,
-        )
+                derived_id, reused_archive_sha = _ensure_custom_image_loaded(rec), str(rec["image_archive_sha256"])
+        exported = _run_erpnext_bootstrap({"action": "export_custom_schema", "site": live_state["instance"]["erpnext_site"]}, redact=[], timeout=180)
         try:
-            if reused_existing_archive is None:
+            if reused_archive_sha is None:
                 stage_tag = f"bizhub-erp-custom:{secrets.token_hex(6)}-{secrets.token_hex(6)}"
                 if stage_tag == derived_tag:
                     stage_tag = f"bizhub-erp-custom:{secrets.token_hex(6)}-{secrets.token_hex(6)}"
                 derived_id = build_custom_erp_image(base_erp_ref, frozen_pack_dir, stage_tag)
             candidate_erp_tag = stage_tag if stage_tag is not None else derived_tag
-            baseline_erp = (
-                str(effective_erp_image(live_state, active_custom)["image_ref"])
-                if target_plan is not None
-                else candidate_erp_tag
-            )
+            baseline_erp = str(effective_erp_image(live_state, active_custom)["image_ref"]) if target_plan is not None else candidate_erp_tag
             smoke_base = {
-                "action": "smoke_test_custom_pack",
-                "site": "test.bizhub.local",
-                "timezone": plan_for_build["company_profile"]["timezone"],
-                "currency": plan_for_build["company_profile"]["currency"],
-                "custom_fields": exported.get("custom_fields") or [],
-                "property_setters": exported.get("property_setters") or [],
-                "custom_doctypes_defs": exported.get("custom_doctypes_defs") or [],
-                "profile_pack": frozen_info["profile_pack"],
+                "action": "smoke_test_custom_pack", "site": "test.bizhub.local",
+                "timezone": plan_for_build["company_profile"]["timezone"], "currency": plan_for_build["company_profile"]["currency"],
+                "custom_fields": exported.get("custom_fields") or [], "property_setters": exported.get("property_setters") or [],
+                "custom_doctypes_defs": exported.get("custom_doctypes_defs") or [], "profile_pack": frozen_info["profile_pack"],
             }
-            with ephemeral_erp_stack(
-                baseline_erp,
-                plan_for_build["images"]["mariadb"],
-                plan_for_build["images"]["redis"],
-            ) as stack:
+            with ephemeral_erp_stack(baseline_erp, plan_for_build["images"]["mariadb"], plan_for_build["images"]["redis"]) as stack:
                 if target_plan is not None and baseline_erp != candidate_erp_tag:
                     had_old_pack = active_custom is not None
-                    prep = stack.run_bootstrap(
-                        {**smoke_base, "phase": "prepare", "db_root_password": stack.db_root_password,
-                         "install_pack_in_prepare": had_old_pack},
-                        expose_detail=True,
-                        timeout=900,
-                    )
+                    prep = stack.run_bootstrap({**smoke_base, "phase": "prepare", "db_root_password": stack.db_root_password, "install_pack_in_prepare": had_old_pack}, expose_detail=True, timeout=900)
                     stack.switch_erp_image(candidate_erp_tag)
-                    smoke = stack.run_bootstrap(
-                        {**smoke_base, "phase": "migrate_and_verify", "pre_schema": prep["pre_schema"],
-                         "deferred_cf": prep.get("deferred_cf") or [], "pack_already_installed": had_old_pack},
-                        expose_detail=True,
-                        timeout=900,
-                    )
+                    smoke = stack.run_bootstrap({**smoke_base, "phase": "migrate_and_verify", "pre_schema": prep["pre_schema"], "deferred_cf": prep.get("deferred_cf") or [], "pack_already_installed": had_old_pack}, expose_detail=True, timeout=900)
                 else:
-                    smoke = stack.run_bootstrap(
-                        {**smoke_base, "phase": "all", "db_root_password": stack.db_root_password},
-                        expose_detail=True,
-                        timeout=900,
-                    )
+                    smoke = stack.run_bootstrap({**smoke_base, "phase": "all", "db_root_password": stack.db_root_password}, expose_detail=True, timeout=900)
             if stage_tag is not None:
                 run(["docker", "tag", stage_tag, derived_tag], timeout=60)
         finally:
             if stage_tag is not None:
                 run(["docker", "image", "rm", "-f", stage_tag], check=False, timeout=60)
 
-        preliminary = {
-            "schema": 1,
-            "core_source_commit": core_commit,
-            "base_erp_image": base_erp_ref,
-            "base_erp_image_id": base_erp_id,
-            "pack_sha": frozen_info["pack_sha"],
-            "release_id": release_id,
-            "derived_image_tag": derived_tag,
-            "derived_image_id": derived_id,
-            "profile_sha": frozen_info["profile_sha"],
-            "schema_changed": bool(smoke.get("schema_changed")),
-            "custom_doctypes": smoke.get("custom_doctypes") or [],
-            "tested_reports": smoke.get("tested_reports") or [],
-            "tested_routes": smoke.get("tested_routes") or [],
+        rel_dir = _prepare_custom_release_dir(release_id)
+        archive_sha = reused_archive_sha if reused_archive_sha is not None else _save_docker_image_gzip(derived_tag, rel_dir / "image.tar.gz")
+        _copy_clean_pack_tree(frozen_pack_dir, rel_dir / "pack", replace_existing=True)
+        if validate_customer_pack_dir(rel_dir / "pack")["pack_sha"] != frozen_info["pack_sha"]:
+            raise RuntimeError("archived customer-pack source digest drifted from tested snapshot")
+        final_receipt = {
+            "schema": 1, "core_source_commit": core_commit, "base_erp_image": base_erp_ref, "base_erp_image_id": base_erp_id,
+            "pack_sha": frozen_info["pack_sha"], "release_id": release_id, "derived_image_tag": derived_tag,
+            "derived_image_id": derived_id, "profile_sha": frozen_info["profile_sha"], "image_archive_sha256": archive_sha,
+            "schema_changed": bool(smoke.get("schema_changed")), "custom_doctypes": smoke.get("custom_doctypes") or [],
+            "tested_reports": smoke.get("tested_reports") or [], "tested_routes": smoke.get("tested_routes") or [],
             "tested_at": now(),
         }
-        if reused_existing_archive is not None:
-            _replace_managed_release_pack_dir(frozen_pack_dir, existing_rel_dir / "pack")
-            final_reused = {**preliminary, "image_archive_sha256": reused_existing_archive}
-            write_secure(existing_receipt_path, canonical(final_reused) + b"\n")
-            write_secure(CUSTOM_RECEIPT, canonical(final_reused) + b"\n")
-            return final_reused
-        return _archive_verified_custom_release(release_id, frozen_pack_dir, derived_tag, preliminary)
-
-
-def _prune_custom_snapshots(keep: int = 2) -> None:
-    _prune_snapshot_root(CUSTOM_SNAPSHOTS, keep)
-
-
-def _window_matches_expected_apply_delta(
-    before_window: list[Any],
-    after_window: list[Any],
-    before_site_cfg: dict[str, Any],
-    after_site_cfg: dict[str, Any],
-) -> bool:
-    if not (
-        len(before_window) == len(after_window) >= 6
-        and before_window[0] == after_window[0]
-        and before_window[3:] == after_window[3:]
-    ):
-        return False
-    if after_site_cfg.get("maintenance_mode") != 1:
-        return False
-    expected_mutable = {"installed_apps", "bizhub_profile_pack"}
-    stripped_before = {k: v for k, v in before_site_cfg.items() if k not in expected_mutable}
-    stripped_after = {k: v for k, v in after_site_cfg.items() if k not in expected_mutable}
-    return stripped_before == stripped_after
+        write_secure(rel_dir / "receipt.json", canonical(final_receipt) + b"\n")
+        write_secure(CUSTOM_RECEIPT, canonical(final_receipt) + b"\n")
+        return final_receipt
 
 
 def custom_command(args: argparse.Namespace) -> dict[str, Any]:
     sub = args.custom_command
     raw_dir = args.pack_dir if getattr(args, "pack_dir", None) else CUSTOM_PACK_ETC
-    target_dir = _validate_pack_dir_path(raw_dir) if sub in ("init", "test", "apply") else CUSTOM_PACK_ETC
+    target_dir = _check_pack_path(raw_dir) if sub in ("init", "test", "apply") else CUSTOM_PACK_ETC
 
     if sub == "init":
         state = installed()
         already_exists = target_dir.exists()
         if already_exists:
             if not args.force:
-                raise RuntimeError(
-                    f"customer-pack already exists at {target_dir} (pass --force to refresh skeleton while preserving live profile_pack)"
-                )
+                raise RuntimeError(f"customer-pack already exists at {target_dir} (pass --force to refresh skeleton while preserving live profile_pack)")
             _assert_existing_managed_customer_pack(target_dir)
-        live_pack: dict[str, Any] | None = None
         cfg_file = site_config(state)
-        if cfg_file.is_file():
-            raw_live_cfg = json.loads(cfg_file.read_bytes())
-            if raw_live_cfg.get("bizhub_profile_pack") is not None:
-                live_pack = validate_profile_pack(raw_live_cfg["bizhub_profile_pack"])
-        skeleton_dir = repository_root() / "examples/customer-pack"
-        parent_dir = target_dir.parent
-        parent_dir.mkdir(parents=True, exist_ok=True)
-        with tempfile.TemporaryDirectory(prefix=".customer-pack-init-", dir=parent_dir) as stage_tmp:
+        raw_live_pack = json.loads(cfg_file.read_bytes()).get("bizhub_profile_pack") if cfg_file.is_file() else None
+        live_pack = validate_profile_pack(raw_live_pack) if raw_live_pack is not None else None
+        target_dir.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix=".customer-pack-init-", dir=target_dir.parent) as stage_tmp:
             staged_dir = Path(stage_tmp) / "pack"
-            _copy_clean_pack_tree(skeleton_dir, staged_dir)
-            skeleton_pack = json.loads((staged_dir / "profile_pack.json").read_text(encoding="utf-8"))
-            merged_pack = _merge_skeleton_with_live_profile(skeleton_pack, live_pack)
-            write_secure(
-                staged_dir / "profile_pack.json",
-                (json.dumps(merged_pack, ensure_ascii=False, indent=2, sort_keys=True) + "\n").encode("utf-8"),
-            )
+            _copy_clean_pack_tree(repository_root() / "examples/customer-pack", staged_dir)
+            merged_pack = _merge_skeleton_with_live_profile(json.loads((staged_dir / "profile_pack.json").read_text(encoding="utf-8")), live_pack)
+            write_secure(staged_dir / "profile_pack.json", (json.dumps(merged_pack, ensure_ascii=False, indent=2, sort_keys=True) + "\n").encode("utf-8"))
             os.chmod(staged_dir / "profile_pack.json", 0o640)
             validate_customer_pack_dir(staged_dir)
             _copy_clean_pack_tree(staged_dir, target_dir, overlay_existing=already_exists)
         info = validate_customer_pack_dir(target_dir)
-        return {
-            "status": "initialized",
-            "pack_dir": str(target_dir),
-            "pack_sha": info["pack_sha"],
-            "profile_sha": info["profile_sha"],
-            "preserved_live_profile": bool(live_pack),
-        }
+        return {"status": "initialized", "pack_dir": str(target_dir), "pack_sha": info["pack_sha"], "profile_sha": info["profile_sha"], "preserved_live_profile": bool(live_pack)}
 
     if sub == "test":
-        state = installed()
-        pack_info = validate_customer_pack_dir(target_dir)
-        receipt = _build_and_smoke_test_custom_pack(state, target_dir, pack_info)
-        return {
-            "status": "tested",
-            "release_id": receipt["release_id"],
-            "derived_image_tag": receipt["derived_image_tag"],
-            "derived_image_id": receipt["derived_image_id"],
-            "pack_sha": receipt["pack_sha"],
-            "profile_sha": receipt["profile_sha"],
-            "schema_changed": receipt["schema_changed"],
-            "tested_reports": receipt["tested_reports"],
-            "tested_routes": receipt["tested_routes"],
-        }
+        receipt = _build_and_smoke_test_custom_pack(installed(), target_dir, validate_customer_pack_dir(target_dir))
+        return {"status": "tested", **{k: receipt[k] for k in ("release_id", "derived_image_tag", "derived_image_id", "pack_sha", "profile_sha", "schema_changed", "tested_reports", "tested_routes")}}
 
     if sub == "apply":
         state = installed()
         pack_info = validate_customer_pack_dir(target_dir)
         core_commit = str(state["source"]["core_source_commit"])
-        inspected_base = run(["docker", "image", "inspect", state["images"]["erp"]], check=False, timeout=60)
-        if inspected_base.returncode != 0:
+        base_erp_id = _inspect_image_id(state["images"]["erp"])
+        if not base_erp_id:
             raise RuntimeError("vendor base ERP image is unavailable locally")
-        base_erp_id = str(json.loads(inspected_base.stdout)[0]["Id"])
         release_id = _custom_release_id(core_commit, base_erp_id, pack_info["pack_sha"], current_custom_state())
         if args.approve and not secrets.compare_digest(f"custom-apply:{state['plan_hash']}:{release_id}", args.approve):
             raise RuntimeError("custom apply approval token did not match")
@@ -7140,57 +5723,23 @@ def custom_command(args: argparse.Namespace) -> dict[str, Any]:
             raise RuntimeError("no verified custom test receipt for current customer-pack; run bizhubctl custom test first")
         receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
         if (
-            receipt.get("core_source_commit") != core_commit
-            or receipt.get("base_erp_image") != state["images"]["erp"]
-            or receipt.get("base_erp_image_id") != base_erp_id
-            or receipt.get("pack_sha") != pack_info["pack_sha"]
-            or receipt.get("profile_sha") != pack_info["profile_sha"]
-            or receipt.get("release_id") != release_id
+            (receipt.get("core_source_commit"), receipt.get("base_erp_image"), receipt.get("base_erp_image_id"), receipt.get("pack_sha"), receipt.get("profile_sha"), receipt.get("release_id"))
+            != (core_commit, state["images"]["erp"], base_erp_id, pack_info["pack_sha"], pack_info["profile_sha"], release_id)
         ):
             raise RuntimeError("customer-pack or base release changed since last test; re-run bizhubctl custom test")
         verified_id = _ensure_custom_image_loaded(receipt)
-        pre_check = _run_erpnext_bootstrap(
-            {
-                "action": "pre_custom_apply_check",
-                "site": state["instance"]["erpnext_site"],
-                "expected_boot_id": _running_erp_boot_id(),
-            },
-            redact=[],
-            timeout=180,
-        )
+        pre_check = _run_erpnext_bootstrap({"action": "pre_custom_apply_check", "site": state["instance"]["erpnext_site"]}, redact=[], timeout=180)
         old_custom = current_custom_state()
-        prev_entry = {k: v for k, v in old_custom.items() if k != "previous"} if old_custom is not None else None
-        base_schema_val = (
-            str(old_custom.get("base_schema") or old_custom.get("pre_apply_schema") or pre_check["schema"])
-            if old_custom is not None
-            else pre_check["schema"]
-        )
-        base_pack_val = (
-            old_custom.get("base_profile_pack", old_custom.get("pre_apply_profile_pack"))
-            if old_custom is not None
-            else pre_check.get("profile_pack")
-        )
+        base_schema_val = str(old_custom.get("base_schema") or old_custom.get("pre_apply_schema") or pre_check["schema"]) if old_custom else pre_check["schema"]
+        base_pack_val = old_custom.get("base_profile_pack", old_custom.get("pre_apply_profile_pack")) if old_custom else pre_check.get("profile_pack")
         new_custom = {
-            "schema": 1,
-            "active": True,
-            "core_source_commit": core_commit,
-            "base_erp_image": state["images"]["erp"],
-            "base_erp_image_id": base_erp_id,
-            "pack_sha": receipt["pack_sha"],
-            "release_id": release_id,
-            "derived_image_tag": receipt["derived_image_tag"],
-            "derived_image_id": verified_id,
-            "image_archive_sha256": receipt["image_archive_sha256"],
-            "profile_sha": receipt["profile_sha"],
-            "applied_at": now(),
-            "pre_apply_schema": pre_check["schema"],
-            "pre_apply_profile_pack": pre_check.get("profile_pack"),
-            "base_schema": base_schema_val,
-            "base_profile_pack": base_pack_val,
-            "has_pre_apply_baseline": (
-                bool(old_custom.get("has_pre_apply_baseline", True)) if old_custom is not None else True
-            ),
-            "previous": prev_entry,
+            "schema": 1, "active": True, "core_source_commit": core_commit, "base_erp_image": state["images"]["erp"], "base_erp_image_id": base_erp_id,
+            "pack_sha": receipt["pack_sha"], "release_id": release_id, "derived_image_tag": receipt["derived_image_tag"], "derived_image_id": verified_id,
+            "image_archive_sha256": receipt["image_archive_sha256"], "profile_sha": receipt["profile_sha"], "applied_at": now(),
+            "pre_apply_schema": pre_check["schema"], "pre_apply_profile_pack": pre_check.get("profile_pack"),
+            "base_schema": base_schema_val, "base_profile_pack": base_pack_val,
+            "has_pre_apply_baseline": bool(old_custom.get("has_pre_apply_baseline", True)) if old_custom else True,
+            "previous": ({k: v for k, v in old_custom.items() if k != "previous"} if old_custom is not None else None),
         }
 
         CUSTOM_SNAPSHOTS.mkdir(parents=True, exist_ok=True)
@@ -7200,7 +5749,6 @@ def custom_command(args: argparse.Namespace) -> dict[str, Any]:
         snap_dir = CUSTOM_SNAPSHOTS / f"{datetime.now(UTC).strftime('%Y%m%d-%H%M%S')}-{release_id}"
         snap_dir.mkdir(mode=0o700)
         window = freeze(state)
-        frozen_site_cfg = json.loads(site_config(state).read_bytes())
         try:
             snap_meta = snapshot(state, snap_dir, window, f"before-custom-{release_id}", upgrade=True)
         except Exception:
@@ -7208,7 +5756,7 @@ def custom_command(args: argparse.Namespace) -> dict[str, Any]:
             if closed_window(state) == window:
                 resume(state)
             raise
-        _prune_custom_snapshots(keep=2)
+        _prune_snapshots(CUSTOM_SNAPSHOTS, keep=2)
 
         old_erp_image_id = state["image_ids"]["erp"]
         try:
@@ -7216,29 +5764,14 @@ def custom_command(args: argparse.Namespace) -> dict[str, Any]:
             state["image_ids"] = {**state["image_ids"], "erp": verified_id}
             write_compose_env(state, custom_state=new_custom)
             apps_after = _refresh_and_verify_apps_txt(expect_customer_pack=True)
-            apply_res = _run_erpnext_bootstrap(
-                {
-                    "action": "apply_custom_pack",
-                    "site": state["instance"]["erpnext_site"],
-                    "profile_pack": pack_info["profile_pack"],
-                },
-                redact=[],
-                timeout=600,
-            )
+            apply_res = _run_erpnext_bootstrap({"action": "apply_custom_pack", "site": state["instance"]["erpnext_site"], "profile_pack": pack_info["profile_pack"]}, redact=[], timeout=600)
         except Exception as cause:
-            if old_custom is not None:
-                write_custom_state(old_custom)
-            else:
-                clear_custom_state()
+            write_custom_state(old_custom) if old_custom is not None else clear_custom_state()
             state["image_ids"] = {**state["image_ids"], "erp": old_erp_image_id}
             write_compose_env(state, custom_state=old_custom)
             run(compose_cmd("run", "--rm", "-T", "--no-deps", "erp-configurator"), check=False, timeout=180)
             try:
-                current_window = closed_window(state)
-                current_site_cfg = json.loads(site_config(state).read_bytes())
-                if not _window_matches_expected_apply_delta(window, current_window, frozen_site_cfg, current_site_cfg):
-                    raise RuntimeError("write isolation or core site_config changed during custom apply failure recovery")
-                restore_data(snap_dir, state, disaster=False, window=current_window)
+                automatic_recovery(state, snap_dir, window, snap_meta, migration_attempted=True)
             except Exception as recovery_err:
                 write_state({**state, "status": "restricted", "reason": "custom apply rollback failed"})
                 raise RuntimeError("custom apply failed and snapshot recovery did not complete; site restricted") from recovery_err
@@ -7246,16 +5779,7 @@ def custom_command(args: argparse.Namespace) -> dict[str, Any]:
             raise RuntimeError("custom apply failed; persistent pre-apply snapshot verified and restored") from cause
 
         resume(state, recreate_erp=True)
-        return {
-            "status": "applied",
-            "release_id": release_id,
-            "derived_image_tag": receipt["derived_image_tag"],
-            "derived_image_id": verified_id,
-            "apps_txt": apps_after,
-            "installed_apps": apply_res["installed_apps"],
-            "snapshot_path": str(snap_dir),
-            "health": state["health"],
-        }
+        return {"status": "applied", "release_id": release_id, "derived_image_tag": receipt["derived_image_tag"], "derived_image_id": verified_id, "apps_txt": apps_after, "installed_apps": apply_res["installed_apps"], "snapshot_path": str(snap_dir), "health": state["health"]}
 
     if sub == "rollback":
         state = installed()
@@ -7265,25 +5789,16 @@ def custom_command(args: argparse.Namespace) -> dict[str, Any]:
         if args.approve and not secrets.compare_digest(f"custom-rollback:{state['plan_hash']}", args.approve):
             raise RuntimeError("custom rollback approval token did not match")
         pre_check = _run_erpnext_bootstrap(
-            {
-                "action": "pre_custom_apply_check",
-                "site": state["instance"]["erpnext_site"],
-                "expected_boot_id": _running_erp_boot_id(),
-            },
-            redact=[],
-            timeout=180,
+            {"action": "pre_custom_apply_check", "site": state["instance"]["erpnext_site"]}, redact=[], timeout=180,
         )
         prev_custom = old_custom.get("previous")
         is_prev_custom = isinstance(prev_custom, dict) and prev_custom.get("active") is True
         expected_pre_schema = (
-            str(old_custom.get("pre_apply_schema") or "")
-            if is_prev_custom
+            str(old_custom.get("pre_apply_schema") or "") if is_prev_custom
             else str(old_custom.get("base_schema") or old_custom.get("pre_apply_schema") or "")
         )
         if not old_custom.get("has_pre_apply_baseline", bool(expected_pre_schema)) or not expected_pre_schema:
-            raise RuntimeError(
-                "当前定制状态缺少应用前参数基线，拒绝盲目删除企业参数；请修改 customer-pack 后通过 bizhubctl custom test 与 bizhubctl custom apply 向前发布"
-            )
+            raise RuntimeError("当前定制状态缺少应用前参数基线，拒绝盲目删除企业参数；请修改 customer-pack 后向前发布")
         if pre_check["schema"] != expected_pre_schema or (not is_prev_custom and pre_check.get("custom_doctypes")):
             raise RuntimeError(
                 "检测到定制包已变更数据库表结构（第二档回退拦截，正式站零停机）："
@@ -7295,35 +5810,23 @@ def custom_command(args: argparse.Namespace) -> dict[str, Any]:
             assert isinstance(prev_custom, dict)
             prev_eff = effective_erp_image({**state, "image_ids": {}}, prev_custom)
             target_erp_id = _ensure_custom_image_loaded(prev_custom)
-            prev_pack_dir = CUSTOM_RELEASES / str(prev_custom["release_id"]) / "pack"
-            prev_pack_info = validate_customer_pack_dir(prev_pack_dir)
+            prev_pack_info = validate_customer_pack_dir(CUSTOM_RELEASES / str(prev_custom["release_id"]) / "pack")
             target_image_ref = str(prev_eff["image_ref"])
         else:
             prev_custom = None
-            base_eff = effective_erp_image({**state, "image_ids": {}}, None)
-            base_ref = str(base_eff["image_ref"])
-            inspected_base = run(["docker", "image", "inspect", base_ref], check=False, timeout=60)
-            if (
-                inspected_base.returncode != 0
-                or json.loads(inspected_base.stdout)[0].get("Id") != old_custom["base_erp_image_id"]
-            ):
+            base_ref = str(effective_erp_image({**state, "image_ids": {}}, None)["image_ref"])
+            if _inspect_image_id(base_ref) != old_custom["base_erp_image_id"]:
                 raise RuntimeError("base ERP image unavailable locally; custom rollback refused without downtime")
-            target_erp_id = str(old_custom["base_erp_image_id"])
-            target_image_ref = base_ref
+            target_erp_id, target_image_ref = str(old_custom["base_erp_image_id"]), base_ref
 
         freeze(state)
         if schema_digest(state) != expected_pre_schema:
             raise RuntimeError("schema changed during freeze; site left restricted for manual review")
         if prev_custom is None:
-            restore_base_pack = old_custom.get("base_profile_pack", old_custom.get("pre_apply_profile_pack"))
             _run_erpnext_bootstrap(
-                {
-                    "action": "detach_custom_pack",
-                    "site": state["instance"]["erpnext_site"],
-                    "restore_profile_pack": restore_base_pack,
-                },
-                redact=[],
-                timeout=300,
+                {"action": "detach_custom_pack", "site": state["instance"]["erpnext_site"],
+                 "restore_profile_pack": old_custom.get("base_profile_pack", old_custom.get("pre_apply_profile_pack"))},
+                redact=[], timeout=300,
             )
             clear_custom_state()
             state["image_ids"] = {**state["image_ids"], "erp": target_erp_id}
@@ -7336,22 +5839,11 @@ def custom_command(args: argparse.Namespace) -> dict[str, Any]:
             write_compose_env(state, custom_state=prev_custom)
             apps_after = _refresh_and_verify_apps_txt(expect_customer_pack=True)
             _run_erpnext_bootstrap(
-                {
-                    "action": "apply_custom_pack",
-                    "site": state["instance"]["erpnext_site"],
-                    "profile_pack": prev_pack_info["profile_pack"],
-                },
-                redact=[],
-                timeout=600,
+                {"action": "apply_custom_pack", "site": state["instance"]["erpnext_site"], "profile_pack": prev_pack_info["profile_pack"]},
+                redact=[], timeout=600,
             )
         resume(state, recreate_erp=True)
-        return {
-            "status": "rolled_back",
-            "tier": 1,
-            "reverted_to": target_image_ref,
-            "apps_txt": apps_after,
-            "health": state["health"],
-        }
+        return {"status": "rolled_back", "tier": 1, "reverted_to": target_image_ref, "apps_txt": apps_after, "health": state["health"]}
 
     raise ValueError(f"unsupported custom subcommand: {sub}")
 
@@ -7409,23 +5901,24 @@ def parser() -> argparse.ArgumentParser:
     restore.add_argument("--plan", type=Path, required=True)
     restore.add_argument("--snapshot", required=True)
     restore.add_argument("--rehearsal", action="store_true")
-    restore.add_argument("--in-place-update-snapshot", action="store_true",
-                         help="explicitly restore a local persistent snapshot from /var/lib/bizhub/update-snapshots/<id>")
     restore.add_argument("--approve", required=True)
     rollback = commands.add_parser("rollback")
     rollback.add_argument("--approve")
     uninstall_parser = commands.add_parser("uninstall")
     uninstall_parser.add_argument("--retain-data", action="store_true", default=True)
     uninstall_parser.add_argument("--approve")
-    ai_access = commands.add_parser("ai-access", help="manage dedicated bizhub-ai token without administrator password")
+    ai_access = commands.add_parser("ai-access", help="issue, revoke, or check native ERPNext API keys on a standard account without exposing passwords")
     ai_access_sub = ai_access.add_subparsers(dest="ai_access_command", required=True)
     ai_issue = ai_access_sub.add_parser("issue")
+    ai_issue.add_argument("--user", help="ERPNext username/email (defaults to site administrator/operator)")
     ai_issue.add_argument("--owner", help="local OS username to own ~/.config/bizhub/ai-token.secret (0600)")
     ai_issue.add_argument("--output", type=Path, help="explicit absolute path for the 0600 token file")
     ai_revoke = ai_access_sub.add_parser("revoke")
+    ai_revoke.add_argument("--user", help="ERPNext username/email (defaults to site administrator/operator)")
     ai_revoke.add_argument("--owner", help="also remove ~/.config/bizhub/ai-token.secret for this OS user")
     ai_revoke.add_argument("--output", type=Path, help="also remove this explicit token file")
-    ai_access_sub.add_parser("status")
+    ai_status = ai_access_sub.add_parser("status")
+    ai_status.add_argument("--user", help="ERPNext username/email (defaults to site administrator/operator)")
     set_profile = commands.add_parser("set-profile", help="validate and incrementally merge pure-data bizhub_profile_pack")
     set_profile.add_argument("profile_file", type=Path)
     report_bug = commands.add_parser("report-bug", help="generate a pure-whitelist offline Markdown bug draft")

@@ -268,7 +268,7 @@ sudo ./bizhubctl status
 [桌面端说明](desktop/README.md) 和 [手机端内测指南](docs/mobile-internal-beta.md)。
 
 如需让 AI 助手通过 `bizhub-mcp` 只读体检系统，只配置两项：
-`BIZHUB_INSTANCE_URL` 和专用只读/维护令牌文件 `BIZHUB_AI_TOKEN_FILE`（权限 `0600`，由 `sudo ./bizhubctl ai-access issue` 或所有人在网页会话签发）；开启限时维护窗口后的定制配置与数据导入直连原生 `POST /api/v2/mcp`。任何密码或令牌都不要写进 MCP 参数、仓库、计划、日志或聊天。
+`BIZHUB_INSTANCE_URL` 和原生 API 令牌文件 `BIZHUB_AI_TOKEN_FILE`（权限 `0600`，由 `sudo ./bizhubctl ai-access issue` 或管理员在网页本人会话签发）；异地备份租约解锁后的定制配置与数据导入直连原生 `POST /api/v2/mcp`（老板/管理员用开发者/管理员账号拥有全权，员工用员工账号天然受岗位权限限制）。任何密码或令牌都不要写进 MCP 参数、仓库、计划、日志或聊天。
 
 ### 第 5 步：系统内五步开箱，然后录真实业务
 
