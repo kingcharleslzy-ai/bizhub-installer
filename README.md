@@ -159,7 +159,7 @@
 
 | 渠道 | 固定版本 | 身份 | 用途 |
 | --- | --- | --- | --- |
-| 正式通用版（推荐） | [`v0.9.0`](https://github.com/kingcharleslzy-ai/bizhub-bos/releases/tag/v0.9.0) | 解析并核验这个固定标签 | ERPNext + 通用 BOS + 预构建网页入口的一键整套，三件镜像按固定摘要增量拉取（通用底座 `c31d05aa252b`） |
+| 正式通用版（推荐） | [`v0.9.0`](https://github.com/kingcharleslzy-ai/bizhub-bos/releases/tag/v0.9.0) | 解析并核验这个固定标签 | ERPNext + 通用 BOS + 预构建网页入口的一键整套，三件镜像按固定摘要增量拉取（通用底座 `587126cbe974`） |
 | 上一正式版 | [`v0.8.0`](https://github.com/kingcharleslzy-ai/bizhub-bos/releases/tag/v0.8.0) | 解析并核验这个固定标签 | 上一正式通用版（通用底座 `360724781273`），供已装用户核验或回退对照 |
 | 旧稳定版 | [`v0.3.0`](https://github.com/kingcharleslzy-ai/bizhub-bos/releases/tag/v0.3.0) | `1782417f4b05bb8abf657066f217453410128b92` | 旧版单公司部署（早期内核，不含上文通用版能力） |
 | 旧预览版 | [`v0.8.0-preview.3`](https://github.com/kingcharleslzy-ai/bizhub-bos/releases/tag/v0.8.0-preview.3) | 解析并核验这个固定标签 | 通用版的早期预览（通用底座 `3b94d5fce13c`），仅供已装用户对照 |

@@ -19,16 +19,16 @@ delivery:
   customer_extension_guide: docs/customer-skill-extension.md
 
 container_images:
-  core_source_commit: c31d05aa252b38a819552b853087a8e57f455a93
+  core_source_commit: 587126cbe974cf59772efb293c0ae54701614139
   transport: registry
   manifest_path: install/manifest.json
-  manifest_sha256: bc3d476379cc3ada0be71af0739d38f6f28ed9160f2f572564c480efeaeb37ca
-  erp: ghcr.io/kingcharleslzy-ai/bizhub-erp@sha256:8a3c32c387933cc85bd43b411315ccbd4a8913c1eb311c8fff4eecdbe04994c0
-  erp_config_id: sha256:4284eb46b0794f56bf633d8dd5cf59e0ce6db9a8324ce57abd817ce37cfef491
-  runtime: ghcr.io/kingcharleslzy-ai/bizhub-generic-runtime@sha256:73d2c8261055bb50cf1aea5e2e0d24075294779535a40696b1b26370f0e90541
-  runtime_config_id: sha256:08201dc57238a16ed8245034de58f57a3586348ec75c0d4a7b0a6f3430728e7d
-  edge: ghcr.io/kingcharleslzy-ai/bizhub-generic-edge@sha256:c6a4e8b4a2312c3ecf3b73cfbddc668fc0bd535ee71917dec69c32ee729e5259
-  edge_config_id: sha256:9bc562f7c5c7408779118d12ab2515d1f466a67e3c962e55fd5e4466b90896cc
+  manifest_sha256: c807824126b4f171fe981b3a49a5578685ace98da6d39f4db1f0bb19ff9367be
+  erp: ghcr.io/kingcharleslzy-ai/bizhub-erp@sha256:ab9cc25d8d0d214576cf5882995df50270aeca57b6a546992856bd2acbc19855
+  erp_config_id: sha256:dd1aea6ea90960e7d014bd3f99d366f281969f047d36572ed41635f2dda7d1a2
+  runtime: ghcr.io/kingcharleslzy-ai/bizhub-generic-runtime@sha256:21183b6a422e01b4470008cf187068d5e22dcd683108a926ab145155257a212b
+  runtime_config_id: sha256:f75a9109fe335c4f4611d409dd78db029133f06709146f39604be36bfb485b32
+  edge: ghcr.io/kingcharleslzy-ai/bizhub-generic-edge@sha256:9438203e911e2513e23dfdb785617c8e8c9e3830973f93eaf33f9be7a33b7de4
+  edge_config_id: sha256:798b74ec7452549335e4e083fb9fc6b44dc54b0a254d3eeed1b25783c45d86b5
   mariadb: mariadb:11.8@sha256:f9c8e1499321d4fef75cd16828bfa6e64a108710ab50c27a27e27812f22afc24
   redis: redis:6.2-alpine@sha256:3f9c6e23ed6bea3b41d0ef709fc164c1a0b7c00d5a21a60e0e9c33ada5496881
 
