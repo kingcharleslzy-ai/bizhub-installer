@@ -1,0 +1,113 @@
+{
+  "honest_notice": "试用已将真机安全流程百倍加速预录",
+  "label": "虚构样本，不可报销",
+  "schema": "bizhub.sample-trial-customizations.v1",
+  "steps": [
+    {
+      "after": {
+        "overdue_days": 3,
+        "urgent_amount_cny": "5000.00"
+      },
+      "before": {
+        "overdue_days": 7,
+        "urgent_amount_cny": "10000.00"
+      },
+      "command": "把客户欠款逾期提醒从 7 天改成 3 天，超过 5,000 块标红置顶",
+      "kind": "config_rule",
+      "stage_id": "cust_rule_3d",
+      "target_route": "/rules"
+    },
+    {
+      "command": "给所有销售出库单加一个『质保到期日』和『安装师傅』，老周带队装的默认质保一年",
+      "doctype": "Sales Invoice",
+      "fields": [
+        {
+          "fieldname": "custom_warranty_expiry_date",
+          "fieldtype": "Date",
+          "label": "质保到期日",
+          "sample_value": "2027-04-13"
+        },
+        {
+          "fieldname": "custom_installer_name",
+          "fieldtype": "Data",
+          "label": "安装师傅",
+          "sample_value": "李工"
+        }
+      ],
+      "kind": "official_custom_field",
+      "sample_doc": "ACC-SINV-2026-00001",
+      "stage_id": "cust_fields_warranty"
+    },
+    {
+      "command": "我们有外协喷涂和组装，给我加一个『交期与委外看板』，把快到期还没齐套的客户单和压在外协厂没回来的货放一页盯紧",
+      "customer_orders": [
+        {
+          "alert_level": "临近交期差缺",
+          "customer": "样板门店乙",
+          "due_date": "2026-05-01",
+          "item": "C 套件",
+          "next_action": "催样板表面处理厂明日上午顺丰回厂 6 套外壳",
+          "order_no": "SO-QY-0002",
+          "ordered_qty": 10,
+          "ready_qty": 4,
+          "shortage_qty": 6,
+          "subcontract_batch": "SUB-202604-02"
+        },
+        {
+          "alert_level": "齐套已交待结尾款",
+          "customer": "样板门店甲",
+          "due_date": "2026-05-01",
+          "item": "C 套件",
+          "next_action": "已发 8 套退 2 套，尚欠尾款 39.00 元（按 3 天新规跟进）",
+          "order_no": "SO-QY-0001",
+          "ordered_qty": 8,
+          "ready_qty": 8,
+          "shortage_qty": 0,
+          "subcontract_batch": "SUB-202604-01"
+        }
+      ],
+      "kind": "private_extension_page_and_report",
+      "menu_group": "业务",
+      "menu_title": "交期与委外看板",
+      "metrics": {
+        "due_friday_orders": 2,
+        "subcontract_returned_qty": 14,
+        "subcontract_sent_qty": 20,
+        "subcontract_unreturned_qty": 6,
+        "urgent_red_orders": 1,
+        "urgent_red_qty": 10
+      },
+      "report_name": "Delivery Subcontract Board",
+      "route": "/ext/delivery-subcontract-board",
+      "stage_id": "cust_ext_board",
+      "subcontract_batches": [
+        {
+          "batch_no": "SUB-202604-02",
+          "item": "C 套件外壳",
+          "linked_order": "SO-QY-0002",
+          "process": "外壳喷砂氧化",
+          "promised_date": "2026-05-01",
+          "returned_qty": 14,
+          "sent_qty": 20,
+          "status": "待回厂 6 套",
+          "supplier": "样板表面处理厂",
+          "unreturned_qty": 6,
+          "waybill_no": "SF1002026042803"
+        },
+        {
+          "batch_no": "SUB-202604-01",
+          "item": "C 套件外壳",
+          "linked_order": "SO-QY-0001",
+          "process": "外壳阳极氧化",
+          "promised_date": "2026-04-11",
+          "returned_qty": 12,
+          "sent_qty": 12,
+          "status": "已全部收回",
+          "supplier": "样板表面处理厂",
+          "unreturned_qty": 0,
+          "waybill_no": "SF1002026041201"
+        }
+      ]
+    }
+  ]
+}

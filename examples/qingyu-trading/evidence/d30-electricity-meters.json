@@ -1,0 +1,44 @@
+{
+  "as_of": "2026-04-30",
+  "company": "青屿样板机电（虚构样本）",
+  "label": "虚构样本，不可报销",
+  "meters": [
+    {
+      "avg_daily_cost_cny": "86.00",
+      "balance_cny": "215.00",
+      "cross_check_note": "昨日用电较7日均值激增38%，与车间老周、装配小孙21:40晚班赶工打卡吻合；当前余额215.00元按日均86.00元测算不足3天，建议节前充值。",
+      "estimated_days_left": "2.50",
+      "location": "1号厂房轻组装与通电测试区",
+      "meter_id": "METER-QY-WS01",
+      "meter_name": "组装车间总表",
+      "status": "余额不足",
+      "surge_percent": 38,
+      "yesterday_cost_cny": "118.68",
+      "yesterday_date": "2026-04-29",
+      "yesterday_kwh": "134.80"
+    },
+    {
+      "avg_daily_cost_cny": "24.50",
+      "balance_cny": "640.00",
+      "cross_check_note": "办公与仓库照明日耗平稳，余额充足。",
+      "estimated_days_left": "26.12",
+      "location": "2楼办公室及原料成品仓照明",
+      "meter_id": "METER-QY-OF02",
+      "meter_name": "办公与仓库分表",
+      "status": "正常",
+      "surge_percent": 0,
+      "yesterday_cost_cny": "24.50",
+      "yesterday_date": "2026-04-29",
+      "yesterday_kwh": "27.60"
+    }
+  ],
+  "schema": "bizhub.sample-electricity.v1",
+  "summary": {
+    "low_balance_count": 1,
+    "meter_count": 2,
+    "month_total_cost": "2756.00",
+    "month_total_kwh": "3120.00",
+    "yesterday_total_cost": "143.18",
+    "yesterday_total_kwh": "162.40"
+  }
+}
