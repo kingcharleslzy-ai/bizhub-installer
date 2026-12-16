@@ -5585,7 +5585,11 @@ def custom_command(args: argparse.Namespace) -> dict[str, Any]:
         target_dir.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix=".customer-pack-init-", dir=target_dir.parent) as stage_tmp:
             staged_dir = Path(stage_tmp) / "pack"
-            _copy_clean_pack_tree(repository_root() / "examples/customer-pack", staged_dir)
+            if already_exists:
+                _copy_clean_pack_tree(target_dir, staged_dir)
+                _copy_clean_pack_tree(repository_root() / "examples/customer-pack", staged_dir, overlay_existing=True)
+            else:
+                _copy_clean_pack_tree(repository_root() / "examples/customer-pack", staged_dir)
             merged_pack = _merge_skeleton_with_live_profile(json.loads((staged_dir / "profile_pack.json").read_text(encoding="utf-8")), live_pack)
             write_secure(staged_dir / "profile_pack.json", (json.dumps(merged_pack, ensure_ascii=False, indent=2, sort_keys=True) + "\n").encode("utf-8"))
             os.chmod(staged_dir / "profile_pack.json", 0o640)
