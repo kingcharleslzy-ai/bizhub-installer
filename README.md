@@ -19,8 +19,8 @@
 | **AI 总管查账** | 直接问“这个月还欠供应商多少”“这 8 件怎么算出来的”；AI 总管只用只读账号查 ERPNext 单据和报表，边查边汇报，回答带来源，和页面上的数是同一份。 |
 | **进销存与财务底账** | 收货、发货、退货，库存分状态管理；数电票解析并与采购、销售单配对；银行、微信、支付宝三渠道对账；不装人事模块也能报销。 |
 | **电脑端、手机端、电视大屏** | 电脑网页版和桌面客户端；苹果 iOS 液态玻璃质感的手机端（另有 Android、HarmonyOS NEXT 内测）；电视大屏是只读看板，用专门的只读查看账号登录。 |
-| **开箱与搬老账** | 系统内五步开箱向导；老账按 ERPNext 官方模板导入六类主档与期初。 |
-| **升级、回退和灾备** | 升级保留现有账本，可回退到兼容的上一版程序；`restic` 加密异地备份，先在另一台干净机器上恢复演练通过，才开放正式录入。 |
+| **开箱与搬老账** | 开账页提供「AI 助手引导」「样板体验」「手工开账」三种入口；老账按 ERPNext 官方模板导入主档，期初库存与未结应收应付经唯一开账负责方核平入账。 |
+| **升级、回退和灾备** | 升级保留现有账本，可回退到兼容的上一版程序；必须配好真实 `restic` 加密异地备份，并通过恢复演练（支持第二台独立机器异机演练，或单机空闲内存达标时同机隔离演练）才开放正式录入。 |
 
 > [!NOTE]
 > 能力随固定版本逐步开放。某个固定版本到底带哪些能力，以该版本的
@@ -69,7 +69,7 @@
    不装 Node/Vite；仓库文件按 `install/CHECKSUMS.sha256` 核对。
 3. **最小权限**：AI 助手和读单、值班等工人各用各的只读或受限身份，不持有数据库管理员登录；
    应用端口只监听本机回环或你指定的内网地址，绝不直接暴露到公网。
-4. **灾备先验**：新装站点先配好加密异地备份，并在另一台干净机器上恢复演练通过，才解锁登录和录入。
+4. **灾备先验**：新装站点必须先配好真实异地加密备份，并通过恢复演练（推荐第二台独立干净机器异机演练；单机客户在空闲内存不少于 `2.5 GiB` 时也可跑同机隔离演练，整机故障接管仍需独立新机），才解锁登录和录入。
 
 ## 文档导航
 
@@ -149,8 +149,7 @@
 ## 从零到上线：五步
 
 各固定版本的命令和参数以该版本自带的说明和 `bizhubctl --help` 为准，
-不要从 `main` 借参数。下文“先完成异地备份和恢复演练，才解锁登录和录入”
-这一安全约定从下一个经核验的固定版本起生效，表中较早的固定版本不含它。
+不要从 `main` 借参数。
 
 ### 第 1 步：选定固定版本
 
@@ -210,10 +209,14 @@ codex plugin list --json
 `bizhub-core`。如果你的助手没有这些命令，就在它的插件目录里添加同一个钉住
 提交号的仓库来源。不要把文件复制进全局技能目录，也不要再注册第二个 MCP。
 
-**也可以自己用命令行装**：在目标机上取出同一个固定版本，通过你已批准的 SSH
-会话运行：
+**也可以自己用命令行装**：在目标机通过你已批准的 SSH 会话，从官方公开仓拉取固定标签并核对校验和清单（**注意**：GitHub 发布页的源码包 ZIP 不含 `.git` 提交、标签与官方仓来源元数据，仅供离线查阅代码，直接解压运行 `bizhubctl plan` 会被来源核验拦截）：
 
 ```bash
+git clone --branch v0.9.0 --depth 1 https://github.com/kingcharleslzy-ai/bizhub-bos.git
+cd bizhub-bos
+git tag --points-at HEAD
+python3 scripts/verify_checksums.py
+
 sudo ./bizhubctl preflight
 
 sudo ./bizhubctl plan \
@@ -246,14 +249,15 @@ sudo ./bizhubctl status
 
 ### 第 3 步：做异地备份和恢复演练
 
-新装好的站点处于**样板状态**：能打开页面、看运行状态，但登录、上传和业务录入
+新装好的站点处于**样板只读状态**：能打开页面、看运行状态，但登录、上传和业务录入
 都被锁住，要先完成两件事才解锁：
 
-1. 配好定时的 `restic` 加密异地备份（S3 HTTPS 或 SFTP，放在另一个故障域）；
-2. 在另一台干净、独立的机器上用最新备份做一次恢复演练，演练通过后在原机上
-   按计划校验码显式批准开放业务。
+1. 配好定时的真实 `restic` 加密异地备份（S3 HTTPS 或 SFTP，放在另一个独立故障域；本机目录或同机第二块硬盘不算异地备份）；
+2. 用最新异地备份完成一次恢复演练（二选一），拿到演练回执并确认定时备份已启用后，在正式机按计划校验码显式批准开放业务：
+   - **双机异机演练（高标推荐）**：在第二台干净、独立的机器上执行 `sudo ./bizhubctl restore ...` 完整还原对账；
+   - **单机同机隔离演练（单机便捷路径）**：暂未配备第二台服务器且当前空闲内存不少于 `2.5 GiB` 时，可在同机执行 `sudo ./bizhubctl verify-offsite-drill`，在零端口映射、零挂载正式卷的临时三容器内拉回异地快照还原核验（正式站不停机；该回执仅证明异地备份可拉回还原并用于日常解锁，真正的整机故障接管仍须在第二台独立机器上完成）。
 
-本机目录、第二块硬盘或演练快照都不能解锁正式使用。完整步骤见
+本地沙盒排练快照（`--rehearsal`）不能解锁正式使用。完整命令与边界见
 [运维手册](docs/operations.md)。
 
 ### 第 4 步：打开电脑端和手机端
@@ -269,17 +273,16 @@ sudo ./bizhubctl status
 如需让 AI 助手通过 `bizhub-mcp` 只读体检系统，只配置两项：
 `BIZHUB_INSTANCE_URL` 和原生 API 令牌文件 `BIZHUB_AI_TOKEN_FILE`（权限 `0600`，由 `sudo ./bizhubctl ai-access issue` 或管理员在网页本人会话签发）；异地备份租约解锁后的定制配置与数据导入直连原生 `POST /api/v2/mcp`（老板/管理员用开发者/管理员账号拥有全权，员工用员工账号天然受岗位权限限制）。任何密码或令牌都不要写进 MCP 参数、仓库、计划、日志或聊天。
 
-### 第 5 步：系统内五步开箱，然后录真实业务
+### 第 5 步：进入开账入口，然后录真实业务
 
-用管理员账号登录电脑网页版，按系统内“五步开箱”向导完成（具体步骤名称以系统内向导为准）：
+用管理员账号登录电脑网页版打开开账页（`/app/opening`），按页面真实按钮三选一推进：
 
-1. 核对公司主体、财年和会计科目；
-2. 按需填写大模型钥匙；
-3. 按需配置收件渠道（邮箱、企业微信、飞书、钉钉）；
-4. 选择新开账，或按官方模板导入六类主档和期初老账；
-5. 核对期初结果，确认无误后开始录入真实业务。
+1. **AI 助手引导**：按第 4 步签发原生账号钥匙并连接 `POST /api/v2/mcp`，由助手对照官方配置表调整公司与税率设置、经官方 `Data Import` 批量导入主档，并调用唯一期初开账负责方生成预览；
+2. **样板体验**：先载入虚构样板账体验单据追溯、待办协同与只读查账（真实开账前保持隔离，不混入正式账本）；
+3. **手工开账**：直接在网页里核对公司与科目设置，手工录入主档或上传期初库存、未结应收应付并查看借贷核平预览。
 
-所有正式写入都走“预览 → 你明确批准 → 写入 → 精确回读”。
+所有正式写入都走“预览 → 你明确批准 → 写入 → 精确回读”。详细步骤见
+[`bizhub-bootstrap` 开箱手册](plugins/bizhub-core/skills/bizhub-bootstrap/SKILL.md)。
 
 ## 安全边界
 
@@ -372,9 +375,14 @@ immutable public container images; the target never builds frontend code.
   `bizhub-core` plugin with one `bizhub-bootstrap` Skill and one `bizhub-mcp`;
   run preflight and plan; mutate only after the user approves the exact plan
   hash; the user types the administrator password in the target's TTY.
-- **Before real data**: configure scheduled encrypted offsite backup and pass
-  a restore drill on an independent host; then open `/app` (desktop web) or
-  `/app/mobile` (mobile web) and complete the in-app five-step onboarding.
+- **Before real data**: configure scheduled encrypted offsite backup (real
+  remote S3 HTTPS or SFTP fault domain) and pass a restore drill—either on a
+  second clean host (`bizhubctl restore`) or via an isolated same-host
+  three-container drill (`bizhubctl verify-offsite-drill`, requires at least
+  2.5 GiB available RAM; full host failover still requires a second host)—then
+  activate live mode, open `/app` (desktop web) or `/app/mobile` (mobile web),
+  and start opening books via AI assistant guidance, sample-pack trial, or
+  manual opening entry.
 - **Safety**: provenance grants no host authority. Never send passwords,
   private keys, tokens, cookies, customer exports or databases through chat.
   Never expose the application port publicly or bypass a failed gate.
