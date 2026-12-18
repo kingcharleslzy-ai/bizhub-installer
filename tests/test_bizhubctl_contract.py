@@ -1184,42 +1184,62 @@ def test_five_state_site_stage_and_native_account_passthrough(monkeypatch, tmp_p
         lambda p="": orig_path(str(p).replace("/run/bizhub", str(status_dir))) if str(p).startswith("/run/bizhub") else orig_path(p),
     )
 
-    # Missing status files -> fail closed to backup_lease_expired (never new_install).
-    assert access.public_backup_status()["site_stage"] == "backup_lease_expired"
+    # Missing status files -> fail closed to an unknown stage (never new_install).
+    assert access.public_backup_status()["site_stage"] == "unknown"
 
-    # 1) new_install
+    # 1) new_install: nothing opens before the explicit business approval.
     access_file.write_text(json.dumps({"expires": 0, "ever_live": False, "synthetic": True, "authority_epoch": 1}))
     backup_file.write_text(json.dumps({"status": "unverified", "recovery_point": None}))
     assert access.public_backup_status()["site_stage"] == "new_install"
+    assert access.has_access() is False and access.service_open() is False
 
-    # 2) backup_pending_drill
+    # 2) an offsite backup alone does not open business; drills are no longer a stage.
     now_iso = "2099-01-01T00:00:00+00:00"
     backup_file.write_text(json.dumps({"status": "ok", "recovery_point": now_iso, "rehearsal": False, "offsite_verified": False}))
-    assert access.public_backup_status()["site_stage"] == "backup_pending_drill"
+    assert access.public_backup_status()["site_stage"] == "new_install"
 
-    # 3) recovered_paused
+    # 3) recovered_paused: a paused disaster-recovery target also keeps intake and duty closed.
     backup_file.write_text(json.dumps({"status": "recovered_paused", "recovery_point": now_iso}))
-    assert access.public_backup_status()["site_stage"] == "recovered_paused"
+    access_file.write_text(json.dumps({"expires": 0}))
+    assert access.public_backup_status()["site_stage"] == "recovered_paused" and access.service_open() is False
 
-    # 4) live (72h lease = 259200s)
-    future_exp = access.datetime.fromisoformat(now_iso).timestamp() + 259200
-    access_file.write_text(json.dumps({"expires": future_exp, "ever_live": True, "authority_epoch": 1}))
-    backup_file.write_text(json.dumps({"status": "ok", "recovery_point": now_iso, "rehearsal": False, "offsite_verified": True}))
+    # 4) live, inside the 72h new-site grace: no offsite backup yet and still no alert.
+    t = access.time.time()
+    iso = lambda ts: access.datetime.fromtimestamp(ts, tz=access.datetime.fromisoformat(now_iso).tzinfo).isoformat()
+    access_file.write_text(json.dumps({"expires": 253402300799, "ever_live": True, "authority_epoch": 1}))
+    backup_file.write_text(json.dumps({"status": "unverified", "business_open": True, "grace_until": iso(t + 3600),
+                                       "local_backup": {"status": "ok", "last_ok_at": iso(t - 600)}}))
+    grace_status = access.public_backup_status()
+    assert grace_status["site_stage"] == "live" and grace_status["in_grace"] is True and grace_status["alerts"] == []
+    assert grace_status["local_backup"]["status"] == "ok" and grace_status["offsite_backup"]["status"] == "not_configured"
+    assert grace_status["restore_drill"]["status"] == "never" and grace_status["status"] == "unverified"
+
+    # 5) live with fresh local + offsite backups and a recorded drill: three facts shown separately, no alert.
+    backup_file.write_text(json.dumps({
+        "status": "ok", "recovery_point": iso(t - 3600), "rehearsal": False, "offsite_verified": True,
+        "grace_until": iso(t - 1), "local_backup": {"status": "ok", "last_ok_at": iso(t - 3600)},
+        "offsite_backup": {"status": "ok", "last_ok_at": iso(t - 3600)},
+        "restore_drill": {"status": "verified", "at": iso(t - 7200), "mode": "same_host_isolated"}}))
     live_status = access.public_backup_status()
     assert live_status["site_stage"] == "live" and live_status["offsite_verified"] is True and live_status["backup_overdue"] is False
+    assert live_status["restore_drill"]["status"] == "verified" and live_status["status"] == "ok"
 
-    # 4b) live >24h overdue warning (still within 72h lease -> stays live, marks warning)
-    overdue_ts = access.time.time() - 90000
-    overdue_iso = access.datetime.fromtimestamp(overdue_ts, tz=access.datetime.fromisoformat(now_iso).tzinfo).isoformat()
-    access_file.write_text(json.dumps({"expires": overdue_ts + 259200, "ever_live": True, "authority_epoch": 1}))
-    backup_file.write_text(json.dumps({"status": "ok", "recovery_point": overdue_iso, "rehearsal": False, "offsite_verified": True}))
-    warn_status = access.public_backup_status()
-    assert warn_status["site_stage"] == "live" and warn_status["backup_overdue"] is True and warn_status["status"] == "failed"
+    # 6) offsite silent for 72h after grace: red banner (status failed) and alert text, but writes stay open.
+    backup_file.write_text(json.dumps({
+        "status": "ok", "recovery_point": iso(t - 260000), "rehearsal": False, "offsite_verified": True,
+        "grace_until": iso(t - 1), "local_backup": {"status": "ok", "last_ok_at": iso(t - 3600)},
+        "offsite_backup": {"status": "failed", "last_ok_at": iso(t - 260000)}}))
+    overdue = access.public_backup_status()
+    assert overdue["site_stage"] == "live" and overdue["status"] == "failed" and overdue["backup_overdue"] is True
+    assert overdue["alerts"] == ["offsite_backup_overdue"] and "记账照常可用" in overdue["alert_message"]
+    assert overdue["offsite_verified"] is False and access.has_access() is True and access.service_open() is True
 
-    # 5) backup_lease_expired (>72h on ever_live site -> read_only_degraded=True)
+    # 7) a legacy live record whose old 72h lease ran out: intake and duty stay open even before the
+    #    upgrade republishes it, and the read-only degrade no longer exists.
     access_file.write_text(json.dumps({"expires": 100.0, "ever_live": True, "authority_epoch": 1}))
-    exp_status = access.public_backup_status()
-    assert exp_status["site_stage"] == "backup_lease_expired" and exp_status["read_only_degraded"] is True
+    assert access.service_open() is True
+    assert "read_only_degraded" not in overdue and not hasattr(access, "has_readonly_grace")
+    access_file.write_text(json.dumps({"expires": 253402300799, "ever_live": True, "authority_epoch": 1}))
 
     monkeypatch.setenv("ERPNEXT_COMPANY", "Example")
     users = {
@@ -1306,16 +1326,8 @@ def test_five_state_site_stage_and_native_account_passthrough(monkeypatch, tmp_p
             env["HTTP_X_FRAPPE_CSRF_TOKEN"] = csrf
         return access.ledger(env, None)
 
-    # Expired >72h lease on browser cookie session allows login/read RPCs (v1 & v2) and blocks cmd-override or write POSTs.
-    assert invoke("/api/v2/method/login", method="POST", user="owner@test", auth=False, csrf="") == (999, "passthrough")
-    assert invoke("/api/method/frappe.client.get_list", method="POST", user="owner@test", auth=False, csrf="") == (999, "passthrough")
-    with pytest.raises(PermissionError):
-        invoke("/api/method/frappe.client.get_list", method="POST", user="owner@test", auth=False, csrf="", form={"cmd": "frappe.client.insert"})
-    with pytest.raises(PermissionError):
-        invoke("/api/resource/Item", method="POST", user="owner@test", auth=False, csrf="")
-
-    # Cookie session for reserved service user must always fail closed, whereas human accounts pass through when lease is active.
-    access_file.write_text(json.dumps({"expires": access.time.time() + 259200, "ever_live": True, "authority_epoch": 1}))
+    # Cookie session for reserved service user must always fail closed, whereas human accounts pass through once business is open.
+    access_file.write_text(json.dumps({"expires": 253402300799, "ever_live": True, "authority_epoch": 1}))
     with pytest.raises(PermissionError):
         invoke("/api/resource/Item", method="POST", user="bizhub-readonly@test", auth=False, csrf="")
     assert invoke("/api/resource/Item", method="POST", user="owner@test", auth=False, csrf="") == (999, "passthrough")
@@ -1327,8 +1339,8 @@ def test_five_state_site_stage_and_native_account_passthrough(monkeypatch, tmp_p
     assert invoke("/api/v2/document/Item", method="POST", user="owner@test", auth=True, csrf="")[0] == 403
     assert invoke("/api/resource/Stock%20Ledger%20Entry", method="GET", user="owner@test", auth=True, csrf="")[0] == 200
 
-    # Active offsite backup lease: browser owner can issue native key; admin and staff tokens pass straight through to Frappe native permissions.
-    access_file.write_text(json.dumps({"expires": access.time.time() + 259200, "ever_live": True, "authority_epoch": 1}))
+    # Business opened by explicit approval: browser owner can issue native key; admin and staff tokens pass straight through to Frappe native permissions.
+    access_file.write_text(json.dumps({"expires": 253402300799, "ever_live": True, "authority_epoch": 1}))
     assert invoke("/api/method/bizhub_ai_access", auth=True)[0] == 403
     assert invoke("/api/method/bizhub_ai_access", csrf="wrong")[0] == 403
     assert invoke("/api/method/bizhub_ai_access", user="staff@test")[0] == 403
@@ -1342,13 +1354,10 @@ def test_five_state_site_stage_and_native_account_passthrough(monkeypatch, tmp_p
         assert invoke("/api/method/upload_file", method="POST", user=actor, auth=True, csrf="")[0] == 200
     assert invoke("/private/files/errored.csv", method="GET", user="owner@test", auth=True, csrf="") == (999, "passthrough")
 
-    # Expired 72h backup lease on ever_live site degrades to read-only: GET/read-RPCs pass, POST/PUT/DELETE writes fail closed 403.
-    access_file.write_text(json.dumps({"expires": 100.0, "ever_live": True, "authority_epoch": 1}))
-    assert invoke("/api/resource/Sales%20Invoice", method="GET", user="owner@test", auth=True, csrf="")[0] == 200
-    assert invoke("/api/method/frappe.desk.query_report.run", method="POST", user="owner@test", auth=True, csrf="")[0] == 200
-    assert invoke("/api/v2/mcp", user="owner@test", auth=True, csrf="", body={"method": "tools/call", "params": {"name": "get_document"}})[0] == 200
-    assert invoke("/api/v2/mcp", user="owner@test", auth=True, csrf="", body={"method": "tools/call", "params": {"name": "create_document"}})[0] == 403
+    # A maintenance freeze is the only thing that closes an opened site; the read-only lease degrade is gone.
+    access_file.write_text(json.dumps({"expires": 0, "ever_live": True, "frozen": True, "authority_epoch": 1}))
     assert invoke("/api/v2/document/Item", method="POST", user="owner@test", auth=True, csrf="")[0] == 403
+    assert access.service_open() is False
 
 
 def test_root_env_tightening_and_offline_bug_draft(monkeypatch, tmp_path):

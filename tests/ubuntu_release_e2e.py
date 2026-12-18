@@ -1510,7 +1510,9 @@ with sqlite3.connect(root/'supervisor_team.db') as db:
     saved = json.loads(run([str(args.repo / "bizhubctl"), "backup", "--rehearsal", "--label", "before-update"]).stdout)
     assert saved["status"] == "ok" and cli.installed()["mode"] == "sample"
     b_code, b_payload = cli.http_get_json(args.instance_url + "/backup-status.json")
-    assert b_code == 200 and b_payload.get("site_stage") == "backup_pending_drill", (b_code, b_payload)
+    # A backup never opens business: only the explicit approval does, and a rehearsal plan cannot be opened.
+    assert b_code == 200 and b_payload.get("site_stage") == "new_install", (b_code, b_payload)
+    assert b_payload["local_backup"]["status"] == "ok" and b_payload["alerts"] == [], b_payload
 
     same_host_drill = json.loads(
         run([str(args.repo / "bizhubctl"), "verify-offsite-drill", "--rehearsal"], cwd=args.repo).stdout

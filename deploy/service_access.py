@@ -1,4 +1,7 @@
-"""Scope machine credentials and offsite backup lease at the two HTTP entry points of the generic stack."""
+"""Scope machine credentials and business access at the two HTTP entry points of the generic stack.
+
+Business writes open once on explicit administrator approval. Backup age never blocks them (owner decision
+2026-12-18): a stale offsite backup raises a red banner and a duty-desk exception instead."""
 from datetime import datetime
 from html import unescape
 import hashlib
@@ -9,13 +12,14 @@ from pathlib import Path
 import re
 import secrets
 import time
-from urllib.parse import urlsplit
 
-BACKUP_LEASE_SECONDS = 259200
-BACKUP_WARN_SECONDS = 86400
+OFFSITE_ALERT_SECONDS = 259200  # 72h without a successful offsite upload
+LOCAL_ALERT_SECONDS = 172800  # two missed nightly local backups
+BACKUP_ALERT_TEXT = {
+    "offsite_backup_overdue": "异地备份已超过 72 小时没有成功（或还没配置）。记账照常可用，请尽快配好或修复异地备份",
+    "local_backup_overdue": "本机每晚备份最近没有成功，请在服务器运行 sudo ./bizhubctl backup 查看原因",
+}
 RESERVED_SERVICE_SLUGS = frozenset({"bizhub-readonly", "bizhub-task", "bizhub-ingress", "bizhub-direct", "bizhub-gateway"})
-READONLY_AUTH_METHODS = frozenset({"login", "logout"})
-READONLY_AUTH_PATHS = frozenset({"/api/auth/login", "/api/auth/logout"})
 READONLY_FRAPPE_METHODS = frozenset({
     "frappe.auth.get_logged_user", "frappe.client.get_list", "frappe.client.get_count", "frappe.client.get_value",
     "frappe.client.get", "frappe.client.get_single_value", "frappe.client.has_permission", "frappe.desk.query_report.run",
@@ -44,11 +48,6 @@ def _normalized_method(path: str) -> str | None:
         if clean.startswith(prefix):
             return clean.removeprefix(prefix)
     return None
-
-
-def _is_readonly_auth(path: str) -> bool:
-    clean = path.rstrip("/")
-    return clean in READONLY_AUTH_PATHS or _normalized_method(clean) in READONLY_AUTH_METHODS
 
 
 def _is_readonly_rpc_post(method: str, path: str) -> bool:
@@ -110,7 +109,8 @@ def _read_access_record():
         return None
 
 
-def has_access(*, synthetic_read=False, direct=False, expected_expiry=None):
+def has_access(*, synthetic_read=False, direct=False):
+    """Business access: opened by explicit approval (bizhubctl publishes a non-expiring live record)."""
     try:
         lease = _read_access_record()
         if not lease or lease.get("frozen") is True:
@@ -118,48 +118,76 @@ def has_access(*, synthetic_read=False, direct=False, expected_expiry=None):
         expires = lease["expires"]
         if type(expires) not in (float, int) or not math.isfinite(expires):
             return False
-        if expected_expiry is not None:
-            return expires == expected_expiry and time.time() < expires
         return time.time() < expires or (lease.get("synthetic") is True and (
             synthetic_read or (direct and lease.get("sample_direct") is True)))
     except (OSError, ValueError, KeyError, TypeError, OverflowError):
         return False
 
 
-def has_readonly_grace() -> bool:
+def service_open():
+    """Intake and duty-desk service accounts open with the business and never depend on backup age or an
+    expiry: only a maintenance freeze or a never-opened (sample or paused recovery) site closes them."""
     lease = _read_access_record()
-    exp = lease.get("expires") if lease and lease.get("frozen") is not True else None
-    return bool(lease and lease.get("ever_live") is True and type(exp) in (int, float) and math.isfinite(exp) and exp > 0)
+    return bool(lease) and lease.get("frozen") is not True and lease.get("ever_live") is True
+
+
+def _timestamp(value):
+    try:
+        return datetime.fromisoformat(value).timestamp() if isinstance(value, str) and value else None
+    except (ValueError, OverflowError):
+        return None
+
+
+def backup_health(record, *, business_open, now=None):
+    """Local backup done, offsite uploaded and restore drilled are three separate facts. Shared by the
+    public status page and bizhubctl (status output and the duty-desk exception)."""
+    now = time.time() if now is None else now
+    local, offsite, drill = ((record.get(key) if isinstance(record.get(key), dict) else {})
+                             for key in ("local_backup", "offsite_backup", "restore_drill"))
+    legacy_ok = record.get("recovery_point") if record.get("status") == "ok" and record.get("rehearsal") is False else None
+    offsite_at = offsite.get("last_ok_at") or legacy_ok
+    offsite_ts, local_ts, grace_ts = (_timestamp(offsite_at), _timestamp(local.get("last_ok_at")),
+                                      _timestamp(record.get("grace_until")))
+    in_grace = bool(business_open and grace_ts is not None and now < grace_ts)
+    offsite_fresh = offsite_ts is not None and now - offsite_ts < OFFSITE_ALERT_SECONDS
+    alerts = []
+    if business_open and not in_grace:
+        if not offsite_fresh:
+            alerts.append("offsite_backup_overdue")
+        if local.get("status") == "failed" or (local_ts is not None and now - local_ts >= LOCAL_ALERT_SECONDS):
+            alerts.append("local_backup_overdue")
+    return {
+        "grace_until": record.get("grace_until") if grace_ts is not None else None, "in_grace": in_grace,
+        "local_backup": {"status": local.get("status") or "never", "last_ok_at": local.get("last_ok_at"),
+                         "keep": local.get("keep")},
+        "offsite_backup": {"status": offsite.get("status") or ("ok" if legacy_ok else "not_configured"),
+                           "last_ok_at": offsite_at, "fresh": offsite_fresh},
+        "restore_drill": {"status": drill.get("status") or "never", "at": drill.get("at"), "mode": drill.get("mode")},
+        "offsite_verified": bool(record.get("offsite_verified") is True and offsite_fresh),
+        "alerts": alerts, "alert_message": "；".join(BACKUP_ALERT_TEXT[a] for a in alerts) or None,
+    }
 
 
 def public_backup_status():
-    """Never expose a receipt or a cached positive result after expiry, freeze or restore."""
-    lease = _read_access_record()
+    """Never expose a receipt or credentials. Unreadable status files report an unknown stage (fail closed)."""
     try:
         record = json.loads(Path("/run/bizhub/backup.json").read_bytes())
-        status, point = record["status"], record["recovery_point"]
-        point_ts = datetime.fromisoformat(point).timestamp() if point else None
-        expiry = point_ts + BACKUP_LEASE_SECONDS if point_ts is not None else None
-        if status in ("ok", "failed", "unverified", "recovered_paused"):
-            verified = (status == "ok" and record.get("offsite_verified") is True and record.get("rehearsal") is False
-                        and expiry is not None and has_access(expected_expiry=expiry))
-            overdue_24h = bool(point_ts is not None and (time.time() - point_ts) >= BACKUP_WARN_SECONDS)
-            ever_live = (lease is None or lease.get("ever_live") is True or record.get("offsite_verified") is True
-                         or (type(lease.get("expires")) in (int, float) and math.isfinite(lease["expires"]) and lease["expires"] > 0))
-            stage = ("recovered_paused" if status == "recovered_paused" else "live" if has_access()
-                     else "backup_lease_expired" if ever_live else "backup_pending_drill" if point else "new_install")
-            return {
-                "status": "failed" if (status == "ok" and stage == "live" and overdue_24h) else status,
-                "gap": "since recovery_point" if status == "ok" else "unknown", "recovery_point": point,
-                "rehearsal": record.get("rehearsal") is True, "offsite_verified": verified, "site_stage": stage,
-                "backup_overdue": bool(stage in ("live", "backup_lease_expired") and overdue_24h),
-                "read_only_degraded": bool(stage == "backup_lease_expired" and has_readonly_grace()),
-            }
-    except (OSError, ValueError, KeyError, TypeError, OverflowError):
-        pass
-    return {"status": "unverified", "gap": "unknown", "recovery_point": None,
-            "offsite_verified": False, "site_stage": "backup_lease_expired",
-            "backup_overdue": False, "read_only_degraded": False}
+        record = record if isinstance(record, dict) else {}
+    except (OSError, ValueError):
+        record = {}
+    status = record.get("status") if record.get("status") in ("ok", "failed", "unverified", "recovered_paused") else "unverified"
+    stage = ("unknown" if _read_access_record() is None else "recovered_paused" if status == "recovered_paused"
+             else "live" if has_access() else "new_install")
+    health = backup_health(record, business_open=stage == "live")
+    point = record.get("recovery_point")
+    return {
+        "site_stage": stage, "business_open": stage == "live",
+        # A live site with any backup alert reports "failed": the management page shows its red banner.
+        "status": "failed" if health["alerts"] else status,
+        "gap": "since recovery_point" if status == "ok" else "unknown",
+        "recovery_point": point if isinstance(point, str) else None,
+        "rehearsal": record.get("rehearsal") is True, "backup_overdue": bool(health["alerts"]), **health,
+    }
 
 
 def _valid_duty_comment_html(content: str, expected_version: str | None) -> tuple[str, dict] | None:
@@ -189,7 +217,7 @@ def task_request(frappe, request, user):
     from frappe.desk.form.utils import add_comment
     from werkzeug.wrappers import Response
 
-    if not has_access():
+    if not service_open():
         raise frappe.PermissionError
 
     def assigned(name):
@@ -471,7 +499,7 @@ def ingress_request(frappe, request):
     from werkzeug.wrappers import Response
 
     company = os.environ.get("ERPNEXT_COMPANY", "").strip()
-    if not company or not has_access():
+    if not company or not service_open():
         raise frappe.PermissionError
     args = frappe.form_dict
     if request.method in ("GET", "POST") and _normalized_method(request.path) == "frappe.core.doctype.user.user.get_current_user_roles":
@@ -550,18 +578,6 @@ def _ensure_service_token_only_guard(frappe, web):
                 user_key = str(get_val("User", sess_user, "api_key") or "").strip() if (tok_match and callable(get_val)) else ""
                 if not tok_match or (callable(get_val) and (not user_key or not secrets.compare_digest(tok_match.group(1), user_key))):
                     raise frappe.PermissionError
-            elif "HTTP_AUTHORIZATION" not in env and not has_access() and has_readonly_grace():
-                path = str(getattr(req, "path", "") or env.get("PATH_INFO") or "")
-                method = str(getattr(req, "method", "") or env.get("REQUEST_METHOD") or "GET").upper()
-                fdict = getattr(frappe, "form_dict", None)
-                cmd = str((fdict.get("cmd") if hasattr(fdict, "get") else getattr(fdict, "cmd", None)) or "").strip()
-                allowed = (
-                    (method in ("GET", "HEAD") and (not cmd or cmd in READONLY_FRAPPE_METHODS))
-                    or (method == "POST" and _is_readonly_auth(path) and cmd in ("", "login", "logout"))
-                    or (_is_readonly_rpc_post(method, path) and (not cmd or cmd in READONLY_FRAPPE_METHODS))
-                )
-                if not allowed:
-                    raise frappe.PermissionError
         return result
 
     web.validate_auth = guarded_validate_auth
@@ -632,13 +648,7 @@ def ledger(environ, start_response):
                 return web.application(environ, start_response)
             response = frappe.api.handle(request)
         elif not _is_reserved_service_user(user, site):
-            grace = has_readonly_grace()
-            allowed = (
-                has_access()
-                or (not mcp and request.method in ("GET", "HEAD") and (has_access(synthetic_read=True) or grace))
-                or (not mcp and grace and _is_readonly_rpc_post(request.method, request.path))
-                or (mcp and grace and _is_readonly_mcp_payload(request.get_json(silent=True)))
-            )
+            allowed = has_access() or (not mcp and request.method in ("GET", "HEAD") and has_access(synthetic_read=True))
             if not allowed:
                 raise frappe.PermissionError
             if not request.path.startswith("/api/"):
@@ -665,7 +675,6 @@ def ledger(environ, start_response):
 
 def gateway():
     from backend.main import app
-    from starlette.requests import Request
     from starlette.responses import Response
 
     async def guarded(scope, receive, send):
@@ -674,15 +683,9 @@ def gateway():
             if path == "/_backup_status" and scope["method"] in ("GET", "HEAD"):
                 return await Response(json.dumps(public_backup_status()), media_type="application/json")(scope, receive, send)
             if path == "/_read_access":
-                active = has_access(synthetic_read=True) or has_readonly_grace()
-                return await Response(status_code=204 if active else 403)(scope, receive, send)
+                return await Response(status_code=204 if has_access(synthetic_read=True) else 403)(scope, receive, send)
             if path == "/_access":
-                req = Request(scope, receive)
-                orig_method = (req.headers.get("x-original-method") or scope["method"]).upper()
-                orig_path = urlsplit(req.headers.get("x-original-uri") or "").path.rstrip("/")
-                active = has_access() or (has_readonly_grace() and (
-                    orig_method in ("GET", "HEAD") or _is_readonly_auth(orig_path) or _is_readonly_rpc_post(orig_method, orig_path)))
-                return await Response(status_code=204 if active else 403)(scope, receive, send)
+                return await Response(status_code=204 if has_access() else 403)(scope, receive, send)
         return await app(scope, receive, send)
 
     return guarded

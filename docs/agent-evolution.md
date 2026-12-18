@@ -4,11 +4,11 @@
 
 基础权限与客户隔离规则以插件内的[共享 Agent 合同](../plugins/bizhub-core/skills/bizhub-bootstrap/references/agent-contract.md)和唯一操作正文 [SKILL.md](../plugins/bizhub-core/skills/bizhub-bootstrap/SKILL.md) 为准。
 
-## 核心演进原则（原生权限分级、备份租约守门、单写入口）
+## 核心演进原则（原生权限分级、显式开放业务、单写入口）
 
-- **网关只守备份租约，权限 100% 交回 ERPNext 原生账号分级**：外层网关只核验动态五态 `site_stage` 与有效异地加密备份租约；在 `site_stage: "live"` 解锁后，**老板/管理员的外部智能助手直接使用标准 ERPNext 开发者/管理员账号的原生 API 密钥（文件权限 `0600`，聊天框零密码，拥有全权）**，其他员工使用各自**员工账号**的原生 API 密钥（天然受限于员工自身 ERPNext 角色与单据权限）。改重大系统配置或大批量导入前，建议先跑一次 `sudo ./bizhubctl backup` 备份。
+- **网关只守“是否已开放业务”，权限 100% 交回 ERPNext 原生账号分级**：外层网关只核验 `site_stage`；管理员显式开放业务（`site_stage: "live"`）后，备份新旧不再拦写，**老板/管理员的外部智能助手直接使用标准 ERPNext 开发者/管理员账号的原生 API 密钥（文件权限 `0600`，聊天框零密码，拥有全权）**，其他员工使用各自**员工账号**的原生 API 密钥（天然受限于员工自身 ERPNext 角色与单据权限）。改重大系统配置或大批量导入前，建议先跑一次 `sudo ./bizhubctl backup` 备份。
 - **高危运行期边界不松口**：服务端动态脚本 `server_script_enabled` 永久锁死关闭；生产运行期禁止 `pip` 在线安装或热挂载未审目录；日常配置后仍须核对 6 个成本/毛利字段 `permlevel=1` 保护锁与四类核心履约单据禁挂阻断性 `Workflow`。
-- **确认与留痕不可省**：启用异地加密备份演练解锁、核对期初余额汇总并凭一致的 `expected_preview_hash` 入账、以及切换 `customer-pack` 定制镜像，均须由企业所有人知情确认并留存正式回读证据。
+- **确认与留痕不可省**：管理员显式开放业务、核对期初余额汇总并凭一致的 `expected_preview_hash` 入账、以及切换 `customer-pack` 定制镜像，均须由企业所有人知情确认并留存正式回读证据。
 
 ---
 
@@ -31,7 +31,7 @@
 
 新装好的系统是空白账本很正常：
 
-1. **先过第 0 步备份解锁**：读取 `GET /backup-status.json` 检查 `site_stage`。若尚未解锁为 `"live"`，先用大白话带客户配通异地加密 `restic` 备份并完成恢复演练（双机异机恢复演练，或单机客户执行 `sudo ./bizhubctl verify-offsite-drill` 在同机隔离三容器临时栈内拉回远端加密快照完成还原验通），再执行 `restart --accept-drill` 激活正式站。
+1. **先过第 0 步开放业务**：读取 `GET /backup-status.json` 检查 `site_stage`。若还是 `"new_install"`，请管理员确认计划校验码后执行 `sudo ./bizhubctl restart --open-business --approve open-business:<plan_hash>`（不用先配异地备份、不用先做恢复演练；本机每晚备份随之自动开启）。异地备份和恢复演练是之后按需补的事，见 [运维手册](operations.md)。
 2. **问清最先要用起来的一件事**：例如“先把常用货品和客户导进去”“先试开一张销售订单调好送货单打印格式”或“把截至月底的库存和未收未付款录入期初”，一次只问一个缺失事实。
 3. **预览 → 核对 → 执行 → 正式回读**：改重大配置或大批量导入前建议先执行一次 `sudo ./bizhubctl backup`；主档导入用 `get_preview_from_template` 预检列映射和外键，错行用 `export_errored_rows` 单独修补重导；期初库存和应收应付把预览汇总报给客户点头后才调 `apply`，做完当场回读总账与业务单据核平。
 

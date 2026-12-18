@@ -4,15 +4,38 @@
 
 ---
 
-## 第 0 步：异地加密备份、恢复演练与正式站解锁
+## 第 0 步：开放业务、每晚备份与按需恢复演练
 
-新装完的站点默认处于样板只读保护态（`GET /backup-status.json` 返回 `site_stage: "new_install"`），在配通真实异地加密备份并完成恢复演练前，所有业务写接口均拒绝写入。
+新装完的站点处于样板保护态（`GET /backup-status.json` 返回 `site_stage: "new_install"`），能看页面和运行状态，登录和录入锁住。**开放业务只要管理员显式批准一次，不以异地备份或恢复演练为前提。**
 
-### 1. 配置真实异地 `restic` 仓库与定时备份
+### 1. 管理员显式开放业务
 
-在目标机安装发行版自带 `restic`，准备具备独立故障域的 S3 HTTPS 或 SFTP 远端存储（同机目录不算异地备份，密码与访问凭据另存离线副本，严禁放进代码检出目录、容器卷或命令行参数）。
+```bash
+sudo ./bizhubctl restart --open-business --approve open-business:CURRENT_PLAN_HASH
+```
 
-以 `root` 创建权限 `0600` 的 `/etc/bizhub/restic.env` 与独立密码文件（`0600`）：
+这一条命令会：
+
+- 把站点切到 `site_stage: "live"`，登录、录入、外部助手钥匙随即可用；
+- 自动写入并启用每晚本机备份定时器（`/etc/systemd/system/bizhub-backup.service` 与 `bizhub-backup.timer`，每天凌晨 2:30 左右运行 `bizhubctl backup --label scheduled`）。若这两个文件已由运维自己写过（文件开头没有 `# Managed by bizhubctl` 标记），安装器不改它们；
+- 给新站 72 小时宽限：`grace_until` 写进安装状态并在 `/backup-status.json` 显示，重启、升级都不会重置。宽限内不出备份红条。
+
+`sample` 样板和未签名演练计划不能开放业务。
+
+### 2. 备份：本机每晚自动，配了异地就双备
+
+每次 `bizhubctl backup`（定时或手动）都先停写做一份一致的完整备份集，放在本机 `/var/backups/bizhub/local/`（目录 `0700`，默认保留最近 7 份）。备份集就是 ERPNext 官方 `bench backup --with-files` 的数据库与附件文件，外加企业参数包、持久会话库和清单，必要时可用官方 `bench restore` 还原。
+
+想换目录或保留份数，写一个仅 `root` 可读的 `/etc/bizhub/backup.env`：
+
+```ini
+LOCAL_BACKUP_DIR=/mnt/backup-disk
+LOCAL_BACKUP_KEEP=14
+```
+
+（实际备份放在 `LOCAL_BACKUP_DIR/local/` 子目录，安装器只清理这个子目录里的旧备份。）
+
+**本机备份防不了整机损坏**，所以建议再配异地加密仓库。在目标机安装发行版自带 `restic`，准备独立故障域的 S3 HTTPS、SFTP、REST HTTPS 或 rclone 远端（同机目录不算异地；密码与访问凭据另存离线副本，严禁放进代码检出目录、容器卷或命令行参数）。以 `root` 创建权限 `0600` 的 `/etc/bizhub/restic.env` 与独立密码文件（`0600`）：
 
 ```ini
 RESTIC_REPOSITORY=sftp:backup@vault.example.org:/srv/offsite/example
@@ -22,73 +45,57 @@ FAILURE_DOMAIN=independent-vault
 RETENTION=30-days
 ```
 
-（若使用 S3 对象存储，填写 `s3:https://objects.example.org/bucket/site` 并在同文件配置 `AWS_ACCESS_KEY_ID` 与 `AWS_SECRET_ACCESS_KEY`。）
-
-初始化新仓库一次（`restic init`），并在 `/etc/systemd/system` 部署定时备份服务与每天两次定时器：
-
-`bizhub-backup.service`
-
-```ini
-[Unit]
-Description=Encrypted BizHub recovery point
-After=docker.service network-online.target
-[Service]
-Type=oneshot
-ExecStart=/opt/bizhub-release/bizhubctl backup --label scheduled
-TimeoutStartSec=3h
-```
-
-`bizhub-backup.timer`
-
-```ini
-[Unit]
-Description=BizHub backup schedule
-[Timer]
-OnCalendar=*-*-* 00,12:00:00
-Persistent=true
-[Install]
-WantedBy=timers.target
-```
+（若使用 S3 对象存储，填写 `s3:https://objects.example.org/bucket/site` 并在同文件配置 `AWS_ACCESS_KEY_ID` 与 `AWS_SECRET_ACCESS_KEY`。）初始化新仓库一次（`restic init`）后，下一次备份就会把同一份本机备份集再加密上传到异地。手动跑一次看结果：
 
 ```bash
-sudo systemctl daemon-reload
-sudo systemctl enable --now bizhub-backup.timer
-sudo systemctl start bizhub-backup.service
+sudo ./bizhubctl backup
 sudo ./bizhubctl status
 ```
 
-首次异地备份成功后，`/backup-status.json` 的 `site_stage` 进入 `"backup_pending_drill"`。每次正式备份租约有效期为 24 小时；若日后定时备份中断导致超过 24 小时未续期，`site_stage` 会变为 `"backup_lease_expired"`（跑通 `sudo ./bizhubctl backup` 即可恢复租约）。
+### 3. 三个状态分开看，备份断了只提醒、不拦写
 
-### 2. 完成恢复演练并激活正式站（支持双机异机演练与单机隔离演练）
+`bizhubctl status` 的 `backup` 段和 `/backup-status.json` 把三件事分开显示：
 
-解锁正式站支持以下两种演练方式（二选一拿到演练回执 `RECEIPT_ID`）：
+| 字段 | 意思 |
+| --- | --- |
+| `local_backup` | 本机备份完成没有（`ok` / `failed` / `never`）、最近一次成功时间、保留份数 |
+| `offsite_backup` | 异地已上传没有（`ok` / `failed` / `not_configured`）、最近一次成功时间 |
+| `restore_drill` | 恢复演练做过没有（`verified` / `never`）、时间和方式 |
 
-- **路径甲（高标推荐：第二台独立干净机器异机恢复演练）**：
-  在另一台干净主机上准备好相同版本与公司计划（关闭可选后台工人），从异地仓库拉取快照完整还原：
+新站宽限过后，异地备份 72 小时没有成功（包括一直没配），或本机备份失败、超过 48 小时没成功时：
+
+- `/backup-status.json` 的 `alerts` 列出原因、`alert_message` 给出大白话提示、`status` 变为 `"failed"`，管理页顶上挂红条；
+- 定时备份会给值班台落一条“备份提醒”待办（同一提醒未关闭前不重复落）；
+- **记账、收群消息和值班台照常工作，不拦写。**
+
+修好备份后再跑一次 `sudo ./bizhubctl backup`，提醒自动消失。
+
+### 4. 恢复演练：管理员按需运行
+
+恢复演练不是开业前提，客户想确认“备份真能拉回来”时随时可以做（二选一）：
+
+- **单机同机隔离演练**：空闲内存 `MemAvailable ≥ 2.5 GiB` 时在正式机执行：
+  ```bash
+  sudo ./bizhubctl verify-offsite-drill
+  ```
+  命令从异地加密 `restic` 仓库拉回最新快照，在无固定容器名、纯内网、零端口映射、零挂载正式卷的临时三容器环境（`db` + `redis-cache` + `erp`）内完整还原，核对核心单据与总账库存表、附件摘要、表结构、企业参数包、持久会话库及加密凭据可解与换钥回读，随后销毁临时环境（正式站不停机）。成功后结果自动记进 `restore_drill`，命令输出里的 `guide` 是给客户看的结果说明：**它只证明异地备份拉得回来，不等同第二台独立机器接管。**
+- **双机异机演练**：在另一台干净主机准备相同版本与公司计划（关闭可选后台工人），从异地仓库拉取快照完整还原：
   ```bash
   sudo ./bizhubctl restore --plan recovery.json --snapshot SNAPSHOT_ID \
     --approve restore:TARGET_PLAN_HASH:SNAPSHOT_ID
   ```
-  还原主机完成账本、附件、企业参数包（`profile_pack.json`）、定制镜像包与持久会话库完整性对账并重签服务钥匙后，保持在 `recovered_paused` 暂停隔离态，同时把演练回执上传至异地仓库。
-- **路径乙（单机客户便捷路径：同机隔离三容器还原演练）**：
-  对于暂未配备第二台服务器的单机小客户，可在空闲内存 `MemAvailable ≥ 2.5 GiB` 时直接在同机执行：
-  ```bash
-  sudo ./bizhubctl verify-offsite-drill
-  ```
-  命令从真实异地加密 `restic` 仓库拉回最新快照，在无固定容器名、纯内网、零端口映射、零挂载正式卷的临时三容器环境（`db` + `redis-cache` + `erp`）内完整还原核验核心业务单据与总账库存表、附件摘要、表结构、企业参数包、持久会话库及原加密服务凭据可解性与换钥回读，随后彻底销毁临时容器与临时卷（正式站 0 秒停机），签发标注 `drill_mode: "same_host_isolated"`（**仅证异地加密备份可拉回还原，不等同第二台独立机器接管**）的演练回执。
+  还原主机核对完账本、附件、企业参数包、定制镜像包与持久会话库并重签服务钥匙后，保持在 `recovered_paused` 暂停隔离态，并把演练回执上传到异地仓库。
 
-拿到任一路径返回的 `RECEIPT_ID` 并确认 `bizhub-backup.timer` 处于启用运行状态后，在正式机显式激活写入租约：
+老版本的 `sudo ./bizhubctl restart --accept-drill RECEIPT_ID --approve activate:CURRENT_PLAN_HASH:RECEIPT_ID` 仍可用：它记下演练回执并开放业务，效果等同于先演练再 `--open-business`。
 
-```bash
-sudo ./bizhubctl restart --accept-drill RECEIPT_ID --approve activate:CURRENT_PLAN_HASH:RECEIPT_ID
-```
-
-激活后 `site_stage` 切换为 `"live"`。
-
-> **灾难接管硬边界**：`same_host_isolated` 回执仅用于解锁原正式机的日常备份租约，**绝不能用于 `restart --promote-recovery` 灾备接管**。真正的整机故障切换仍必须在第二台独立恢复主机上，先物理隔离故障原机、核清时间窗口差异并配好新机 `bizhub-backup.timer` 后，显式执行：
+> **灾难接管硬边界**：`same_host_isolated` 回执绝不能用于 `restart --promote-recovery` 灾备接管。真正的整机故障切换必须在第二台独立恢复主机上，先物理隔离故障原机、核清时间窗口差异并配好新机 `bizhub-backup.timer` 后，显式执行：
 > `sudo ./bizhubctl restart --promote-recovery --approve promote-fenced-reconciled:TARGET_PLAN_HASH:SNAPSHOT_ID`
 
-（在合成样板环境上，`backup --rehearsal`、`restore --rehearsal` 与 `verify-offsite-drill --rehearsal` 仅用于本地沙盒演练，其回执不能激活真实业务访问。）
+（在合成样板环境上，`backup --rehearsal`、`restore --rehearsal` 与 `verify-offsite-drill --rehearsal` 仅用于本地沙盒演练，不能开放真实业务。）
+
+### 5. 老装机升级
+
+已经开放过业务的老站点升级到本版后：不会被重新锁住（以前异地备份租约过期导致的只读降级整段取消）；若还没有每晚定时器会自动补上；已有的演练回执显示为 `restore_drill: verified`。老站点没有宽限期，异地备份超过 72 小时没成功会直接出提醒。
 
 ---
 
@@ -104,7 +111,7 @@ sudo ./bizhubctl ai-access status
 sudo ./bizhubctl ai-access revoke --owner ubuntu
 ```
 
-远程办公电脑也可由管理员登录网页本人会话调用 `POST /api/method/bizhub_ai_access`（或在 ERPNext 用户设置页生成 API Key）单次保存钥匙。异地备份租约有效期间，管理员/开发者账号拥有全权，普通员工账号天然受其 ERPNext 角色权限约束；改重大配置或大批量导入前建议先执行一次 `sudo ./bizhubctl backup`。
+远程办公电脑也可由管理员登录网页本人会话调用 `POST /api/method/bizhub_ai_access`（或在 ERPNext 用户设置页生成 API Key）单次保存钥匙。开放业务后，管理员/开发者账号拥有全权，普通员工账号天然受其 ERPNext 角色权限约束；改重大配置或大批量导入前建议先执行一次 `sudo ./bizhubctl backup`。
 
 ### 2. 企业纯数据参数增量更新（`bizhubctl set-profile`）
 
