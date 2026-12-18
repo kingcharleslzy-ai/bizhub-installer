@@ -64,9 +64,9 @@ test("permission origins are normalized from Electron URLs", () => {
 });
 
 test("macOS packaging declares microphone usage and hardened-runtime audio entitlement", async () => {
-  const forge = await readFile(path.join(ROOT, "forge.config.cjs"), "utf8");
-  assert.match(forge, /NSMicrophoneUsageDescription: "BizHub 桌面端在总监助手按住说话时使用麦克风。"/);
-  for (const name of ["entitlements.macos.plist", "entitlements.macos.synthetic-app.plist"]) {
+  const packageJson = JSON.parse(await readFile(path.join(ROOT, "package.json"), "utf8"));
+  assert.equal(packageJson.build.mac.extendInfo.NSMicrophoneUsageDescription, "BizHub 桌面端在总监助手按住说话时使用麦克风。");
+  for (const name of ["entitlements.macos.plist"]) {
     const plist = await readFile(path.join(ROOT, "config", name), "utf8");
     assert.match(plist, /<key>com\.apple\.security\.device\.audio-input<\/key>\s*<true\/>/, name);
     assert.doesNotMatch(plist, /com\.apple\.security\.device\.camera/, name);

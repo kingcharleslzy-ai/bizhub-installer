@@ -44,20 +44,9 @@ const {
   ownSiteExternalUrl,
   remoteRequestAllowed,
 } = require("./network-policy.cjs");
-const { handleSquirrelStartup, squirrelLoginItem } = require("./squirrel-startup.cjs");
 const { mediaPermissionAllowed, permissionOrigin } = require("./media-permission.cjs");
-const {
-  finalizePendingMacUpdate,
-  launchMacUpdate,
-  launchWindowsUpdate,
-  prepareMacUpdate,
-  prepareWindowsUpdate,
-} = require("./update-installer.cjs");
-const {
-  checkForUpdate,
-  downloadUpdateArtifactWithFallback,
-  normalizeUpdateConfig,
-} = require("./update-manager.cjs");
+const { autoUpdater } = require("electron-updater");
+const { normalizeUpdateConfig, resolveGithubFeedUrl } = require("./update-feed.cjs");
 const {
   DEFAULT_PREFERENCES,
   loadPreferences,
@@ -92,6 +81,8 @@ let quitRequested = false;
 let cloudLogoutCleanupPromise = null;
 let updateCheckPromise = null;
 let updateDownloadPromise = null;
+let updateChannel = null;
+let updateFeedSource = "";
 let availableUpdate = null;
 let downloadedUpdate = null;
 let desktopPreferences = { ...DEFAULT_PREFERENCES };
@@ -133,17 +124,18 @@ protocol.registerSchemesAsPrivileged([
 ]);
 app.enableSandbox();
 app.commandLine.appendSwitch("lang", "zh-CN");
-if (process.env.BIZHUB_DESKTOP_USER_DATA_ROOT) {
-  app.setPath(
-    "userData",
-    path.join(path.resolve(process.env.BIZHUB_DESKTOP_USER_DATA_ROOT), "electron-profile"),
-  );
-}
+// 登录信息与偏好固定放在“应用数据目录/BizHub Desktop”，与打包工具无关，换装后老用户不用重新登录。
+app.setPath(
+  "userData",
+  process.env.BIZHUB_DESKTOP_USER_DATA_ROOT
+    ? path.join(path.resolve(process.env.BIZHUB_DESKTOP_USER_DATA_ROOT), "electron-profile")
+    : path.join(app.getPath("appData"), "BizHub Desktop"),
+);
+if (process.platform === "win32") app.setAppUserModelId("com.bizhub.desktop");
 if (process.env.BIZHUB_DESKTOP_SMOKE_EXIT_ON_LOAD === "1") {
   app.disableHardwareAcceleration();
 }
-const squirrelStartupHandled = handleSquirrelStartup(app);
-const hasSingleInstanceLock = !squirrelStartupHandled && app.requestSingleInstanceLock();
+const hasSingleInstanceLock = app.requestSingleInstanceLock();
 
 function rendererRoot() {
   return path.resolve(__dirname, "..", "dist", "renderer");
@@ -230,10 +222,7 @@ function applyDesktopPreferences() {
   }
   sendDesktopPreferences(workspaceView?.webContents);
   if (app.isPackaged) {
-    app.setLoginItemSettings({
-      openAtLogin: desktopPreferences.launchAtLogin,
-      ...(squirrelLoginItem(app.getPath("exe")) || {}),
-    });
+    app.setLoginItemSettings({ openAtLogin: desktopPreferences.launchAtLogin });
   }
   return preferences;
 }
@@ -707,13 +696,68 @@ function autoUpdateSuppressed() {
   );
 }
 
+// 更新全部交给 electron-updater：自动下载关闭，由下面的提示框决定何时下载、何时重启安装。
+autoUpdater.autoDownload = false;
+autoUpdater.on("download-progress", ({ percent }) => {
+  const progress = Math.min(100, Math.floor(percent || 0));
+  if (progress === workspaceState.updateProgress) return;
+  publishUpdateState({ progress });
+  mainWindow?.setProgressBar?.(progress / 100);
+});
+autoUpdater.on("error", (error) => {
+  // 检查、下载由各自的调用方处理；这里兜住安装阶段的错误，避免没人接的错误让进程退出。
+  if (workspaceState.updateStatus !== "installing") return;
+  shutdownInProgress = false;
+  quitRequested = false;
+  publishUpdateState({ status: "error", error: error?.message || "desktop_update_install_failed" });
+});
+
+function updateReleaseNotes(info) {
+  const notes = Array.isArray(info?.releaseNotes)
+    ? info.releaseNotes.map((item) => item?.note || "").join("\n")
+    : String(info?.releaseNotes || "");
+  return notes.replace(/<[^>]*>/g, "").trim().slice(0, 4000);
+}
+
+function useUpdateFeed(source, url) {
+  autoUpdater.setFeedURL({ provider: "generic", url });
+  updateFeedSource = source;
+}
+
+// electron-updater 只认一个来源：GitHub 出错时（国内网络常见）切到通用镜像源，再试一次。
+async function withMirrorRetry(task) {
+  try {
+    return await task(false);
+  } catch (error) {
+    if (!updateChannel?.mirrorUrl || updateFeedSource === "mirror") throw error;
+    useUpdateFeed("mirror", updateChannel.mirrorUrl);
+    return task(true);
+  }
+}
+
+async function checkUpdateFeeds() {
+  return withMirrorRetry(async (retry) => {
+    if (!retry) {
+      const githubFeed = await resolveGithubFeedUrl({
+        fetchImpl: net.fetch,
+        config: updateChannel,
+        platform: process.platform,
+      });
+      if (!githubFeed) return null;
+      useUpdateFeed("github", githubFeed);
+    }
+    const result = await autoUpdater.checkForUpdates();
+    return result?.isUpdateAvailable ? result.updateInfo : null;
+  });
+}
+
 async function promptToDownloadUpdate() {
   if (!availableUpdate) return;
   const result = await showDesktopMessage({
     type: "info",
     title: "BizHub BOS 更新",
-    message: `发现新版本 ${availableUpdate.manifest.version}`,
-    detail: availableUpdate.manifest.releaseNotes || "可以在后台下载，现有云端数据不会被覆盖。",
+    message: `发现新版本 ${availableUpdate.version}`,
+    detail: updateReleaseNotes(availableUpdate) || "可以在后台下载，现有云端数据不会被覆盖。",
     buttons: ["后台下载", "稍后"],
     defaultId: 0,
     cancelId: 1,
@@ -732,25 +776,20 @@ async function checkDesktopUpdate({
     let automaticCheckAttempted = !automatic;
     publishUpdateState({ status: "checking", error: "", progress: 0 });
     try {
-      const config = await readJsonFile(updateChannelConfigPath(), MAX_PROFILE_BYTES);
-      if (automatic && !await automaticUpdateCheckDue(normalizeUpdateConfig(config))) {
+      updateChannel = normalizeUpdateConfig(await readJsonFile(updateChannelConfigPath(), MAX_PROFILE_BYTES));
+      if (automatic && !await automaticUpdateCheckDue(updateChannel)) {
         publishUpdateState({ status: "idle", error: "" });
         return publicUpdateState();
       }
       automaticCheckAttempted = true;
-      const result = await checkForUpdate({
-        fetchImpl: net.fetch,
-        config,
-        currentVersion: app.getVersion(),
-        platform: process.platform,
-        arch: process.arch,
-      });
+      const update = updateChannel.enabled && app.isPackaged ? await checkUpdateFeeds() : null;
       const checkedAt = new Date().toISOString();
-      if (result.status !== "available") {
+      if (!update) {
         availableUpdate = null;
         downloadedUpdate = null;
+        const status = updateChannel.enabled ? "up-to-date" : "disabled";
         publishUpdateState({
-          status: result.status,
+          status,
           version: "",
           releaseNotes: "",
           downloaded: false,
@@ -760,7 +799,7 @@ async function checkDesktopUpdate({
           await showDesktopMessage({
             type: "info",
             title: "BizHub BOS 更新",
-            message: result.status === "disabled" ? "当前更新通道未启用" : "当前已是最新版本",
+            message: status === "disabled" ? "当前更新通道未启用" : "当前已是最新版本",
             detail: `当前版本 ${app.getVersion()}`,
             buttons: ["好"],
             noLink: true,
@@ -768,17 +807,17 @@ async function checkDesktopUpdate({
         }
         return publicUpdateState();
       }
-      availableUpdate = result;
+      availableUpdate = update;
       downloadedUpdate = null;
       publishUpdateState({
         status: "available",
-        version: result.manifest.version,
-        releaseNotes: result.manifest.releaseNotes,
+        version: update.version,
+        releaseNotes: updateReleaseNotes(update),
         downloaded: false,
         lastCheckedAt: checkedAt,
       });
       if (interactive) await promptToDownloadUpdate();
-      else if (autoDownload && result.config.autoDownload) {
+      else if (autoDownload && updateChannel.autoDownload) {
         await downloadDesktopUpdate({ promptAfterDownload: true });
       }
       return publicUpdateState();
@@ -827,35 +866,16 @@ async function downloadDesktopUpdate({ promptAfterDownload = false } = {}) {
       if (!availableUpdate) return publicUpdateState();
     }
     publishUpdateState({ status: "downloading", error: "", progress: 0, downloaded: false });
-    const destination = path.join(
-      updateDownloadRoot(),
-      availableUpdate.manifest.version,
-      availableUpdate.manifest.asset.filename,
-    );
-    let lastPercent = -1;
     try {
-      const downloaded = await downloadUpdateArtifactWithFallback({
-        fetchImpl: net.fetch,
-        asset: availableUpdate.manifest.asset,
-        fallbackAsset: availableUpdate.fallbackManifest?.asset,
-        allowedHosts: availableUpdate.config.allowedHosts,
-        destination,
-        source: availableUpdate.source,
-        fallbackSource: availableUpdate.fallbackSource || "github",
-        onProgress: ({ bytes, totalBytes }) => {
-          const percent = Math.min(100, Math.floor((bytes / totalBytes) * 100));
-          if (percent === lastPercent) return;
-          lastPercent = percent;
-          publishUpdateState({ progress: percent });
-          mainWindow?.setProgressBar?.(percent / 100);
-        },
+      // 下载、sha512 校验与 Windows 签名核对都由 electron-updater 完成。
+      await withMirrorRetry(async (retry) => {
+        if (retry && !(await autoUpdater.checkForUpdates())?.isUpdateAvailable) {
+          throw new Error("desktop_update_mirror_unavailable");
+        }
+        return autoUpdater.downloadUpdate();
       });
       mainWindow?.setProgressBar?.(-1);
-      downloadedUpdate = {
-        ...downloaded,
-        version: availableUpdate.manifest.version,
-        kind: availableUpdate.manifest.asset.kind,
-      };
+      downloadedUpdate = { version: availableUpdate.version };
       publishUpdateState({ status: "downloaded", progress: 100, downloaded: true, error: "" });
       if (promptAfterDownload) await promptToInstallUpdate();
       return publicUpdateState();
@@ -874,27 +894,6 @@ async function downloadDesktopUpdate({ promptAfterDownload = false } = {}) {
   return updateDownloadPromise;
 }
 
-function desktopUpdateInstallErrorDetail(code, workspaceStopped) {
-  if (code === "desktop_update_macos_destination_not_writable") {
-    return "当前应用目录没有修改权限（例如位于只读位置或受限的“应用程序”目录），请将 BizHub BOS 移到有写入权限的位置或联系管理员后重试。现有客户端和工作区未受影响。";
-  }
-  if (code === "desktop_update_macos_backup_already_exists") {
-    return "检测到上次更新残留的备份目录，请先清理残留备份后再重试更新。现有客户端和工作区未受影响。";
-  }
-  if ([
-    "desktop_update_macos_signature_invalid",
-    "desktop_update_macos_team_id_mismatch",
-    "desktop_update_windows_signature_invalid",
-    "desktop_update_windows_signer_mismatch",
-  ].includes(code)) {
-    return "更新包安全签名校验未通过，已停止安装。现有客户端和工作区未受影响。";
-  }
-  if (workspaceStopped) {
-    return "更新启动失败，当前工作区已暂停，请重新打开应用后重试。";
-  }
-  return "更新准备失败，没有修改现有客户端和当前工作区。请稍后重试。";
-}
-
 async function installDesktopUpdate({ confirmed = false } = {}) {
   if (!confirmed) {
     await promptToInstallUpdate();
@@ -903,61 +902,12 @@ async function installDesktopUpdate({ confirmed = false } = {}) {
   if (!app.isPackaged) throw new Error("desktop_update_install_requires_packaged_app");
   if (!downloadedUpdate) throw new Error("desktop_update_artifact_not_downloaded");
   publishUpdateState({ status: "installing", error: "" });
-  let workspaceStopped = false;
-  try {
-    const executablePath = app.getPath("exe");
-    let stagedBundle = null;
-    if (process.platform === "darwin") {
-      stagedBundle = await prepareMacUpdate({
-        artifactPath: downloadedUpdate.path,
-        executablePath,
-        version: downloadedUpdate.version,
-        updateRoot: updateDownloadRoot(),
-      });
-    } else if (process.platform === "win32" && downloadedUpdate.kind === "windows-squirrel-setup") {
-      await prepareWindowsUpdate({
-        artifactPath: downloadedUpdate.path,
-        executablePath,
-      });
-    } else {
-      throw new Error("desktop_update_install_platform_invalid");
-    }
-    workspaceStopped = true;
-    destroyWorkspaceView();
-    shutdownInProgress = true;
-    if (process.platform === "darwin") {
-      await launchMacUpdate({
-        executablePath,
-        processId: process.pid,
-        stagedBundle,
-        updateRoot: updateDownloadRoot(),
-        version: downloadedUpdate.version,
-      });
-    } else {
-      await launchWindowsUpdate({
-        artifactPath: downloadedUpdate.path,
-        executablePath,
-      });
-    }
-    app.quit();
-    return publicUpdateState();
-  } catch (error) {
-    shutdownInProgress = false;
-    const code = error instanceof Error ? error.message : "desktop_update_install_failed";
-    publishUpdateState({
-      status: "error",
-      error: code,
-    });
-    await showDesktopMessage({
-      type: "error",
-      title: "更新未安装",
-      message: "BizHub BOS 保持当前版本",
-      detail: desktopUpdateInstallErrorDetail(code, workspaceStopped),
-      buttons: ["好"],
-      noLink: true,
-    });
-    return publicUpdateState();
-  }
+  destroyWorkspaceView();
+  shutdownInProgress = true;
+  quitRequested = true;
+  // Windows 静默安装后自动重新打开；macOS 由系统自带的更新框架替换并重开。
+  setImmediate(() => autoUpdater.quitAndInstall(true, true));
+  return publicUpdateState();
 }
 
 async function loadConnectionProfile(filePath) {
@@ -1916,13 +1866,6 @@ async function createMainWindow() {
   });
   await mainWindow.loadURL(SHELL_URL);
   applyDesktopPreferences();
-  if (process.platform === "darwin" && app.isPackaged) {
-    await finalizePendingMacUpdate({
-      executablePath: app.getPath("exe"),
-      currentVersion: app.getVersion(),
-      updateRoot: updateDownloadRoot(),
-    }).catch(() => {});
-  }
   if (smokeProfile) await refreshSavedAccountState();
 
   if (smokeProfile) {
@@ -1939,9 +1882,7 @@ async function createMainWindow() {
   await trySavedAccountLogin();
 }
 
-if (squirrelStartupHandled) {
-  // Squirrel startup handling owns this short-lived process.
-} else if (!hasSingleInstanceLock) {
+if (!hasSingleInstanceLock) {
   app.quit();
 } else {
   app.whenReady().then(async () => {

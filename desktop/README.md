@@ -31,9 +31,9 @@ database or writer, and no customer-private Profile, rule, endpoint, or credenti
   hosts (`qilinshuzhi.com`, `www.qilinshuzhi.com`, `testflight.apple.com`).
 - **Background & Tray**: Closing the window hides it in the background while
   retaining the connected cloud Workspace; explicit quit ends the process.
-- **Updates**: Checks immutable `desktop-v*` GitHub Releases, verifies exact byte
-  size, SHA-256, and platform code signatures (macOS `codesign` TeamIdentifier /
-  Windows Authenticode thumbprint) before tearing down the Workspace or installing.
+- **Updates**: Packaged with `electron-builder` (Windows NSIS, macOS dmg/zip) and
+  updated by `electron-updater` from the newest `desktop-v*` GitHub Release that
+  carries `latest.yml` / `latest-mac.yml`, with an optional generic mirror retry.
   See [`desktop-u1-update-contract.md`](../docs/desktop-u1-update-contract.md).
 
 ## 麦克风权限
@@ -54,15 +54,14 @@ Use Node 22 on macOS arm64:
 ```bash
 npm ci
 npm test
-npm run build
 npm run verify:boundary
 npm run audit:runtime
 npm run smoke:account-flow
-npm run make
-npm run verify:artifact -- "out/BizHub Desktop-darwin-arm64"
+npm run make            # macOS arm64 dmg + zip (CSC_IDENTITY_AUTO_DISCOVERY=false for unsigned)
+npm run make:windows    # Windows x64 NSIS installer
+npm run verify:artifact -- out/mac-arm64
 ```
 
-macOS and Windows release/internal-update workflows sign and verify the shell
-directly (no local Python runtime pack preparation or rebinding). See
-[`desktop-v01-boundary.md`](../docs/desktop-v01-boundary.md) and
-[`desktop-r1-release-contract.md`](../docs/desktop-r1-release-contract.md).
+CI runs the same steps on GitHub-hosted `macos-latest` and `windows-latest`
+runners (`.github/workflows/desktop.yml`); signing secrets are used only for a
+manual run on `main`.

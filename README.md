@@ -70,7 +70,7 @@ codex plugin list --json
 | 客户的 AI 助手怎样选择配置、映射、技能或模块 | [Agent evolution](docs/agent-evolution.md)、[Customer Skill extension](docs/customer-skill-extension.md)、[Read-only extension](docs/read-only-extension.md) |
 | 用虚构样板公司演练 | [样板包说明](docs/qingyu-sample-pack.md) |
 | **客户端** | |
-| 桌面客户端 | [桌面端说明](desktop/README.md)、[桌面端 v0.1 边界](docs/desktop-v01-boundary.md)、[发布合同](docs/desktop-r1-release-contract.md)、[更新合同](docs/desktop-u1-update-contract.md) |
+| 桌面客户端 | [桌面端说明](desktop/README.md)、[桌面端 v0.1 边界](docs/desktop-v01-boundary.md)、[更新与发布合同](docs/desktop-u1-update-contract.md) |
 | 手机客户端内测 | [手机端内测指南](docs/mobile-internal-beta.md) |
 | **参与开发** | |
 | 协作规范、复用梯子、零私有词 | [AGENTS.md](AGENTS.md) |

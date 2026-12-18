@@ -12,6 +12,7 @@
 - **企业配置认两个新开关。** `set-profile` 可写 `enabledBlocks`（业务块按需显示，不写等于全开）和 `scanDirectSubmit`（扫码直提，不写按关）；名单明确列出 `hr` 时顺带装 ERPNext 官方人事应用，只装不卸。
 - **安装器认两种镜像来源。** 除原有的外部构建来源外，也认本仓官方 `generic-images.yml` 在主线或版本标签上的构建，运行时依赖锁新旧名二选一；本版仍用原来的镜像清单，换源在后续版本做。
 - **端到端脚本的私有词比对与其他三处同口径。** 两个材料词按整词判，其余键照旧按子串拦截。
+- **桌面端换成成熟的打包与更新组件。** 弃用已停更的 Squirrel 和自写更新器，改用 electron-builder（Windows NSIS 安装包、macOS dmg/zip）加 electron-updater；显示名和应用标识不变，老用户不用重新登录。发布时继续附老格式 `desktop-update.json`，0.1.37 可一键升到新安装包，新安装包会先静默卸掉旧 Squirrel 程序。桌面工作流收成一条，只用 GitHub 官方托管机。
 
 ## v0.9.0
 

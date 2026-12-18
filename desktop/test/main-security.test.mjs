@@ -211,7 +211,7 @@ test("desktop preferences remain bounded and gate only shell lifecycle behavior"
     "automaticUpdates: true",
   ]) assert.ok(preferences.includes(value), value);
   assert.match(main, /desktopPreferences\.zoomPercent \/ 100/);
-  assert.match(main, /app\.setLoginItemSettings\(\{\s+openAtLogin: desktopPreferences\.launchAtLogin,\s+\.\.\.\(squirrelLoginItem\(app\.getPath\("exe"\)\) \|\| \{\}\),\s+\}\)/);
+  assert.match(main, /app\.setLoginItemSettings\(\{ openAtLogin: desktopPreferences\.launchAtLogin \}\)/);
   assert.match(main, /!autoUpdateSuppressed\(\) && desktopPreferences\.automaticUpdates/);
   for (const preload of [cloudPreload, shellPreload]) {
     assert.ok(preload.includes("getPreferences"));
@@ -224,9 +224,11 @@ test("desktop preferences remain bounded and gate only shell lifecycle behavior"
   }
 });
 
-test("desktop package keeps Node runtime empty and cloud trust public-only", async () => {
+test("desktop package ships only electron-updater at runtime and cloud trust public-only", async () => {
   const packageJson = JSON.parse(await readFile(path.join(ROOT, "package.json"), "utf8"));
-  assert.equal(packageJson.dependencies, undefined);
+  assert.deepEqual(Object.keys(packageJson.dependencies), ["electron-updater"]);
+  assert.equal(packageJson.build.productName, "BizHub Desktop");
+  assert.equal(packageJson.build.appId, "com.bizhub.desktop");
   const trustStore = JSON.parse(
     await readFile(path.join(ROOT, "config", "trusted-connection-keys.json"), "utf8"),
   );
@@ -237,10 +239,8 @@ test("desktop package keeps Node runtime empty and cloud trust public-only", asy
   const updateChannel = JSON.parse(
     await readFile(path.join(ROOT, "config", "update-channel.json"), "utf8"),
   );
-  assert.equal(updateChannel.schema_version, "bizhub.desktop-update-channel.v1");
-  assert.equal(updateChannel.artifact_fallback_base_url, undefined);
-  assert.equal("primary_manifest_url" in updateChannel, false);
-  assert.equal(updateChannel.release_api_url.startsWith("https://api.github.com/"), true);
+  assert.equal(updateChannel.schema_version, "bizhub.desktop-update-channel.v2");
+  assert.equal(updateChannel.repository, "kingcharleslzy-ai/bizhub-bos");
   assert.ok(!containsPrivateMarker(JSON.stringify(updateChannel), "site"));
 });
 
@@ -274,9 +274,10 @@ test("desktop shell exposes only cloud, account, update, and preference IPC", as
   const preload = await readFile(path.join(ROOT, "electron", "preload.cjs"), "utf8");
   const cloudPreload = await readFile(path.join(ROOT, "electron", "cloud-preload.cjs"), "utf8");
   for (const required of [
-    "handleSquirrelStartup",
-    "checkForUpdate",
-    "downloadUpdateArtifact",
+    'require("electron-updater")',
+    "autoUpdater.checkForUpdates()",
+    "autoUpdater.downloadUpdate()",
+    "autoUpdater.quitAndInstall(",
   ]) {
     assert.ok(main.includes(required), required);
   }
@@ -312,7 +313,5 @@ test("desktop shell exposes only cloud, account, update, and preference IPC", as
   }
   assert.ok(!cloudPreload.includes("node:child_process"));
   assert.ok(!cloudPreload.includes("node:fs"));
-  const squirrelStartup = await readFile(path.join(ROOT, "electron", "squirrel-startup.cjs"), "utf8");
-  assert.ok(squirrelStartup.includes("--squirrel-install"));
-  assert.ok(squirrelStartup.includes("--squirrel-uninstall"));
+  assert.match(main, /path\.join\(app\.getPath\("appData"\), "BizHub Desktop"\)/);
 });
