@@ -284,16 +284,25 @@ async function verifyWindowsUpdateSignature({
   const currentStatus = String(parsed?.current?.status || "");
   const candidateThumbprint = String(parsed?.candidate?.thumbprint || "").replace(/\s+/g, "").toUpperCase();
   const currentThumbprint = String(parsed?.current?.thumbprint || "").replace(/\s+/g, "").toUpperCase();
-  if (
-    candidateStatus !== "Valid"
-    || currentStatus !== "Valid"
-    || !/^[0-9A-F]{40}$/.test(candidateThumbprint)
-    || !/^[0-9A-F]{40}$/.test(currentThumbprint)
-  ) {
-    throw new Error("desktop_update_windows_signature_invalid");
-  }
-  if (candidateThumbprint !== currentThumbprint) {
-    throw new Error("desktop_update_windows_signer_mismatch");
+  const candidateSigned = candidateStatus === "Valid" && /^[0-9A-F]{40}$/.test(candidateThumbprint);
+  if (currentStatus === "NotSigned") {
+    // An unsigned install has no signer to pin; the update manifest fetched over
+    // HTTPS plus the verified SHA-256 is the same trust as the first install.
+    // A candidate that carries a broken signature is still refused.
+    if (candidateStatus !== "NotSigned" && !candidateSigned) {
+      throw new Error("desktop_update_windows_signature_invalid");
+    }
+  } else {
+    if (
+      !candidateSigned
+      || currentStatus !== "Valid"
+      || !/^[0-9A-F]{40}$/.test(currentThumbprint)
+    ) {
+      throw new Error("desktop_update_windows_signature_invalid");
+    }
+    if (candidateThumbprint !== currentThumbprint) {
+      throw new Error("desktop_update_windows_signer_mismatch");
+    }
   }
   return {
     candidate: {

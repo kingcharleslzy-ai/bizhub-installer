@@ -202,7 +202,7 @@ test("desktop preferences remain bounded and gate only shell lifecycle behavior"
     "automaticUpdates: true",
   ]) assert.ok(preferences.includes(value), value);
   assert.match(main, /desktopPreferences\.zoomPercent \/ 100/);
-  assert.match(main, /app\.setLoginItemSettings\(\{ openAtLogin: desktopPreferences\.launchAtLogin \}\)/);
+  assert.match(main, /app\.setLoginItemSettings\(\{\s+openAtLogin: desktopPreferences\.launchAtLogin,\s+\.\.\.\(squirrelLoginItem\(app\.getPath\("exe"\)\) \|\| \{\}\),\s+\}\)/);
   assert.match(main, /!autoUpdateSuppressed\(\) && desktopPreferences\.automaticUpdates/);
   for (const preload of [cloudPreload, shellPreload]) {
     assert.ok(preload.includes("getPreferences"));

@@ -210,6 +210,44 @@ test("verifies Windows Authenticode signature and signer thumbprint before launc
     /desktop_update_windows_signer_mismatch/,
   );
   assert.equal(spawned.length, 1);
+
+  const signatures = (candidate, current) => async () => ({
+    stdout: JSON.stringify({ candidate, current }),
+    stderr: "",
+  });
+  const unsigned = { status: "NotSigned", thumbprint: "", subject: "" };
+  const signed = { status: "Valid", thumbprint, subject: "CN=Example Publisher" };
+
+  // Existing unsigned installs rely on the HTTPS manifest and verified SHA-256.
+  await launchWindowsUpdate({
+    artifactPath: "/tmp/Setup.exe",
+    executablePath: "/tmp/BizHub Desktop.exe",
+    execFileImpl: signatures(unsigned, unsigned),
+    spawnImpl,
+  });
+  await launchWindowsUpdate({
+    artifactPath: "/tmp/Setup.exe",
+    executablePath: "/tmp/BizHub Desktop.exe",
+    execFileImpl: signatures(signed, unsigned),
+    spawnImpl,
+  });
+  assert.equal(spawned.length, 3);
+
+  for (const [candidate, current] of [
+    [{ status: "HashMismatch", thumbprint, subject: "CN=Example Publisher" }, unsigned],
+    [unsigned, { status: "HashMismatch", thumbprint, subject: "CN=Example Publisher" }],
+  ]) {
+    await assert.rejects(
+      launchWindowsUpdate({
+        artifactPath: "/tmp/Setup.exe",
+        executablePath: "/tmp/BizHub Desktop.exe",
+        execFileImpl: signatures(candidate, current),
+        spawnImpl,
+      }),
+      /desktop_update_windows_signature_invalid/,
+    );
+  }
+  assert.equal(spawned.length, 3);
 });
 
 test("removes the macOS rollback bundle only after exact-version startup", { skip: process.platform !== "darwin" }, async () => {

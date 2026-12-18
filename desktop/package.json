@@ -1,7 +1,7 @@
 {
   "name": "bizhub-desktop",
   "productName": "BizHub Desktop",
-  "version": "0.1.36",
+  "version": "0.1.37",
   "description": "Customer-neutral BizHub desktop shell",
   "main": "electron/main.cjs",
   "author": "kingcharleslzy-ai",
