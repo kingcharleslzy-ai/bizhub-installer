@@ -1,5 +1,12 @@
 # Changelog
 
+## 未发版（main）
+
+- **开箱不再卡在恢复演练。** 装完由管理员显式批准一次（`restart --open-business --approve open-business:<plan_hash>`）即可登录录入；新站给 72 小时宽限，截止时间写进安装状态并在 `/backup-status.json` 显示，重启不重置。
+- **备份断了只提醒、不拦写。** 取消“异地备份租约过期只读降级”；宽限过后异地备份 72 小时没成功（或本机备份失败），公开状态 `status` 置为 `failed` 让管理页挂红条，并给值班台落一条“备份提醒”待办。收件与值班台服务号不再看任何备份租约，只在停站维护或未开业时关闭。
+- **补齐正式态每晚本机备份。** 开放业务时自动装好并启用 `bizhub-backup.timer`（运维自写的同名定时器不动）；每次备份先在本机留一份官方 `bench backup --with-files` 备份集（默认保留 7 份，可在 `/etc/bizhub/backup.env` 改目录与份数），配了 `/etc/bizhub/restic.env` 就把同一份再加密上传异地。
+- **三个状态分开显示。** `bizhubctl status` 与 `/backup-status.json` 分列本机备份、异地上传、恢复演练；`verify-offsite-drill` 成功后自动记进状态并给出大白话结果说明，`--accept-drill` 旧入口保留兼容。
+
 ## v0.9.0
 
 公开正式通用版 `v0.9.0`。三件通用镜像从最新精修主线一次重打并按 `@sha256:` 固定摘要从公开 GHCR 匿名增量拉取，同源于通用底座提交 `5f35bf867411`（完整提交号 `5f35bf8674112d143c0c28000ebc2546657309e7`），镜像来源清单 `install/manifest.json` 的 SHA-256 为 `79070b3dd0f54f6e1c76c6e8c8f99716739c350615dfc0b924c9a435c33fc8b3`，随本版一起由 GitHub 制品证明签名。

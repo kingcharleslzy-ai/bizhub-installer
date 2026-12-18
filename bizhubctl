@@ -85,6 +85,12 @@ CHANNEL_INTAKE_ENV_VARS = (
     "DINGTALK_INTAKE_ENABLED", "DINGTALK_CLIENT_ID", "DINGTALK_CLIENT_SECRET", "DINGTALK_CORP_ID", "DINGTALK_INTAKE_CONVERSATIONS",
 )
 BACKUP_LEASE_SECONDS = 259200
+# Business access opened by explicit approval never expires on backup age (owner decision 2026-12-18).
+# Readers still compare "expires" with the clock, so a live record carries the largest ISO date.
+LIVE_ACCESS_EXPIRES = 253402300799
+NEW_SITE_GRACE_SECONDS = 259200
+LOCAL_BACKUP_KEEP = 7
+BACKUP_TIMER_MARK = "# Managed by bizhubctl: nightly local backup, plus offsite when /etc/bizhub/restic.env exists."
 INTERRUPTED_STATUSES = ("maintenance_interrupted", "restricted")
 CGNAT_NETWORK = ipaddress.ip_network("100.64.0.0/10")
 IPV6_ULA_NETWORK = ipaddress.ip_network("fc00::/7")
@@ -638,7 +644,7 @@ def make_plan(args: argparse.Namespace) -> dict[str, Any]:
         "company_profile": profile,
         "administrator": {"username": args.admin_username.strip(), "password_source": "interactive_tty_or_local_file"},
         "expected_changes": [
-            "sample access only until scheduled offsite recovery is proven; degrade to read-only if live 72h backup lease expires",
+            "sample access until an administrator explicitly opens business; backup age never blocks writes (nightly local backup, optional offsite, 72h alert)",
             "create protected BizHub config, data, backup, and install-state paths (0750/0600)",
             "pull pinned immutable public ERPNext, generic runtime, and prebuilt generic edge images (zero target-host Node/Vite build)",
             "initialize one clean generic ERPNext company site with TTY or root-protected file administrator password",
@@ -1030,7 +1036,7 @@ def duty_paused():
         return True
     if state.get("status") == "blocked" and state.get("failure_category") == "control_unreadable":
         inst = current_state() or {}
-        if inst.get("mode") == "live" and float(inst.get("expires") or 0) > time.time():
+        if inst.get("mode") == "live":
             return False
     return (state.get("status") in {"paused", "blocked", "unreadable"}
             or state.get("failure_category") in {"task_permission", "task_unavailable", "configuration"}
@@ -1722,13 +1728,14 @@ def publish_access(state):
     synthetic = state.get("synthetic", False) and state["mode"] == "sample"
     ever_live = bool(state.get("mode") == "live" or state.get("receipt") or state.get("ever_live"))
     epoch = state.get("company_profile", {}).get("authority_epoch", 1)
-    publish("access", {"expires": state.get("expires", 0) if state["mode"] == "live" else 0,
+    publish("access", {"expires": LIVE_ACCESS_EXPIRES if state["mode"] == "live" else 0,
                        "ever_live": ever_live, "authority_epoch": epoch,
                        "synthetic": synthetic, "sample_direct": synthetic and ROOT != Path("/")
                        and state["company_profile"]["profile_id"] == "qingyu-sample"
                        and state["instance"]["bind_address"] == "127.0.0.1"
                        and state["instance"]["compose_project"] == sample_project_name(ROOT)
                        and worker_role(state["instance"]) == "off"})
+    publish_backup(state)
 
 
 def publish(name, payload):
@@ -2451,50 +2458,145 @@ def resume(state, *, paused=False, recreate_erp=False):
         start_worker(state["instance"])
 
 
+_SERVICE_ACCESS: Any = None
+
+
+def backup_health(state: dict[str, Any]) -> dict[str, Any]:
+    """Same three-state view and alert rule the public status page uses (deploy/service_access.py)."""
+    global _SERVICE_ACCESS
+    if _SERVICE_ACCESS is None:
+        loader = SourceFileLoader("bizhub_service_access", str(repository_root() / "deploy/service_access.py"))
+        spec = spec_from_loader(loader.name, loader)
+        assert spec is not None and spec.loader is not None
+        _SERVICE_ACCESS = module_from_spec(spec)
+        spec.loader.exec_module(_SERVICE_ACCESS)
+    return _SERVICE_ACCESS.backup_health(backup_record(state), business_open=state.get("mode") == "live")
+
+
+def backup_record(state):
+    point = state.get("backup") or {}
+    ok = point.get("status") == "ok"
+    offsite = state.get("offsite_backup") or (
+        {"status": "ok", "last_ok_at": point.get("recovery_point")} if ok and point.get("rehearsal") is False else {})
+    drill = state.get("restore_drill") or (
+        {"status": "verified", "mode": state.get("drill_mode", "independent_host")} if state.get("receipt") else {})
+    return {"status": point.get("status", "unverified"), "recovery_point": point.get("recovery_point"),
+            "gap": "since recovery_point" if ok else "unknown", "rehearsal": bool(point.get("rehearsal")),
+            "offsite_verified": ok and point.get("rehearsal") is False and point.get("repository") == state.get("repository"),
+            "business_open": state.get("mode") == "live", "opened_at": state.get("opened_at"),
+            "grace_until": state.get("grace_until"), "local_backup": state.get("local_backup") or {},
+            "offsite_backup": offsite, "restore_drill": {k: drill.get(k) for k in ("status", "at", "mode")}}
+
+
 def publish_backup(state):
-    point = state["backup"]
-    verified = (state["mode"] == "live" and bool(state.get("receipt")) and point["rehearsal"] is False
-                and point["repository"] == state.get("repository") and state["expires"] > time.time()
-                and state["expires"] == datetime.fromisoformat(point["recovery_point"]).timestamp() + BACKUP_LEASE_SECONDS)
-    publish("backup", {"status": point["status"], "recovery_point": point["recovery_point"],
-                       "gap": "since recovery_point", "rehearsal": point["rehearsal"], "offsite_verified": verified})
+    publish("backup", backup_record(state))
+
+
+def local_backup_settings() -> tuple[Path, int]:
+    """Optional /etc/bizhub/backup.env: LOCAL_BACKUP_DIR (absolute) and LOCAL_BACKUP_KEEP (sets kept)."""
+    settings = read_env_file(ETC / "backup.env")
+    base = Path(settings.get("LOCAL_BACKUP_DIR") or BACKUPS)
+    keep = int(settings.get("LOCAL_BACKUP_KEEP") or LOCAL_BACKUP_KEEP)
+    if not base.is_absolute() or base.is_symlink() or not 1 <= keep <= 90:
+        raise ValueError("LOCAL_BACKUP_DIR must be an absolute real directory and LOCAL_BACKUP_KEEP 1-90")
+    root = base / "local"  # pruning only ever touches this dedicated subdirectory
+    if root.is_symlink():
+        raise RuntimeError("refusing symlink at local backup directory")
+    root.mkdir(parents=True, exist_ok=True)
+    os.chmod(root, 0o700)
+    if os.geteuid() == 0:
+        os.chown(root, 0, 0)
+    return root, keep
+
+
+def ensure_backup_timer() -> str:
+    """Install and enable the nightly backup timer unless the operator already manages their own units."""
+    if ROOT != Path("/") or not shutil.which("systemctl"):
+        return "skipped"
+    units = {Path("/etc/systemd/system/bizhub-backup.service"): (
+        f"{BACKUP_TIMER_MARK}\n[Unit]\nDescription=BizHub nightly backup\nAfter=docker.service network-online.target\n"
+        f"[Service]\nType=oneshot\nExecStart={repository_root() / 'bizhubctl'} backup --label scheduled\nTimeoutStartSec=3h\n"),
+        Path("/etc/systemd/system/bizhub-backup.timer"): (
+        f"{BACKUP_TIMER_MARK}\n[Unit]\nDescription=BizHub nightly backup schedule\n[Timer]\n"
+        "OnCalendar=*-*-* 02:30:00\nRandomizedDelaySec=30m\nPersistent=true\n[Install]\nWantedBy=timers.target\n")}
+    if any(path.exists() and not path.read_text(encoding="utf-8").startswith(BACKUP_TIMER_MARK) for path in units):
+        return "operator_managed"
+    changed = False
+    for path, body in units.items():
+        if not path.exists() or path.read_text(encoding="utf-8") != body:
+            write_secure(path, body.encode())
+            path.chmod(0o644)
+            changed = True
+    if changed:
+        run(["systemctl", "daemon-reload"])
+    run(["systemctl", "enable", "--now", "bizhub-backup.timer"])
+    return "enabled"
 
 
 def backup_instance(args):
+    """Every run keeps a local set; with /etc/bizhub/restic.env the same set is also uploaded offsite.
+    A failure is recorded and reported, never turned into a write block."""
     state = installed_or_interrupted()
     if not re.fullmatch(r"[A-Za-z0-9._-]{1,48}", args.label):
         raise ValueError("invalid backup label")
     if args.rehearsal and (state["mode"] != "sample" or not state.get("synthetic")):
         raise RuntimeError("rehearsal repository only for samples")
+    local_root, keep = local_backup_settings()
+    offsite_on = args.rehearsal or (ETC / "restic.env").exists()
+    started = now()
+    local = {**(state.get("local_backup") or {}), "last_attempt_at": started, "keep": keep}
+    offsite = {**(state.get("offsite_backup") or {}), **({"last_attempt_at": started} if offsite_on else {"status": "not_configured"})}
+    changes: dict[str, Any] = {}
+    result: dict[str, Any] = {"status": "ok", "snapshot": None, "rehearsal": args.rehearsal}
+    error: Exception | None = None
+    snap_dir = local_root / f"{datetime.now(UTC).strftime('%Y%m%dT%H%M%SZ')}-{args.label}-{secrets.token_hex(3)}"
     try:
-        env = restic_env(args.rehearsal)
-        repository = remote_id(env)
-        if state.get("repository", repository) != repository:
-            raise RuntimeError("repository changed; repeat recovery drill")
-        with tempfile.TemporaryDirectory(dir=BACKUPS) as tmp:
-            window = freeze(state)
-            try:
-                meta = snapshot(state, Path(tmp), window, args.label, rehearsal=args.rehearsal)
-            finally:
-                if closed_window(state) == window:
-                    resume(state)
-                else:
-                    raise RuntimeError("backup isolation changed; site left in maintenance_interrupted state")
-            snapshot_id = upload(env, tmp, "bizhub-rehearsal" if args.rehearsal else "bizhub")
-        result = {"snapshot": snapshot_id, "recovery_point": meta["created_at"], "status": "ok",
-                  "rehearsal": args.rehearsal, "repository": repository}
-        state["backup"] = result
-        if state["mode"] == "live":
-            state["expires"] = datetime.fromisoformat(meta["created_at"]).timestamp() + BACKUP_LEASE_SECONDS
-            state["ever_live"] = True
-            publish_access(state)
-        write_state(state)
-        publish_backup(state)
-        return result
-    except Exception:
-        publish("backup", {"status": "failed", "gap": "unknown",
-                           "recovery_point": state.get("backup", {}).get("recovery_point")})
-        raise
+        os.mkdir(snap_dir, 0o700)
+        window = freeze(state)
+        try:
+            meta = snapshot(state, snap_dir, window, args.label, rehearsal=args.rehearsal)
+        finally:
+            if closed_window(state) == window:
+                resume(state)
+            else:
+                raise RuntimeError("backup isolation changed; site left in maintenance_interrupted state")
+        local.update(status="ok", last_ok_at=meta["created_at"])
+        result.update(recovery_point=meta["created_at"], local_path=str(snap_dir))
+        _prune_snapshots(local_root, keep=keep)
+    except Exception as exc:
+        local["status"], error = "failed", exc
+        shutil.rmtree(snap_dir, ignore_errors=True)
+    if error is None and offsite_on:
+        try:
+            env = restic_env(args.rehearsal)
+            repository = remote_id(env)
+            if state.get("repository") not in (None, repository):
+                changes.update(receipt=None, restore_drill=None)  # a drill proves only its own repository
+            snapshot_id = upload(env, snap_dir, "bizhub-rehearsal" if args.rehearsal else "bizhub")
+            changes.update(repository=repository, backup={"snapshot": snapshot_id, "recovery_point": meta["created_at"],
+                                                          "status": "ok", "rehearsal": args.rehearsal, "repository": repository})
+            offsite.update(status="ok", last_ok_at=meta["created_at"], rehearsal=args.rehearsal)
+            result.update(snapshot=snapshot_id, repository=repository)
+        except Exception as exc:
+            offsite["status"], error = "failed", exc
+    latest = current_state() or state
+    latest.update(local_backup=local, offsite_backup=offsite, **changes)
+    for key in [k for k, v in latest.items() if v is None and k in ("receipt", "restore_drill")]:
+        latest.pop(key)
+    write_state(latest)
+    publish_backup(latest)
+    health = backup_health(latest)
+    result.update(local=health["local_backup"], offsite=health["offsite_backup"], alerts=health["alerts"])
+    if health["alerts"] and latest.get("status") == "installed":
+        try:
+            _run_erpnext_bootstrap({"action": "duty_alert", "site": latest["instance"]["erpnext_site"],
+                                    "codes": health["alerts"], "message": health["alert_message"]}, redact=[], timeout=180)
+            result["duty_alert"] = "raised"
+        except (RuntimeError, OSError, subprocess.SubprocessError, ValueError):
+            result["duty_alert"] = "failed"
+    if error is not None:
+        raise error
+    return result
 
 
 def restore_instance(args):
@@ -2589,26 +2691,35 @@ def verify_drill(env, proof_id, state, snapshot_id, source_plan, origin, *, targ
     return receipt
 
 
+def open_business(state):
+    """Explicit administrator approval opens ledger writes. Restore drills and backup age are not preconditions."""
+    if state["source"].get("rehearsal_only") or state["company_profile"]["profile_id"] == "qingyu-sample":
+        raise RuntimeError("a rehearsal or sample project cannot be activated")
+    opened = state.get("opened_at") or now()
+    grace = datetime.fromtimestamp(datetime.fromisoformat(opened).timestamp() + NEW_SITE_GRACE_SECONDS, UTC).isoformat()
+    state.update(mode="live", ever_live=True, synthetic=False, opened_at=opened, grace_until=state.get("grace_until") or grace)
+    state["backup_timer"] = ensure_backup_timer()
+
+
+def record_drill(state, proof_id, mode):
+    state.update(receipt=proof_id, drill_mode=mode, restore_drill={"status": "verified", "at": now(), "mode": mode})
+
+
 def accept_drill(state, proof_id):
+    """Older activation path kept for compatibility: records a drill receipt and opens business."""
     if state["source"].get("rehearsal_only") or state["company_profile"]["profile_id"] == "qingyu-sample":
         raise RuntimeError("a rehearsal or sample project cannot be activated")
     env = restic_env(False)
-    point = state["backup"]
-    if point["rehearsal"] or point["repository"] != remote_id(env):
+    point = state.get("backup") or {}
+    if point.get("rehearsal") is not False or point.get("repository") != remote_id(env):
         raise RuntimeError("no verified offsite backup")
     receipt = verify_drill(
         env, proof_id, state, point["snapshot"], state["plan_hash"], target_fingerprint(),
         allow_same_host_isolated=True,
     )
-    expires = datetime.fromisoformat(point["recovery_point"]).timestamp() + BACKUP_LEASE_SECONDS
-    if expires <= time.time():
-        raise RuntimeError("backup expired")
-    run(["systemctl", "is-enabled", "--quiet", "bizhub-backup.timer"])
-    run(["systemctl", "is-active", "--quiet", "bizhub-backup.timer"])
-    state.update(
-        mode="live", ever_live=True, synthetic=False, repository=point["repository"],
-        expires=expires, receipt=proof_id, drill_mode=receipt.get("drill_mode", "independent_host"),
-    )
+    state["repository"] = point["repository"]
+    record_drill(state, proof_id, receipt.get("drill_mode", "independent_host"))
+    open_business(state)
 
 
 def promote_recovery(args):
@@ -2646,8 +2757,6 @@ def promote_recovery(args):
     check_running_ids(state["image_ids"])
     wait_healthy(state)
     write_state(state)
-    if proof:
-        publish_backup(state)
     publish_access(state)
     return {"status": "promoted", "mode": "live", "outbound_connectors": "paused"}
 
@@ -2656,7 +2765,11 @@ def restart_instance(args):
     if args.promote_recovery:
         return promote_recovery(args)
     state = installed_or_interrupted()
-    if args.accept_drill:
+    if getattr(args, "open_business", False):
+        if args.approve != f"open-business:{state['plan_hash']}":
+            raise RuntimeError("explicit business approval required: --approve open-business:<plan_hash>")
+        open_business(state)
+    elif args.accept_drill:
         if args.approve != f"activate:{state['plan_hash']}:{args.accept_drill}":
             raise RuntimeError("explicit activation approval required")
         accept_drill(state, args.accept_drill)
@@ -2665,9 +2778,10 @@ def restart_instance(args):
     check_worker_support(state)
     freeze(state)
     resume(state)
-    if args.accept_drill:
-        publish_backup(state)
-    return {"status": "restarted", "health": state["health"], "mode": state["mode"]}
+    result = {"status": "restarted", "health": state["health"], "mode": state["mode"]}
+    if state["mode"] == "live":
+        result["backup"] = backup_health(state)
+    return result
 
 
 def verify_instance() -> dict[str, Any]:
@@ -2954,6 +3068,8 @@ def update_instance(args):
         reoverlaid_custom is not None and reoverlaid_custom is not old_custom
     )
     resume(candidate, recreate_erp=recreate_erp)
+    if candidate.get("mode") == "live":
+        ensure_backup_timer()
     return {"status": "updated", "health": candidate["health"], "resources": candidate["resources"],
             "company_profile_transition": transition, "schema_migrated": schema_migrated,
             "snapshot_id": snap_id, "snapshot_path": str(snap_dir)}
@@ -5175,9 +5291,16 @@ def verify_offsite_drill(args: argparse.Namespace) -> dict[str, Any]:
             write_secure(Path(proof) / "receipt.json", canonical(receipt))
             proof_id = upload(env, proof, "bizhub-restore-drill")
 
+    if not args.rehearsal:
+        latest = current_state() or state
+        record_drill(latest, proof_id, SAME_HOST_DRILL_MODE)
+        write_state(latest)
+        publish_backup(latest)
     return {
         "status": "drill_verified", "drill_mode": SAME_HOST_DRILL_MODE, "drill_scope_note": SAME_HOST_DRILL_NOTE,
         "snapshot": snapshot_id, "receipt": proof_id, "rehearsal": bool(args.rehearsal),
+        "guide": "恢复演练通过：最新异地加密备份已在本机隔离环境完整还原，账本、附件和设置核对一致，正式站没有停机。"
+                 "这只证明备份拉得回来；整机损坏时，仍要在另一台干净机器上用 restore 接管。",
     }
 
 
@@ -5811,6 +5934,8 @@ def parser() -> argparse.ArgumentParser:
     restart = commands.add_parser("restart")
     restart.add_argument("--approve")
     recovery = restart.add_mutually_exclusive_group()
+    recovery.add_argument("--open-business", action="store_true",
+                          help="explicitly open ledger writes; approve with open-business:<plan_hash>")
     recovery.add_argument("--accept-drill")
     recovery.add_argument("--promote-recovery", action="store_true")
     backup = commands.add_parser("backup")
@@ -5922,6 +6047,8 @@ def main() -> None:
                     "services": services,
                     "cloud_duty": cloud_duty_status(state["instance"]),
                     "resources": container_resource_status(state["instance"]) if running else None,
+                    "business_open": state.get("mode") == "live",
+                    "backup": backup_health(state),
                     "state": state,
                 }
         elif args.command == "restart":

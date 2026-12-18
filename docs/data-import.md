@@ -32,8 +32,9 @@ mutations.
 
 Controlled ERPNext configuration, custom fields, print formats, and batch CSV
 imports run directly against Frappe `v16.61.0` native `POST /api/v2/mcp` (13
-built-in tools), REST v2, and `/api/method/upload_file` + `Data Import` once the
-verified offsite backup lease (`site_stage: "live"`) is active. Permissions rely
+built-in tools), REST v2, and `/api/method/upload_file` + `Data Import` once an
+administrator has explicitly opened business (`site_stage: "live"`); backup age
+never blocks these writes. Permissions rely
 100% on ERPNext native accounts and roles (administrator/developer accounts carry
 full authority; employee accounts remain restricted to their assigned ERPNext
 roles), while opening balances go through the single opening-balance Owner

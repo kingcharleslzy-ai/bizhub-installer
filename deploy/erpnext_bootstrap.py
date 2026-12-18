@@ -726,6 +726,32 @@ def update_profile_pack(spec: dict[str, object]) -> dict[str, object]:
     return {"status": "updated", "site": site, "keys": sorted(merged.keys()), "profile_sha256": digest}
 
 
+def raise_duty_alert(spec: dict[str, object]) -> dict[str, object]:
+    """One open duty-desk ToDo per backup alert; never touches ledger documents."""
+    import frappe
+
+    site = str(spec["site"])
+    message = str(spec.get("message") or "").strip()
+    if not message or len(message) > 1000:
+        raise ValueError("duty alert message required")
+    read_site_db_name(site, sites_dir=SITES_DIR)
+    os.chdir(SITES_DIR)
+    frappe.init(site=site)
+    frappe.connect()
+    try:
+        frappe.set_user("Administrator")
+        user = f"bizhub-task@{site}"
+        description = "【备份提醒】" + message
+        if frappe.db.exists("ToDo", {"allocated_to": user, "status": "Open", "description": description}):
+            return {"status": "exists"}
+        frappe.get_doc({"doctype": "ToDo", "allocated_to": user, "status": "Open", "priority": "High",
+                        "description": description, "assigned_by": "Administrator"}).insert(ignore_permissions=True)
+        frappe.db.commit()
+        return {"status": "raised"}
+    finally:
+        frappe.destroy()
+
+
 def create_site_in_process(site: str, db_root_password: str, admin_password: str) -> None:
     """Create the ERPNext site in-process via Click so passwords never appear in argv."""
     script = r"""
@@ -1464,6 +1490,8 @@ def main() -> int:
         result = manage_ai_access(spec)
     elif action == "set_profile":
         result = update_profile_pack(spec)
+    elif action == "duty_alert":
+        result = raise_duty_alert(spec)
     elif action == "pre_custom_apply_check":
         result = pre_custom_apply_check(spec)
     elif action == "export_custom_schema":

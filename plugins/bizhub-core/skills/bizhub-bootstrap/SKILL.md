@@ -1,14 +1,14 @@
 ---
 name: bizhub-bootstrap
-description: 按 kingcharleslzy-ai/bizhub-bos 的固定版本，用大白话中文带用户从零装好一套私有「必知 · BizHub BOS」（ERPNext v16.61.0 + 通用 BOS，单公司），完成第 0 步异地加密备份演练解锁，按 ERPNext 原生账号与角色分级签发钥匙，并经原生 /api/v2/mcp 13 工具与期初负责方代办公司配置、自定义栏位、打印格式与主档/期初导入。Use when a user provides this repository URL, a fixed release tag, or /app/llms.txt, asks to deploy BizHub on Ubuntu 24.04, unlock offsite backup, issue or connect native ERPNext API keys, customize ERPNext v16 settings/fields/prints, or import masters and opening balances. Keep passwords and keys out of chat, require the exact plan hash before host mutation, and do not create extra generic Skills.
+description: 按 kingcharleslzy-ai/bizhub-bos 的固定版本，用大白话中文带用户从零装好一套私有「必知 · BizHub BOS」（ERPNext v16.61.0 + 通用 BOS，单公司），完成第 0 步管理员显式开放业务，按 ERPNext 原生账号与角色分级签发钥匙，并经原生 /api/v2/mcp 13 工具与期初负责方代办公司配置、自定义栏位、打印格式与主档/期初导入。Use when a user provides this repository URL, a fixed release tag, or /app/llms.txt, asks to deploy BizHub on Ubuntu 24.04, open business and check backups, issue or connect native ERPNext API keys, customize ERPNext v16 settings/fields/prints, or import masters and opening balances. Keep passwords and keys out of chat, require the exact plan hash before host mutation, and do not create extra generic Skills.
 ---
 
 # 必知 · BizHub BOS 开箱与智能建站唯一手册（bizhub-bootstrap）
 
 动手前先读一遍[共享 Agent 合同](references/agent-contract.md)与[26 项 ERPNext `v16.61.0` 官方高频配置只读查证表](references/erpnext-v16-official-settings.md)。
-本文件是公开仓唯一权威安装、备份解锁与建站定制操作正文（`/app/llms.txt` 与根 `AGENTS.md` 均指向此处），不套用任何单一客户的私有规则。
+本文件是公开仓唯一权威安装、开放业务、备份与建站定制操作正文（`/app/llms.txt` 与根 `AGENTS.md` 均指向此处），不套用任何单一客户的私有规则。
 
-部署与宿主机运维只认仓库里的 `bizhubctl`；安装与只读体检插件只认唯一的 `bizhub-mcp`；异地备份租约有效期间（`site_stage: "live"`），账本配置与批量导入直连账本原生 `POST /api/v2/mcp`（13 个内置工具）与标准 REST 接口，权限边界 `100%` 由 ERPNext 原生账号与角色体系决定。
+部署与宿主机运维只认仓库里的 `bizhubctl`；安装与只读体检插件只认唯一的 `bizhub-mcp`；管理员显式开放业务后（`site_stage: "live"`），账本配置与批量导入直连账本原生 `POST /api/v2/mcp`（13 个内置工具）与标准 REST 接口，权限边界 `100%` 由 ERPNext 原生账号与角色体系决定。
 
 ## 怎么跟用户说话
 
@@ -51,19 +51,22 @@ description: 按 kingcharleslzy-ai/bizhub-bos 的固定版本，用大白话中�
 
 ## 第二部分：建站定制与数据导入标准闭环（第 0 步 ～ 第 6 步）
 
-### 第 0 步：检查五态 `site_stage` 并完成异地加密备份演练解锁
+### 第 0 步：看 `site_stage`，由管理员显式开放业务
 
-在尝试任何登录、配置或导入前，先读取公开状态接口 `GET https://<客户域名>/backup-status.json`（或调 `bizhub-mcp` 的 `bizhub_backup_status`），按返回的 `site_stage` 五态精确引导：
+在尝试任何登录、配置或导入前，先读取公开状态接口 `GET https://<客户域名>/backup-status.json`（或调 `bizhub-mcp` 的 `bizhub_backup_status`），按 `site_stage` 引导：
 
-- `"new_install"`：刚装完尚未完成首次异地加密备份。用大白话告知用户：**在配好真实异地 `restic` 加密备份（S3 HTTPS 或 SFTP 独立故障域）并通过恢复演练前，系统锁死在样板只读态，所有写接口一律 `403`**。按同版本 `docs/operations.md` 指导用户把仓库地址与密码文件路径写入仅 `root` 可读（`0600`）的 `/etc/bizhub/restic.env`，初始化仓库并执行 `sudo ./bizhubctl backup`。
-- `"backup_pending_drill"`：已完成异地备份，等待恢复演练激活。二选一完成恢复演练拿到演练回执快照 ID：
-  1. **双机异机演练（高标推荐）**：在第二台独立干净机器执行 `bizhubctl restore` 拿到演练回执；
-  2. **单机同机隔离演练（拍板项 1A 便捷路径）**：当单机小客户暂未准备第二台服务器且当前空闲内存 `MemAvailable ≥ 2.5 GiB` 时，在正式机执行 `sudo ./bizhubctl verify-offsite-drill`（从真实异地加密 `restic` 仓拉回最新快照，在同机无端口映射、零挂载正式卷的三容器临时栈内完整还原核验，签发 `drill_mode: "same_host_isolated"` 回执——向客户如实说明：该回执证明异地加密备份可拉回还原，不等同第二台独立机器故障接管，整机灾备切换仍需独立新机）。
-  拿到回执并确认 `bizhub-backup.timer` 已启用且正在运行后，在正式机执行：
-  `sudo ./bizhubctl restart --accept-drill <receipt_snapshot_id> --approve activate:<plan_hash>:<receipt_snapshot_id>`
-- `"backup_lease_expired"`：曾激活正式站但最近 24 小时异地备份租约已过期。切勿当成新站重新初始化！先排查 `bizhub-backup.service` 与异地存储连通性，跑通 `sudo ./bizhubctl backup` 续期租约。
+- `"new_install"`：刚装完，还没开放业务，写接口一律 `403`。**不需要先配异地备份，也不需要先做恢复演练。** 把计划校验码展示给管理员，等管理员亲口同意后，在目标机执行：
+  `sudo ./bizhubctl restart --open-business --approve open-business:<plan_hash>`
+  这一步同时自动装好并启用“每晚本机备份”定时器 `bizhub-backup.timer`，并给新站 72 小时宽限（截止时间看 `grace_until`，重启不重置）。
+- `"live"`：已开放业务，可进入下一步交接 API 钥匙并开展建站配置与导表。备份情况分三项看，互不混淆：
+  - `local_backup`：本机每晚备份（默认保留最近 7 份）；
+  - `offsite_backup`：异地加密备份（客户配了 `/etc/bizhub/restic.env` 才有，配了就本机＋异地双备）；
+  - `restore_drill`：恢复演练有没有做过（可选，管理员随时自己跑）。
+  若 `alerts` 非空（新站宽限过后异地备份 72 小时没成功，或本机备份失败），`status` 会变成 `"failed"`，管理页顶上挂红条，值班台会收到一条“备份提醒”待办。**这时记账照常，不拦写**；用大白话把 `alert_message` 转告用户，按同版本 `docs/operations.md` 帮他配好或修复备份。
 - `"recovered_paused"`：灾备还原后的暂停核对态。须由管理员核清断点并显式批准 `--promote-recovery` 后才恢复写入。
-- `"live"`：异地备份租约有效，可进入下一步按 ERPNext 原生账号分级交接 API 钥匙并开展建站配置与导表。
+- `"unknown"`：状态文件读不到。不要当成新站重装，先在目标机运行 `sudo ./bizhubctl status` 看原因。
+
+恢复演练是管理员按需命令，不是开业前提：客户想确认备份真能拉回时，在空闲内存不少于 `2.5 GiB` 的正式机执行 `sudo ./bizhubctl verify-offsite-drill`（在同机隔离临时环境还原最新异地快照并核对，正式站不停机；结果自动记进 `restore_drill`）。如实说明：它只证明异地备份拉得回来，整机损坏时仍要在另一台干净机器上用 `restore` 接管。
 
 ### 第 1 步：按 ERPNext 原生账号分级交接钥匙（聊天全程零密码）
 
@@ -94,7 +97,7 @@ description: 按 kingcharleslzy-ai/bizhub-bos 的固定版本，用大白话中�
      }
    }
    ```
-   - 在 `site_stage: "live"`（异地备份有效租约）期间，网关将全部 **13 个 Frappe `v16.61.0` 原生工具**（`search_doctypes`、`get_doctype_schema`、`list_documents`、`get_document`、`count_documents`、`search_methods`、`get_method_schema`、`list_document_methods`、`create_document`、`update_document`、`delete_document`、`call_method`、`call_document_method`）、REST v2（`/api/v2/document/*`）与文件上传（`/api/method/upload_file`）干净透传给 ERPNext，由该钥匙所属的 ERPNext 原生账号与角色做权限判定。
+   - 在 `site_stage: "live"`（已开放业务）期间，网关将全部 **13 个 Frappe `v16.61.0` 原生工具**（`search_doctypes`、`get_doctype_schema`、`list_documents`、`get_document`、`count_documents`、`search_methods`、`get_method_schema`、`list_document_methods`、`create_document`、`update_document`、`delete_document`、`call_method`、`call_document_method`）、REST v2（`/api/v2/document/*`）与文件上传（`/api/method/upload_file`）干净透传给 ERPNext，由该钥匙所属的 ERPNext 原生账号与角色做权限判定。
    - **操作习惯**：修改重大系统配置、增删栏位或大批量导表前，建议先跑一次 `sudo ./bizhubctl backup` 留存最新加密恢复点。
 2. **本插件 `bizhub-mcp`（7 个安装与只读体检工具）**：
    仅需环境变量 `BIZHUB_INSTANCE_URL` 与 `BIZHUB_AI_TOKEN_FILE`（核验 `0600` 普通文件且禁止跨源重定向）。
@@ -173,4 +176,4 @@ sudo ./bizhubctl custom rollback  # 表结构未变时一键无损切回上一�
 - **纯白名单离线故障草稿**：若排查发现通用底座存在疑似程序缺陷，**严禁修改生产容器镜像内任何文件**。在目标机运行：
   `sudo ./bizhubctl report-bug --module <模块名> --error-class <异常类名> --location <通用代码相对路径:行号>`
   该命令 `100%` 不联网，仅在 `/var/lib/bizhub/bug-drafts/` 生成不含任何客户名称、单号、金额或密钥的本地 Markdown 草稿供企业所有人过目复制。
-- **单公司与安全红线**：一套实例只服务一家公司；`uninstall` 保留数据卷与备份；回退（`rollback`）在停站前自动核验表结构与镜像兼容性，若已新增自定义栏位或表结构变化会零停机安全拒绝回退；预检、校验和、租约、HTTPS 或回读任何一项失败立即停下如实报告，绝不暴露内部 `8080` 端口、关闭认证或直写数据库。
+- **单公司与安全红线**：一套实例只服务一家公司；`uninstall` 保留数据卷与备份；回退（`rollback`）在停站前自动核验表结构与镜像兼容性，若已新增自定义栏位或表结构变化会零停机安全拒绝回退；预检、校验和、HTTPS 或回读任何一项失败立即停下如实报告，绝不暴露内部 `8080` 端口、关闭认证或直写数据库。
