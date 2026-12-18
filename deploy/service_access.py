@@ -126,9 +126,10 @@ def has_access(*, synthetic_read=False, direct=False):
 
 def service_open():
     """Intake and duty-desk service accounts open with the business and never depend on backup age or an
-    expiry: only a maintenance freeze or a never-opened (sample or paused recovery) site closes them."""
+    expiry: only a maintenance freeze or a never-opened (sample or paused recovery) site closes them.
+    A still-valid legacy lease record counts as opened too."""
     lease = _read_access_record()
-    return bool(lease) and lease.get("frozen") is not True and lease.get("ever_live") is True
+    return bool(lease) and lease.get("frozen") is not True and (lease.get("ever_live") is True or has_access())
 
 
 def _timestamp(value):
