@@ -1,11 +1,20 @@
 import { containsPrivateMarker } from "./support/private-markers.mjs";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+
+test("whole_word markers ignore ASCII words that merely contain them", () => {
+  const sha256 = createHash("sha256").update("qzx").digest("hex");
+  const word = { prefix: "qz", length: 3, sha256, whole_word: true };
+  for (const text of ["QZX", "a qzx.", "qzx-1", "x_qzx", "qzx货"]) assert.ok(containsPrivateMarker(text, "", word), text);
+  for (const text of ["mailqzxbox", "fullQzx", "qzx9", "1qzx"]) assert.ok(!containsPrivateMarker(text, "", word), text);
+  assert.ok(containsPrivateMarker("mailqzxbox", "", { ...word, whole_word: undefined }));
+});
 
 test("remote content uses the hardened WebContentsView boundary", async () => {
   const main = await readFile(path.join(ROOT, "electron", "main.cjs"), "utf8");

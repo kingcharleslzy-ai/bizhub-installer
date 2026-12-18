@@ -27,12 +27,14 @@
   "materialA": {
     "prefix": "kt",
     "length": 3,
-    "sha256": "b3888580238bd812c4cd184d5a139037fa3915f12f297534ac7190b271149b44"
+    "sha256": "b3888580238bd812c4cd184d5a139037fa3915f12f297534ac7190b271149b44",
+    "whole_word": true
   },
   "materialB": {
     "prefix": "lb",
     "length": 3,
-    "sha256": "24b7567372c0083bd286b9690e096782fa85aa33c6772af22baf30df3f1c0630"
+    "sha256": "24b7567372c0083bd286b9690e096782fa85aa33c6772af22baf30df3f1c0630",
+    "whole_word": true
   },
   "provider": {
     "prefix": "腾",

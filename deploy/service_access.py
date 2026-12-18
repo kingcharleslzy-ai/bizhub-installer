@@ -29,6 +29,10 @@ READONLY_FRAPPE_METHODS = frozenset({
 })
 READONLY_MCP_TOOLS = frozenset({"get_document", "list_documents", "count_documents", "get_doctype_schema",
                                 "search_doctypes", "get_method_schema", "search_methods", "list_document_methods"})
+# Protocol methods that only describe the server or read the apps' bundled skills and resources.
+READONLY_MCP_METHODS = frozenset({"initialize", "notifications/initialized", "ping", "tools/list", "server/discover",
+                                  "skills/list", "skills/get", "resources/list", "resources/read",
+                                  "resources/directory/read"})
 HEARTBEAT_TODO_KEY = "duty:desk:consumer-heartbeat"
 SERVICE_FIELDS = {
     "ToDo": {"name", "bizhub_todo_key", "status", "allocated_to", "description", "modified", "creation"},
@@ -57,7 +61,7 @@ def _is_readonly_rpc_post(method: str, path: str) -> bool:
 def _is_readonly_mcp_payload(payload: object) -> bool:
     if not isinstance(payload, dict):
         return False
-    if payload.get("method") in ("initialize", "notifications/initialized", "ping", "tools/list", "server/discover"):
+    if payload.get("method") in READONLY_MCP_METHODS:
         return True
     params = payload.get("params")
     if payload.get("method") != "tools/call" or not isinstance(params, dict):
