@@ -83,8 +83,12 @@ jobs:
           WIN_CSC_LINK: ${{ env.SIGNED_BUILD == 'true' && matrix.platform == 'win' && secrets.BIZHUB_WINDOWS_CERTIFICATE_P12_BASE64 || '' }}
           WIN_CSC_KEY_PASSWORD: ${{ env.SIGNED_BUILD == 'true' && matrix.platform == 'win' && secrets.BIZHUB_WINDOWS_CERTIFICATE_PASSWORD || '' }}
         run: |
+          # electron-builder 把“设了但为空”的证书变量当成路径读，未签名构建会失败；空的一律去掉。
+          for name in CSC_LINK CSC_KEY_PASSWORD APPLE_ID APPLE_APP_SPECIFIC_PASSWORD APPLE_TEAM_ID WIN_CSC_LINK WIN_CSC_KEY_PASSWORD; do
+            [[ -n "${!name}" ]] || unset "$name"
+          done
           if [[ "${{ matrix.platform }}" == mac ]]; then
-            if [[ "$SIGNED_BUILD" == true ]]; then test -n "$CSC_LINK" && test -n "$APPLE_ID"; fi
+            if [[ "$SIGNED_BUILD" == true ]]; then test -n "${CSC_LINK:-}" && test -n "${APPLE_ID:-}"; fi
             npm run make
           else
             npm run make:windows
