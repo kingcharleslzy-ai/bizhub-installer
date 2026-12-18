@@ -43,6 +43,49 @@ def four_sources_map():
     }
 
 
+def test_local_self_checks_never_use_a_host_proxy(monkeypatch):
+    import http.server
+    import threading
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            body = b'{"status": "ok"}'
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        for name in ("http_proxy", "HTTP_PROXY"):
+            monkeypatch.setenv(name, "http://127.0.0.1:9")
+        for name in ("no_proxy", "NO_PROXY"):
+            monkeypatch.setenv(name, "10.0.0.0/8")
+        cli = load_cli()
+        url = f"http://127.0.0.1:{server.server_port}/api/health"
+        assert cli.http_get_json(url, timeout=5) == (200, {"status": "ok"})
+        assert cli.http_get_text(url, timeout=5) == (200, '{"status": "ok"}')
+    finally:
+        server.shutdown()
+
+
+def test_sample_marker_scan_matches_whole_word_markers_only_as_words(monkeypatch):
+    cli = load_cli()
+    word = {"prefix": "qz", "length": 3, "sha256": hashlib.sha256(b"qzx").hexdigest(), "whole_word": True}
+    monkeypatch.setattr(cli, "private_markers", lambda: {"materialA": word, "plain": {**word, "whole_word": False,
+                                                                                   "sha256": hashlib.sha256(b"vyw").hexdigest(),
+                                                                                   "prefix": "vy"}})
+    for text in ("mailqzxbox", "fullQzx", "qzx9"):
+        cli.sample_scan_markers(text, "sample")
+    for text in ("QZX", "a qzx.", "x_qzx", "qzx货", "mailvywbox"):
+        with pytest.raises(ValueError, match="private marker"):
+            cli.sample_scan_markers(text, "sample")
+
+
 def test_generic_rule_map_checks_both_legacy_counts_and_rejects_unknown_shapes():
     verify = load_cli().verify_generic_rule_map
     cell = {"scope": "private_code", "count": 0}
@@ -760,6 +803,8 @@ def test_readonly_ledger_delegates_reads_reports_and_private_files_to_native_fra
         "mcp", "POST",
         mcp_payload={"method": "tools/call", "params": {"name": "call_method", "arguments": {"method": "frappe.desk.query_report.run"}}},
     )[0] == 200
+    for method in ("skills/list", "skills/get", "resources/list", "resources/read", "resources/directory/read"):
+        assert call("mcp", "POST", mcp_payload={"method": method, "params": {"uri": "skill://bizhub_erp/x"}})[0] == 200
     # Mutations and non-read RPCs remain blocked 403.
     for verb in ("PUT", "DELETE", "PATCH"):
         assert call("doc", verb, raw_path="/api/resource/Stock%20Entry/SE-001")[0] == 403
@@ -770,6 +815,8 @@ def test_readonly_ledger_delegates_reads_reports_and_private_files_to_native_fra
         "mcp", "POST",
         mcp_payload={"method": "tools/call", "params": {"name": "call_method", "arguments": {"method": "frappe.client.delete"}}},
     )[0] == 403
+    for method in ("resources/write", "skills/create", "prompts/get"):
+        assert call("mcp", "POST", mcp_payload={"method": method})[0] == 403
 
 
 def test_direct_private_file_list(service_ledger, monkeypatch):

@@ -24,16 +24,31 @@ SKIP_PARTS = {
 MARKERS = json.loads((ROOT / "desktop/test/support/private-markers.json").read_text())
 
 
-def contains_private_marker(text: str, key: str) -> bool:
-    marker = MARKERS[key]
+def ascii_word(char: str) -> bool:
+    return char.isascii() and char.isalnum()
+
+
+def contains_private_marker(text: str, key: str, marker: dict | None = None) -> bool:
+    """Substring match, except that a whole_word marker only counts when no ASCII letter or digit touches it."""
+    marker = marker or MARKERS[key]
     text = text.casefold()
+    end = marker["length"]
     offset = text.find(marker["prefix"])
     while offset >= 0:
-        candidate = text[offset:offset + marker["length"]]
-        if hashlib.sha256(candidate.encode()).hexdigest() == marker["sha256"]:
+        candidate = text[offset:offset + end]
+        if hashlib.sha256(candidate.encode()).hexdigest() == marker["sha256"] and not (
+                marker.get("whole_word") and (ascii_word(text[offset - 1:offset]) or ascii_word(text[offset + end:offset + end + 1]))):
             return True
         offset = text.find(marker["prefix"], offset + 1)
     return False
+
+
+def test_whole_word_markers_ignore_ascii_words_that_merely_contain_them():
+    word = {"prefix": "qz", "length": 3, "sha256": hashlib.sha256(b"qzx").hexdigest(), "whole_word": True}
+    assert all(contains_private_marker(text, "", word) for text in ("QZX", "a qzx.", "qzx-1", "x_qzx", "qzx货"))
+    assert not any(contains_private_marker(text, "", word) for text in ("mailqzxbox", "fullQzx", "qzx9", "1qzx"))
+    assert contains_private_marker("mailqzxbox", "", {**word, "whole_word": False})
+    assert {key for key, marker in MARKERS.items() if marker.get("whole_word")} == {"materialA", "materialB"}
 
 
 def public_files():

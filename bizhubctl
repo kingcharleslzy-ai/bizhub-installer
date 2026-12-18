@@ -49,7 +49,7 @@ from pathlib import Path
 from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote, unquote, urljoin, urlsplit
-from urllib.request import Request, urlopen
+from urllib.request import ProxyHandler, Request, build_opener
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 UTC = timezone.utc
@@ -1185,13 +1185,18 @@ def base_url_for_instance(instance: dict[str, Any]) -> str:
     return f"http://{bind}:{instance['port']}"
 
 
+# Self-checks only reach this host's published port and its own containers. Never route them through a
+# host proxy: Python ignores CIDR entries in no_proxy, so a proxied internal address answers 502.
+LOCAL_HTTP = build_opener(ProxyHandler({}))
+
+
 def http_get_json(url: str, *, headers: dict[str, str] | None = None, timeout: int = 10) -> tuple[int, Any]:
     req = Request(url, method="GET")
     req.add_header("Accept", "application/json")
     for k, v in (headers or {}).items():
         req.add_header(k, v)
     try:
-        with urlopen(req, timeout=timeout) as resp:
+        with LOCAL_HTTP.open(req, timeout=timeout) as resp:
             return resp.status, json.loads(resp.read().decode("utf-8"))
     except HTTPError as exc:
         body = exc.read().decode("utf-8", errors="replace")
@@ -1205,7 +1210,7 @@ def http_get_json(url: str, *, headers: dict[str, str] | None = None, timeout: i
 def http_get_text(url: str, *, timeout: int = 10) -> tuple[int, str]:
     req = Request(url, method="GET")
     try:
-        with urlopen(req, timeout=timeout) as resp:
+        with LOCAL_HTTP.open(req, timeout=timeout) as resp:
             return resp.status, resp.read().decode("utf-8", errors="replace")
     except HTTPError as exc:
         return exc.code, exc.read().decode("utf-8", errors="replace")
@@ -3262,10 +3267,14 @@ def sample_scan_markers(text: str, where: str, *, required: bool = False) -> Non
         raise ValueError(f"private markers unavailable: {where}")
     folded = text.casefold()
     for key, marker in markers.items():
+        end = marker["length"]
         offset = folded.find(marker["prefix"])
         while offset >= 0:
-            candidate = folded[offset:offset + marker["length"]]
-            if hashlib.sha256(candidate.encode()).hexdigest() == marker["sha256"]:
+            candidate = folded[offset:offset + end]
+            # A whole_word marker only counts when no ASCII letter or digit touches either end.
+            touching = folded[offset - 1:offset] + folded[offset + end:offset + end + 1]
+            if hashlib.sha256(candidate.encode()).hexdigest() == marker["sha256"] and not (
+                    marker.get("whole_word") and any(ch.isascii() and ch.isalnum() for ch in touching)):
                 raise ValueError(f"sample content contains a private marker ({key}): {where}")
             offset = folded.find(marker["prefix"], offset + 1)
 
