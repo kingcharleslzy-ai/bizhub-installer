@@ -44,7 +44,7 @@ const {
   ownSiteExternalUrl,
   remoteRequestAllowed,
 } = require("./network-policy.cjs");
-const { handleSquirrelStartup } = require("./squirrel-startup.cjs");
+const { handleSquirrelStartup, squirrelLoginItem } = require("./squirrel-startup.cjs");
 const { mediaPermissionAllowed, permissionOrigin } = require("./media-permission.cjs");
 const {
   finalizePendingMacUpdate,
@@ -230,7 +230,10 @@ function applyDesktopPreferences() {
   }
   sendDesktopPreferences(workspaceView?.webContents);
   if (app.isPackaged) {
-    app.setLoginItemSettings({ openAtLogin: desktopPreferences.launchAtLogin });
+    app.setLoginItemSettings({
+      openAtLogin: desktopPreferences.launchAtLogin,
+      ...(squirrelLoginItem(app.getPath("exe")) || {}),
+    });
   }
   return preferences;
 }
