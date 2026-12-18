@@ -74,10 +74,12 @@ for (const api of [
 }
 
 const packageJson = JSON.parse(await readFile(path.join(ROOT, "package.json"), "utf8"));
-assert.equal(packageJson.dependencies, undefined);
+assert.deepEqual(packageJson.dependencies, { "electron-updater": "6.8.11" });
 assert.equal(packageJson.devDependencies.pyinstaller, undefined);
-assert.equal(packageJson.devDependencies["@electron-forge/maker-squirrel"], "8.0.1");
-assert.equal(packageJson.devDependencies["@electron/windows-sign"], "1.2.2");
+assert.equal(packageJson.devDependencies["electron-builder"], "26.18.0");
+assert.equal(packageJson.build.productName, "BizHub Desktop");
+assert.equal(packageJson.build.appId, "com.bizhub.desktop");
+assert.deepEqual(packageJson.build.files, ["package.json", "electron/**", "dist/renderer/**"]);
 assert.equal(packageJson.devDependencies["extract-zip"], "file:vendor/extract-zip-safe");
 const safeExtractor = await readFile(
   path.join(ROOT, "vendor", "extract-zip-safe", "index.js"),
@@ -91,18 +93,9 @@ for (const required of [
 ]) {
   assert.ok(safeExtractor.includes(required), required);
 }
-const forgeConfig = await readFile(path.join(ROOT, "forge.config.cjs"), "utf8");
-for (const required of [
-  "windowsSign",
-  "hookModulePath",
-  "windows-sign-hook.cjs",
-]) {
-  assert.ok(forgeConfig.includes(required), required);
-}
-assert.ok(!forgeConfig.includes("bizhub-runtime"));
-assert.ok(!forgeConfig.includes("generic-runtime-trust"));
-const windowsSignHook = await readFile(path.join(ROOT, "scripts", "windows-sign-hook.cjs"), "utf8");
-assert.ok(windowsSignHook.includes("@electron/windows-sign"));
+const builderConfig = JSON.stringify(packageJson.build);
+assert.ok(!builderConfig.includes("bizhub-runtime"));
+assert.ok(!builderConfig.includes("generic-runtime-trust"));
 const trustStore = JSON.parse(await readFile(path.join(ROOT, "config", "trusted-connection-keys.json"), "utf8"));
 assert.equal(trustStore.schema_version, "bizhub.desktop-trust-store.v1");
 assert.equal(trustStore.keys.length, 1);

@@ -396,14 +396,9 @@ try {
       writeFile(packagedAccountDirectory, await readFile(directoryConfigPath)),
     ]);
     if (macosFixture) {
-      // Freeze all fixture resources before this staging copy's own complete
-      // signing/notarization. Never repair a seal after launching the app.
-      const signer = macosFixture.mode === "production"
-        ? "scripts/sign-production-macos-app.mjs" : "scripts/sign-synthetic-macos-app.mjs";
-      execFileSync(process.execPath, [signer], {
-        cwd: ROOT, stdio: "inherit",
-        env: { ...process.env, BIZHUB_MACOS_PACKAGED_APP: macosFixture.app },
-      });
+      // Freeze all fixture resources, then re-seal only this staging copy
+      // ad hoc. Never repair a seal after launching the app.
+      execFileSync("/usr/bin/codesign", ["--force", "--deep", "--sign", "-", macosFixture.app], { stdio: "inherit" });
       verifyMacosSmokeApp(macosFixture);
       macosFixture.sealedDigest = await treeDigest(macosFixture.app);
     }

@@ -1,0 +1,174 @@
+name: Desktop
+
+# 桌面端只用 GitHub 官方托管机（零自托管机）：electron-builder 打包，electron-updater 更新。
+# 拉取请求与日常推送：不签名，只测试、打包、冒烟，不接触任何机密。
+# 在 main 上手动触发：苹果证书与公证账号取自 GitHub Secrets 签名并公证；勾选“发布”才建内部预发布。
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: 发布内部预发布版（仅 main）；不勾只构建并核验签名安装包
+        type: boolean
+        default: false
+      release_notes:
+        description: 更新说明
+        required: false
+        default: BizHub Desktop internal update
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    # 检查名沿用 main 分支保护里登记的两项必过检查。
+    name: ${{ matrix.check }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - check: desktop-r1-synthetic-macos-arm64
+            os: macos-latest
+            platform: mac
+          - check: desktop-r1-synthetic-windows-x64
+            os: windows-latest
+            platform: win
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    environment: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && matrix.platform == 'mac' && 'desktop-internal-signing' || '' }}
+    env:
+      SIGNED_BUILD: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' }}
+      GIT_CONFIG_COUNT: "1"
+      GIT_CONFIG_KEY_0: core.autocrlf
+      GIT_CONFIG_VALUE_0: "false"
+    defaults:
+      run:
+        shell: bash
+        working-directory: desktop
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: 22.22.2
+      - name: Verify repository checksums
+        if: matrix.platform == 'mac'
+        run: python3 ../scripts/verify_checksums.py
+      - name: Test source, public boundary, and dependencies
+        run: |
+          npm ci
+          npm test
+          npm run verify:boundary
+          npm audit --audit-level=moderate
+      - name: Run cloud account flow smoke
+        run: npm run smoke:account-flow
+      - name: Build installers
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: ${{ env.SIGNED_BUILD == 'true' && matrix.platform == 'mac' }}
+          CSC_LINK: ${{ env.SIGNED_BUILD == 'true' && matrix.platform == 'mac' && secrets.BIZHUB_MACOS_CERTIFICATE_P12_BASE64 || '' }}
+          CSC_KEY_PASSWORD: ${{ env.SIGNED_BUILD == 'true' && matrix.platform == 'mac' && secrets.BIZHUB_MACOS_CERTIFICATE_PASSWORD || '' }}
+          APPLE_ID: ${{ env.SIGNED_BUILD == 'true' && matrix.platform == 'mac' && secrets.BIZHUB_APPLE_ID || '' }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ env.SIGNED_BUILD == 'true' && matrix.platform == 'mac' && secrets.BIZHUB_APPLE_APP_PASSWORD || '' }}
+          APPLE_TEAM_ID: ${{ env.SIGNED_BUILD == 'true' && matrix.platform == 'mac' && secrets.BIZHUB_MACOS_TEAM_ID || '' }}
+          # Windows 证书配进仓库机密后自动签名；没配就出未签名安装包（与 0.1.37 一致）。
+          WIN_CSC_LINK: ${{ env.SIGNED_BUILD == 'true' && matrix.platform == 'win' && secrets.BIZHUB_WINDOWS_CERTIFICATE_P12_BASE64 || '' }}
+          WIN_CSC_KEY_PASSWORD: ${{ env.SIGNED_BUILD == 'true' && matrix.platform == 'win' && secrets.BIZHUB_WINDOWS_CERTIFICATE_PASSWORD || '' }}
+        run: |
+          if [[ "${{ matrix.platform }}" == mac ]]; then
+            if [[ "$SIGNED_BUILD" == true ]]; then test -n "$CSC_LINK" && test -n "$APPLE_ID"; fi
+            npm run make
+          else
+            npm run make:windows
+          fi
+      - name: Verify packaged application
+        run: |
+          if [[ "${{ matrix.platform }}" == mac ]]; then
+            product="out/mac-arm64"
+            executable="$product/BizHub Desktop.app/Contents/MacOS/BizHub Desktop"
+            resources="$product/BizHub Desktop.app/Contents/Resources"
+            if [[ "$SIGNED_BUILD" == true ]]; then
+              codesign --verify --deep --strict "$product/BizHub Desktop.app"
+              xcrun stapler validate "$product/BizHub Desktop.app"
+            fi
+          else
+            product="out/win-unpacked"
+            executable="$product/BizHub Desktop.exe"
+            resources="$product/resources"
+          fi
+          npm run verify:artifact -- "$product"
+          node scripts/account-flow-smoke.mjs --packaged-executable "$executable" --packaged-trust-store "$resources/trusted-connection-keys.json" --packaged-account-directory "$resources/account-directory.json"
+      - name: Install the NSIS package silently
+        if: matrix.platform == 'win'
+        shell: pwsh
+        run: |
+          $setup = Get-ChildItem out -Filter "BizHub-Desktop-Setup-Windows-x64-*.exe" | Select-Object -First 1
+          $process = Start-Process -FilePath $setup.FullName -ArgumentList "/S" -Wait -PassThru
+          if ($process.ExitCode -ne 0) { throw "desktop_nsis_install_failed:$($process.ExitCode)" }
+          if (-not (Test-Path "$env:LOCALAPPDATA\Programs\bizhub-desktop\BizHub Desktop.exe")) { throw "desktop_nsis_install_missing" }
+      - name: Keep installers for publishing
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: desktop-${{ matrix.platform }}
+          retention-days: 1
+          if-no-files-found: error
+          path: |
+            desktop/out/BizHub-Desktop-*
+            desktop/out/latest*.yml
+
+  publish:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.publish
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: 22.22.2
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: desktop-*
+          merge-multiple: true
+          path: release-assets
+      - name: Add the legacy update manifest for 0.1.37 and older clients
+        env:
+          RELEASE_NOTES: ${{ inputs.release_notes }}
+        run: |
+          version="$(node -p 'require("./desktop/package.json").version')"
+          tag="desktop-v${version}-internal.${GITHUB_RUN_NUMBER}"
+          node desktop/scripts/make-update-manifest.mjs \
+            --version "$version" \
+            --repository "$GITHUB_REPOSITORY" \
+            --tag "$tag" \
+            --macos "release-assets/BizHub-Desktop-macOS-arm64-${version}.zip" \
+            --windows "release-assets/BizHub-Desktop-Setup-Windows-x64-${version}.exe" \
+            --published-at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            --notes "$RELEASE_NOTES" \
+            --output release-assets/desktop-update.json
+          echo "DESKTOP_TAG=$tag" >> "$GITHUB_ENV"
+          echo "DESKTOP_VERSION=$version" >> "$GITHUB_ENV"
+      - name: Publish internal Desktop prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_NOTES: ${{ inputs.release_notes }}
+        run: |
+          gh release create "$DESKTOP_TAG" \
+            --prerelease \
+            --target "$GITHUB_SHA" \
+            --title "BizHub Desktop $DESKTOP_VERSION Internal" \
+            --notes "$RELEASE_NOTES" \
+            release-assets/*

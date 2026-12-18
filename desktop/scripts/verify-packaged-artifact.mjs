@@ -64,6 +64,8 @@ const allowedAsarEntry = (value) => (
   || value === "dist/renderer/index.html"
   || /^dist\/renderer\/assets\/index-[A-Za-z0-9_-]+\.(?:css|js)$/.test(value)
   || value === "electron"
+  || value === "node_modules"
+  || /^node_modules\/(?:@[^/]+\/)?[^/]+(?:\/|$)/.test(value)
   || [
     "electron/account-directory.cjs",
     "electron/cloud-preload.cjs",
@@ -75,9 +77,7 @@ const allowedAsarEntry = (value) => (
     "electron/network-policy.cjs",
     "electron/preferences.cjs",
     "electron/preload.cjs",
-    "electron/squirrel-startup.cjs",
-    "electron/update-installer.cjs",
-    "electron/update-manager.cjs",
+    "electron/update-feed.cjs",
     "package.json",
   ].includes(value)
 );
@@ -139,9 +139,12 @@ const expectedUpdateChannel = JSON.parse(
   await readFile(path.join(ROOT, "config", "update-channel.json"), "utf8"),
 );
 assert.deepEqual(updateChannel, expectedUpdateChannel, "packaged_update_channel_mismatch");
-assert.equal(updateChannel.schema_version, "bizhub.desktop-update-channel.v1");
+assert.equal(updateChannel.schema_version, "bizhub.desktop-update-channel.v2");
 const packageJson = JSON.parse(asar.extractFile(asarFiles[0], "package.json").toString("utf8"));
-assert.equal(packageJson.dependencies, undefined, "runtime_dependencies_present");
+assert.deepEqual(Object.keys(packageJson.dependencies || {}), ["electron-updater"], "runtime_dependencies_invalid");
+assert.ok(asarEntries.includes("node_modules/electron-updater/package.json"), "electron_updater_missing");
+const updateConfigs = files.filter((value) => path.basename(value) === "app-update.yml");
+assert.equal(updateConfigs.length, 1, "app_update_config_count_invalid");
 
 for (const sourceName of [
   "account-directory.cjs",
@@ -154,9 +157,7 @@ for (const sourceName of [
   "network-policy.cjs",
   "preferences.cjs",
   "preload.cjs",
-  "squirrel-startup.cjs",
-  "update-installer.cjs",
-  "update-manager.cjs",
+  "update-feed.cjs",
 ]) {
   const source = await readFile(path.resolve("electron", sourceName));
   const packaged = asar.extractFile(asarFiles[0], `electron/${sourceName}`);

@@ -1,16 +1,10 @@
 {
-  "schema_version": "bizhub.desktop-update-channel.v1",
+  "schema_version": "bizhub.desktop-update-channel.v2",
   "enabled": true,
   "auto_download": true,
   "check_interval_hours": 24,
   "include_prerelease": true,
-  "release_api_url": "https://api.github.com/repos/kingcharleslzy-ai/bizhub-bos/releases?per_page=20",
+  "repository": "kingcharleslzy-ai/bizhub-bos",
   "tag_prefix": "desktop-v",
-  "manifest_asset_name": "desktop-update.json",
-  "allowed_hosts": [
-    "api.github.com",
-    "github.com",
-    "objects.githubusercontent.com",
-    "release-assets.githubusercontent.com"
-  ]
+  "mirror_url": ""
 }
