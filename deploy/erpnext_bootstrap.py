@@ -252,6 +252,10 @@ KNOWN_VIEW_PERMISSIONS = frozenset({
     "system.admin", "chat.use",
 })
 
+# Business blocks a profile can switch on. Without enabledBlocks every block stays on, exactly as before.
+BLOCK_NAME_RE = re.compile(r"[a-z][a-z0-9_.]{0,63}")
+HR_BLOCK = "hr"
+
 
 def validate_profile_pack(data: object, *, allow_null_patch: bool = False) -> dict[str, object]:
     """Concise pure-data check rejecting credentials and runtime control flags."""
@@ -297,6 +301,14 @@ def validate_profile_pack(data: object, *, allow_null_patch: bool = False) -> di
                 continue
             if not isinstance(fields, list) or not all(isinstance(f, str) and re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,139}", f) for f in fields):
                 raise ValueError(f"invalid customFormFields entry for {dt}")
+    blocks = data.get("enabledBlocks")
+    if blocks is not None and (not isinstance(blocks, list) or not 1 <= len(blocks) <= 64 or len(set(blocks)) != len(blocks)
+                               or not all(isinstance(b, str) and BLOCK_NAME_RE.fullmatch(b) for b in blocks)):
+        raise ValueError("enabledBlocks must list 1-64 unique block names (lowercase letters, digits, '_' or '.'); "
+                         "omit it to keep every block on")
+    scan_direct = data.get("scanDirectSubmit")
+    if scan_direct is not None and not isinstance(scan_direct, bool):
+        raise ValueError("scanDirectSubmit must be true or false")
     glossary = data.get("customGlossary")
     if glossary is not None and (not isinstance(glossary, str) or len(glossary) > 10000):
         raise ValueError("customGlossary must be a string <= 10000 characters")
@@ -343,6 +355,27 @@ def _merge_profile_dict(base: dict[str, object], patch: dict[str, object]) -> di
         else:
             merged[key] = value
     return merged
+
+
+def hr_block_enabled(pack: object) -> bool:
+    """Only an explicit hr entry installs the HR app; a missing enabledBlocks never does."""
+    blocks = pack.get("enabledBlocks") if isinstance(pack, dict) else None
+    return isinstance(blocks, list) and HR_BLOCK in blocks
+
+
+def require_hr_app_code() -> None:
+    apps_txt = SITES_DIR / "apps.txt"
+    if not apps_txt.is_file() or "hrms" not in apps_txt.read_text(encoding="utf-8").splitlines():
+        raise RuntimeError("the hr block needs the hrms app, which this image does not ship")
+
+
+def install_hr_app(site: str, pack: object, installed: object = ()) -> bool:
+    """Install the bundled HR app once the profile enables the hr block. Never uninstalls it."""
+    if not hr_block_enabled(pack) or "hrms" in installed:  # type: ignore[operator]
+        return False
+    require_hr_app_code()
+    run_bench(["bench", "--site", site, "install-app", "hrms"])
+    return True
 
 
 def merge_profile_pack(existing: object, patch: dict[str, object]) -> dict[str, object]:
@@ -713,17 +746,22 @@ def update_profile_pack(spec: dict[str, object]) -> dict[str, object]:
         if not isinstance(patch, dict):
             raise ValueError("profile patch must be a JSON object")
         merged = merge_profile_pack(before.get("bizhub_profile_pack"), patch)
+        if hr_block_enabled(merged):
+            require_hr_app_code()
         update_site_config("bizhub_profile_pack", merged, site_config_path=str(config_path))
         if json.loads(config_path.read_text(encoding="utf-8")).get("bizhub_profile_pack") != merged:
             raise RuntimeError("profile pack writeback verification failed")
         frappe.connect()
         frappe.clear_cache()
+        installed = list(frappe.get_installed_apps())
     finally:
         frappe.destroy()
+    hr_installed = install_hr_app(site, merged, installed)
     digest = hashlib.sha256(
         json.dumps(merged, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
     ).hexdigest()
-    return {"status": "updated", "site": site, "keys": sorted(merged.keys()), "profile_sha256": digest}
+    return {"status": "updated", "site": site, "keys": sorted(merged.keys()), "profile_sha256": digest,
+            "hr_app_installed": hr_installed}
 
 
 def raise_duty_alert(spec: dict[str, object]) -> dict[str, object]:
@@ -808,6 +846,7 @@ def bootstrap_site(spec: dict[str, str]) -> dict[str, object]:
         create_site_in_process(site, db_root_password, admin_password)
         run_bench(["bench", "--site", site, "install-app", "erpnext"])
         run_bench(["bench", "--site", site, "install-app", "bizhub_erp"])
+        install_hr_app(site, validate_profile_pack(spec.get("profile_pack") or {}))
         run_bench(["bench", "--site", site, "migrate"])
         created_site = True
 
@@ -1100,10 +1139,11 @@ def apply_custom_pack(spec: dict[str, object]) -> dict[str, object]:
     frappe.init(site=site)
     frappe.connect()
     try:
-        already_installed = "customer_pack" in frappe.get_installed_apps()
+        installed = list(frappe.get_installed_apps())
     finally:
         frappe.destroy()
-    if not already_installed:
+    install_hr_app(site, validated_pack, installed)
+    if "customer_pack" not in installed:
         run_bench(["bench", "--site", site, "install-app", "customer_pack"])
     run_bench(["bench", "--site", site, "migrate"])
 
@@ -1281,6 +1321,7 @@ def smoke_test_custom_pack(spec: dict[str, object]) -> dict[str, object]:
         create_site_in_process(site, db_root_password, admin_password)
         run_bench(["bench", "--site", site, "install-app", "erpnext"])
         run_bench(["bench", "--site", site, "install-app", "bizhub_erp"])
+        install_hr_app(site, validated_pack)
         if install_in_prep:
             run_bench(["bench", "--site", site, "install-app", "customer_pack"])
         os.chdir(SITES_DIR)

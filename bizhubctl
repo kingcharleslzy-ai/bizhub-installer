@@ -1525,6 +1525,20 @@ def preview_version(tag):
     return int(major), int(minor), int(patch), preview is None, int(preview or 0)
 
 
+# Image build provenance: the reviewed legacy builder outside this repository, or this repository's own
+# public image workflow on main or a release tag. Both stay accepted until the switch release retires one.
+LEGACY_IMAGE_WORKFLOW_RE = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/\.github/workflows/erpnext-image\.yml@refs/heads/main")
+PUBLIC_IMAGE_WORKFLOW_RE = re.compile(re.escape(PUBLIC_REPOSITORY + "/.github/workflows/generic-images.yml")
+                                      + r"@refs/(?:heads/main|tags/v[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.]+)?)")
+RUNTIME_LOCK_NAMES = ("requirements-tencent-live.lock", "requirements-runtime.lock")
+
+
+def build_provenance_ok(ref: Any) -> bool:
+    return isinstance(ref, str) and (
+        (bool(LEGACY_IMAGE_WORKFLOW_RE.fullmatch(ref)) and not ref.startswith(PUBLIC_REPOSITORY + "/"))
+        or bool(PUBLIC_IMAGE_WORKFLOW_RE.fullmatch(ref)))
+
+
 def validate_manifest(data):
     digest = r"sha256:[0-9a-f]{64}"
     if (not isinstance(data, dict) or data.get("source_sha") != CORE_SOURCE_COMMIT
@@ -1534,13 +1548,14 @@ def validate_manifest(data):
             or data.get("workers") != list(WORKERS) or data.get("reader_roles") != ["generic-reader"]
             or preview_version(data["installer_min"]) > preview_version("v" + VERSION)):
         raise ValueError("incompatible source, platform, profile, registry or installer version")
-    if (not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/\.github/workflows/erpnext-image\.yml@refs/heads/main",
-                         data.get("workflow_ref", ""))
-            or data["workflow_ref"].startswith(PUBLIC_REPOSITORY + "/")
+    if (not build_provenance_ok(data.get("workflow_ref"))
             or any(type(data.get(k)) is not int or data[k] <= 0 for k in ("github_run_id", "github_run_attempt"))):
         raise ValueError("invalid build provenance")
+    locks = data.get("lock_digests")
+    # The runtime lock may carry its legacy or its generic name, never both.
+    runtime_lock = next((name for name in RUNTIME_LOCK_NAMES if isinstance(locks, dict) and name in locks), RUNTIME_LOCK_NAMES[0])
     for key, names, pattern in (
-        ("lock_digests", {"generic.lock.json", "package-lock.json", "requirements-tencent-live.lock"}, digest),
+        ("lock_digests", {"generic.lock.json", "package-lock.json", runtime_lock}, digest),
         ("base_digests", {"EDGE_IMAGE", "ERP_BASE", "NODE_IMAGE", "PYTHON_IMAGE"}, r"[^\s]+@" + digest),
         ("app_versions", {"bizhub_erp", "erpnext", "frappe", "hrms"}, r"[0-9][A-Za-z0-9.+-]*"),
     ):

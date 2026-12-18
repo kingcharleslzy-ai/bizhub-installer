@@ -123,6 +123,11 @@ sudo ./bizhubctl set-profile /path/to/profile-patch.json
 
 命令在 Python 内严格校验纯数据结构（拒绝任何密钥、令牌或内部状态键 `live_books`），与现值增量合并后通过 `frappe.installer.update_site_config` 写回并清理缓存。
 
+另有两个可选开关（不写就和以前完全一样）：
+
+- `enabledBlocks`：要显示的业务块名单，例如 `["sales_settlement", "hr"]`；不写等于全部显示，写 `null` 恢复全部显示。名单里**明确有 `hr`** 时，会顺带装上镜像自带的 ERPNext 官方人事应用 `hrms`（请假、排班、报销）；之后再把 `hr` 去掉只是不显示，已装的人事应用和数据不会卸掉。
+- `scanDirectSubmit`：手机扫码办事是否直接提交，`true` 或 `false`；不写按 `false`（只出草稿，等人确认）。
+
 ### 3. 通用底座纯白名单离线故障草稿（`bizhubctl report-bug`）
 
 ```bash

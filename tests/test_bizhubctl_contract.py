@@ -551,11 +551,23 @@ def test_signed_group_binds_source_version_and_all_three_images(monkeypatch, tmp
         cli.release_manifest(source)
     monkeypatch.setattr(cli, "IMAGE_BUNDLES", {i["name"]: dict(i, image_id=digest, tag=cli.PINNED_IMAGES[i["name"]])
                                               for i in images})
+    public = cli.PUBLIC_REPOSITORY + "/.github/workflows/generic-images.yml@refs/"
+    locks = {k: digest for k in ("generic.lock.json", "package-lock.json")}
     for change in (dict(source_sha="b" * 40), dict(github_run_attempt=0), dict(workflow_ref="unverified"),
                    dict(installer_min="v0.9.1-preview.1"), dict(workers=["health"]), dict(images=images[1:]),
-                   dict(images=[dict(images[0], config_id="sha256:" + "a" * 64), *images[1:]])):
+                   dict(images=[dict(images[0], config_id="sha256:" + "a" * 64), *images[1:]]),
+                   dict(workflow_ref=cli.PUBLIC_REPOSITORY + "/.github/workflows/erpnext-image.yml@refs/heads/main"),
+                   dict(workflow_ref=public + "heads/dev"), dict(workflow_ref=public + "tags/latest"),
+                   dict(workflow_ref="example/core/.github/workflows/generic-images.yml@refs/heads/main"),
+                   dict(workflow_ref=None), dict(lock_digests=locks),
+                   dict(lock_digests={**locks, **dict.fromkeys(cli.RUNTIME_LOCK_NAMES, digest)})):
         with pytest.raises(ValueError):
             cli.validate_manifest({**data, **change})
+    # Both the reviewed legacy builder and this repository's public image workflow are accepted.
+    for change in (dict(), dict(workflow_ref=public + "heads/main"), dict(workflow_ref=public + "tags/v0.10.0"),
+                   dict(workflow_ref=public + "tags/v1.0.0-preview.2"),
+                   dict(lock_digests={**locks, "requirements-runtime.lock": digest})):
+        cli.validate_manifest({**data, **change})
     path = tmp_path / "install/manifest.json"
     path.parent.mkdir()
     path.write_bytes(cli.canonical(data))
@@ -1029,9 +1041,21 @@ def test_profile_pack_validation_backup_and_recover_writeback(monkeypatch, tmp_p
         {"customGlossary": "token abcdefghijklmnop:1234567890abcdef"},
         {"customGlossary": "Cookie sid=1234567890abcdef"},
         {"customFormFields": {"Item": ["../bad"]}},
+        {"enabledBlocks": "hr"},
+        {"enabledBlocks": []},
+        {"enabledBlocks": ["hr", "hr"]},
+        {"enabledBlocks": ["Sales Block"]},
+        {"enabledBlocks": [1]},
+        {"scanDirectSubmit": "yes"},
+        {"scanDirectSubmit": 1},
     ):
         with pytest.raises(ValueError):
             cli.validate_profile_pack(bad)
+    blocks = {"enabledBlocks": ["sales_settlement", "hr", "platform.operations"], "scanDirectSubmit": False}
+    assert cli.validate_profile_pack(blocks) == blocks
+    assert cli.validate_profile_pack({"enabledBlocks": None, "scanDirectSubmit": None}, allow_null_patch=True)
+    assert not bootstrap.hr_block_enabled(valid) and not bootstrap.hr_block_enabled({"enabledBlocks": ["sales_settlement"]})
+    assert bootstrap.hr_block_enabled(blocks)
 
     merged = bootstrap.merge_profile_pack(
         {"customFormFields": {"Item": ["custom_a"]}, "production": {"settings": {"units": "kg", "precision": 2}}, "keepKey": 1},
@@ -1093,6 +1117,7 @@ def test_profile_pack_validation_backup_and_recover_writeback(monkeypatch, tmp_p
         init=lambda site=None, **kw: active_site.__setitem__("site", site),
         connect=lambda: None,
         clear_cache=lambda **kw: None,
+        get_installed_apps=lambda: ["frappe", "erpnext", "bizhub_erp"],
         cache=SimpleNamespace(
             ping=lambda: True,
             get_value=lambda k: cache_map.get(k),
@@ -1132,11 +1157,24 @@ def test_profile_pack_validation_backup_and_recover_writeback(monkeypatch, tmp_p
             "site": "example.local",
             "patch": {"customGlossary": "增量更新术语"},
         })
-        assert updated_pack["status"] == "updated"
+        assert updated_pack["status"] == "updated" and updated_pack["hr_app_installed"] is False
+        # Turning the hr block on installs the bundled HR app once; an image without it is refused before any write.
+        benches = []
+        monkeypatch.setattr(bootstrap, "run_bench", lambda args, **kw: benches.append(args))
+        with pytest.raises(RuntimeError, match="hrms"):
+            bootstrap.update_profile_pack({"site": "example.local", "patch": {"enabledBlocks": ["hr"]}})
+        assert "enabledBlocks" not in json.loads(site_cfg.read_text())["bizhub_profile_pack"] and benches == []
+        (sites / "apps.txt").write_text("frappe\nerpnext\nhrms\nbizhub_erp\n")
+        hr_pack = bootstrap.update_profile_pack({"site": "example.local", "patch": {"enabledBlocks": ["hr"],
+                                                                                   "scanDirectSubmit": True}})
+        assert hr_pack["hr_app_installed"] is True
+        assert benches == [["bench", "--site", "example.local", "install-app", "hrms"]]
+        assert bootstrap.update_profile_pack({"site": "example.local", "patch": {"enabledBlocks": None}})["hr_app_installed"] is False
     finally:
         os.chdir(ROOT)
     written_cfg = json.loads(site_cfg.read_text())
     assert written_cfg["bizhub_profile_pack"]["customGlossary"] == "增量更新术语"
+    assert written_cfg["bizhub_profile_pack"]["scanDirectSubmit"] is True and "enabledBlocks" not in written_cfg["bizhub_profile_pack"]
     assert written_cfg["bizhub_profile_pack"]["customFormFields"] == valid["customFormFields"]
     assert "bizhub_ai_window" not in written_cfg
     assert "bizhub_live_books" not in written_cfg

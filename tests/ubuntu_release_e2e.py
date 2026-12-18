@@ -41,10 +41,14 @@ def assert_zero_private_terms(repo: Path, label: str, text: str) -> None:
         marker = markers.get(key)
         if not marker:
             continue
+        end = marker["length"]
         offset = lowered.find(marker["prefix"])
         while offset >= 0:
-            candidate = lowered[offset:offset + marker["length"]]
-            if hashlib.sha256(candidate.encode("utf-8")).hexdigest() == marker["sha256"]:
+            candidate = lowered[offset:offset + end]
+            # Same rule as the other scanners: a whole_word marker only counts when no ASCII letter or digit touches it.
+            touching = lowered[offset - 1:offset] + lowered[offset + end:offset + end + 1]
+            if hashlib.sha256(candidate.encode("utf-8")).hexdigest() == marker["sha256"] and not (
+                    marker.get("whole_word") and any(ch.isascii() and ch.isalnum() for ch in touching)):
                 raise AssertionError(f"{label} leaked private marker {key!r}")
             offset = lowered.find(marker["prefix"], offset + 1)
 
