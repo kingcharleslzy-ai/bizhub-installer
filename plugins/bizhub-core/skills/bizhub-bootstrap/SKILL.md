@@ -1,6 +1,6 @@
 ---
 name: bizhub-bootstrap
-description: 按 kingcharleslzy-ai/bizhub-bos 的固定版本，用大白话中文带用户从零装好一套私有「必知 · BizHub BOS」（ERPNext v16.61.0 + 通用 BOS，单公司），完成第 0 步管理员显式开放业务，按 ERPNext 原生账号与角色分级签发钥匙，并经原生 /api/v2/mcp 13 工具与期初负责方代办公司配置、自定义栏位、打印格式与主档/期初导入。Use when a user provides this repository URL, a fixed release tag, or /app/llms.txt, asks to deploy BizHub on Ubuntu 24.04, open business and check backups, issue or connect native ERPNext API keys, customize ERPNext v16 settings/fields/prints, or import masters and opening balances. Keep passwords and keys out of chat, require the exact plan hash before host mutation, and do not create extra generic Skills.
+description: 按 kingcharleslzy-ai/bizhub-bos 的固定版本，用大白话中文带用户从零装好一套私有「必知 · BizHub BOS」（Frappe v16.67.0 / ERPNext v16.64.0 / HRMS v16.61.0 + 通用 BOS，单公司），完成第 0 步管理员显式开放业务，按 ERPNext 原生账号与角色分级签发钥匙，并经原生 /api/v2/mcp 13 工具与期初负责方代办公司配置、自定义栏位、打印格式与主档/期初导入。Use when a user provides this repository URL, a fixed release tag, or /app/llms.txt, asks to deploy BizHub on Ubuntu 24.04, open business and check backups, issue or connect native ERPNext API keys, customize ERPNext v16 settings/fields/prints, or import masters and opening balances. Keep passwords and keys out of chat, require the exact plan hash before host mutation, and do not create extra generic Skills.
 ---
 
 # 必知 · BizHub BOS 开箱与智能建站唯一手册（bizhub-bootstrap）
@@ -84,7 +84,7 @@ description: 按 kingcharleslzy-ai/bizhub-bos 的固定版本，用大白话中�
 ### 第 2 步：连接原生 13 工具 `/api/v2/mcp`（及可选 `bizhub-mcp` / `frappectl`）
 
 1. **直连账本原生 13 工具（主通道，零额外部署）**：
-   使用 `Authorization: token <api_key>:<api_secret>` 请求头直连 ERPNext `v16.61.0` 原生 MCP 端点。主流 MCP 客户端即拷即用配置样例：
+   使用 `Authorization: token <api_key>:<api_secret>` 请求头直连 ERPNext `v16.64.0`（Frappe `v16.67.0`）原生 MCP 端点。主流 MCP 客户端即拷即用配置样例：
    ```json
    {
      "mcpServers": {
@@ -97,7 +97,7 @@ description: 按 kingcharleslzy-ai/bizhub-bos 的固定版本，用大白话中�
      }
    }
    ```
-   - 在 `site_stage: "live"`（已开放业务）期间，网关将全部 **13 个 Frappe `v16.61.0` 原生工具**（`search_doctypes`、`get_doctype_schema`、`list_documents`、`get_document`、`count_documents`、`search_methods`、`get_method_schema`、`list_document_methods`、`create_document`、`update_document`、`delete_document`、`call_method`、`call_document_method`）、REST v2（`/api/v2/document/*`）与文件上传（`/api/method/upload_file`）干净透传给 ERPNext，由该钥匙所属的 ERPNext 原生账号与角色做权限判定。
+   - 在 `site_stage: "live"`（已开放业务）期间，网关将全部 **13 个 Frappe `v16.67.0` 原生工具**（`search_doctypes`、`get_doctype_schema`、`list_documents`、`get_document`、`count_documents`、`search_methods`、`get_method_schema`、`list_document_methods`、`create_document`、`update_document`、`delete_document`、`call_method`、`call_document_method`）、REST v2（`/api/v2/document/*`）与文件上传（`/api/method/upload_file`）干净透传给 ERPNext，由该钥匙所属的 ERPNext 原生账号与角色做权限判定。
    - **操作习惯**：修改重大系统配置、增删栏位或大批量导表前，建议先跑一次 `sudo ./bizhubctl backup` 留存最新加密恢复点。
 2. **本插件 `bizhub-mcp`（7 个安装与只读体检工具）**：
    仅需环境变量 `BIZHUB_INSTANCE_URL` 与 `BIZHUB_AI_TOKEN_FILE`（核验 `0600` 普通文件且禁止跨源重定向）。

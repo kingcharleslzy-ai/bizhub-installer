@@ -155,7 +155,7 @@ jobs:
             --plan-hash "${{ steps.plan.outputs.plan_hash }}" \
             --instance-url "http://${{ steps.plan.outputs.runner_ip }}:8080"
 
-  # Only the fixed public tag can produce public provenance. Private build
+  # Only the fixed public tag can produce release provenance. The image build
   # workflow_ref/run/attempt/source_sha stay untouched inside the reviewed manifest.
   attest-release:
     needs: ubuntu-release
