@@ -1,0 +1,17 @@
+{
+  "schema_version": "bizhub.agent-operation-request.v1",
+  "operation_id": "agent_runtime.relay_owner_work_item_action",
+  "operation_version": "1.0.0",
+  "trace_id": "trace.demo.001",
+  "input": {
+    "item_key": "review:wechat:1",
+    "action_id": "answer_duty",
+    "note": "是，共 200 片",
+    "owner_quote": "是，共 200 片"
+  },
+  "authorization_ref": "approval://duty_desk/owner-quote",
+  "idempotency_key": "synthetic-review-wechat-1",
+  "preview_ref": "preview://duty_desk/review-wechat-1",
+  "plan_digest": null,
+  "dry_run": false
+}

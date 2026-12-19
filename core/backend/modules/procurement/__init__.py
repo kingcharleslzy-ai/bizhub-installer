@@ -1,0 +1,1 @@
+"""Customer-neutral procurement module."""

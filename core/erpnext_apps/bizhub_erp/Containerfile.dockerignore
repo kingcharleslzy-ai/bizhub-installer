@@ -1,0 +1,8 @@
+**
+!erpnext_apps/bizhub_erp/pyproject.toml
+!erpnext_apps/bizhub_erp/license.txt
+!erpnext_apps/bizhub_erp/bizhub_erp/**
+!erpnext_apps/bizhub_erp/Containerfile
+!erpnext_apps/bizhub_erp/skills/**
+**/customer/**
+**/__pycache__

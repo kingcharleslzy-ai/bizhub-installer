@@ -1,0 +1,1 @@
+"""Electricity operations module."""

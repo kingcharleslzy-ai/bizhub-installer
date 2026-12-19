@@ -1,0 +1,36 @@
+Gram,克,UOM
+Kg,千克,UOM
+Nos,片,UOM
+Unit,个,UOM
+Piece,片,UOM
+Set,套,UOM
+g,克
+kg,千克
+KG,千克
+slice,片
+bottle,瓶
+VAT Invoice,增值税发票
+VAT Invoice Allocation,增值税发票分配
+Payer Entity,我方主体
+Customer Totals Reconciliation,按总数对账
+Production Run,生产轮次
+Production Run Stage,轮次阶段
+Processing Task,加工任务
+Material Transfer,库存移动,Stock Entry Type
+Material Issue,出库,Stock Entry Type
+Material Receipt,入库,Stock Entry Type
+Material Transfer for Manufacture,生产领料,Stock Entry Type
+Material Consumption for Manufacture,生产耗用,Stock Entry Type
+Manufacture,生产入库,Stock Entry Type
+Repack,改包装,Stock Entry Type
+Send to Subcontractor,发给加工方,Stock Entry Type
+Disassemble,拆件,Stock Entry Type
+Material Transfer,库存移动,Stock Entry
+Material Issue,出库,Stock Entry
+Material Receipt,入库,Stock Entry
+Material Transfer for Manufacture,生产领料,Stock Entry
+Material Consumption for Manufacture,生产耗用,Stock Entry
+Manufacture,生产入库,Stock Entry
+Repack,改包装,Stock Entry
+Send to Subcontractor,发给加工方,Stock Entry
+Disassemble,拆件,Stock Entry

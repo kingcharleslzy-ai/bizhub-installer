@@ -1,0 +1,1346 @@
+{
+  "activation": {
+    "disabled_error_code": "platform_module_disabled",
+    "mode": "build-time",
+    "retains_existing_data_when_disabled": true
+  },
+  "capabilities": {
+    "provides": [
+      "kernel.ui_shell.read",
+      "kernel.ui_shell.composition"
+    ],
+    "requires": [
+      "kernel.profile-registry"
+    ]
+  },
+  "dependencies": [
+    "kernel.identity"
+  ],
+  "implementation_dependencies": [],
+  "module_id": "kernel.ui_shell",
+  "module_version": "0.1.0-rg2",
+  "ownership": {
+    "models": [],
+    "record_types": [],
+    "tables": []
+  },
+  "package": {
+    "backend": "backend.kernel.ui_shell",
+    "frontend_entry": null,
+    "public_api": "backend.kernel.ui_shell.public:module_is_enabled",
+    "source_paths": []
+  },
+  "schema_version": "bizhub.runtime-module-manifest.v1",
+  "source": {
+    "commit": "d4588ce03b88f689dcf3d7f3027613616230414d",
+    "kind": "kernel"
+  },
+  "surfaces": {
+    "actions": [],
+    "execution_entrypoints": [
+      {
+        "access": "read_only",
+        "gate_required": false,
+        "kind": "read_only_projection",
+        "ref": "shared-frontend/src/components/EvidenceViewer.vue:EvidenceViewer"
+      },
+      {
+        "access": "read_only",
+        "gate_required": false,
+        "kind": "read_only_projection",
+        "ref": "shared-frontend/src/components/DocumentPreview.vue:DocumentPreview"
+      },
+      {
+        "access": "read_only",
+        "gate_required": false,
+        "kind": "read_only_projection",
+        "ref": "frontend/src/loginRedirect.ts:safeLoginReturnPath"
+      },
+      {
+        "access": "read_only",
+        "gate_required": false,
+        "kind": "read_only_projection",
+        "ref": "frontend/src/loginRedirect.ts:loginUrlForCurrentPage"
+      },
+      {
+        "access": "read_only",
+        "gate_required": false,
+        "kind": "read_only_projection",
+        "ref": "frontend/src/views/LoginView.vue:handleLogin"
+      },
+      {
+        "access": "read_only",
+        "gate_required": false,
+        "kind": "read_only_projection",
+        "ref": "frontend/src/productSurface.ts:selectDesktopProductForSession"
+      },
+      {
+        "access": "read_only",
+        "gate_required": false,
+        "kind": "read_only_projection",
+        "ref": "frontend/src/productSurface.ts:hasSelectedDesktopProductForSession"
+      },
+      {
+        "access": "read_only",
+        "gate_required": false,
+        "kind": "read_only_projection",
+        "ref": "frontend/src/productSurface.ts:selectControlRoomProduct"
+      },
+      {
+        "access": "read_only",
+        "gate_required": false,
+        "kind": "read_only_projection",
+        "ref": "frontend/src/productSurface.ts:preferredProductLandingPath"
+      },
+      {
+        "access": "read_only",
+        "gate_required": false,
+        "kind": "read_only_projection",
+        "ref": "frontend/src/productSurface.ts:isBizHubDesktopShell"
+      },
+      {
+        "access": "read_only",
+        "gate_required": false,
+        "kind": "read_only_projection",
+        "ref": "frontend/src/productSurface.ts:canExposePathOnCurrentSurface"
+      },
+      {
+        "access": "read_only",
+        "gate_required": false,
+        "kind": "read_only_projection",
+        "ref": "frontend/src/composables/useDesktopAttention.ts:useDesktopAttention"
+      },
+      {
+        "access": "read_only",
+        "gate_required": false,
+        "kind": "read_only_projection",
+        "ref": "frontend/src/composables/useWindowChrome.ts:useWindowChrome"
+      },
+      {
+        "access": "read_only",
+        "gate_required": false,
+        "kind": "read_only_projection",
+        "ref": "frontend/env.d.ts:BizHubDesktopWindowChrome"
+      },
+      {
+        "access": "read_only",
+        "gate_required": false,
+        "kind": "read_only_projection",
+        "ref": "shared-frontend/src/pwaNotifications.ts:desktopNotificationBridge"
+      },
+      {
+        "access": "read_only",
+        "gate_required": false,
+        "kind": "read_only_projection",
+        "ref": "shared-frontend/src/pwaNotifications.ts:desktopNotificationPreferences"
+      },
+      {
+        "access": "read_only",
+        "gate_required": false,
+        "kind": "read_only_projection",
+        "ref": "shared-frontend/src/components/PwaNotificationSettings.vue:PwaNotificationSettings"
+      },
+      {
+        "access": "read_only",
+        "gate_required": false,
+        "kind": "read_only_projection",
+        "ref": "frontend/src/router/index.ts:prefersMobileProduct"
+      },
+      {
+        "access": "read_only",
+        "gate_required": false,
+        "kind": "read_only_projection",
+        "ref": "frontend/src/router/index.ts:router.beforeEach"
+      },
+      {
+        "access": "read_only",
+        "gate_required": false,
+        "kind": "read_only_projection",
+        "ref": "frontend/src/router/index.ts:redirect.root"
+      },
+      {
+        "access": "read_only",
+        "gate_required": false,
+        "kind": "read_only_projection",
+        "ref": "frontend/src/router/index.ts:redirect.index.html"
+      },
+      {
+        "access": "read_only",
+        "gate_required": false,
+        "kind": "read_only_projection",
+        "ref": "shared-frontend/src/composables/useProtectedMedia.ts:useProtectedMedia"
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/loadRecovery.ts:scheduleAutomaticReload",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/main.ts:showGlobalError",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/tailwind.config.js:official_ui_styles",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/postcss.config.js:official_ui_styles",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/router/index.ts:router.onError",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/views/AppErrorView.vue:retryFailedPage",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/views/NotFoundView.vue:NotFoundView",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/utils/businessText.ts:displayBusinessNoteItems",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/components/DirectorLauncher.vue:DirectorLauncher",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/components/DirectorConfirmCard.vue:DirectorConfirmCard",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/components/ErpnextDocumentCard.vue:ErpnextDocumentCard",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/viewCatalogNavigation.ts:deriveModuleNavGroups",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/App.vue:moduleNavGroups",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/App.vue:sectionNavItems",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/directorSession.ts:decideDockAction",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/voiceCapture.ts:startCapture",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/markdown.ts:markdownHtml",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/voiceAsr.ts:openAsrSession",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/components/DataView.vue:DataView",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/dataView.ts:filterRows",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/composables/useDatasetColumns.ts:useDatasetColumns",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "ref": "shared-frontend/src/components/OfficeReferenceDetails.vue:OfficeReferenceDetails",
+        "kind": "read_only_projection",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/router/index.ts:mobileProductTarget",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/stores/auth.ts:PATH_PERMISSIONS",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/components/ui/UiButton.vue:UiButton",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/components/mobile/MobileAttentionSheet.vue:MobileAttentionSheet",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/components/mobile/MobileFacts.vue:MobileFacts",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/components/mobile/MobileFrame.vue:MobileFrame",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/components/mobile/MobileHoldToTalk.vue:MobileHoldToTalk",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/components/mobile/MobilePage.vue:MobilePage",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/components/mobile/MobilePageHead.vue:MobilePageHead",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/components/mobile/MobileRow.vue:MobileRow",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/components/mobile/MobileSection.vue:MobileSection",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/components/mobile/MobileSheet.vue:MobileSheet",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/components/mobile/MobileStats.vue:MobileStats",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/components/mobile/MobilePager.vue:MobilePager",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/components/mobile/MobileStockBlock.vue:MobileStockBlock",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/components/mobile/mobileRead.ts:useMobileReads",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/components/ui/UiCard.vue:UiCard",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/components/ui/UiDetailPanel.vue:UiDetailPanel",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/components/ui/UiEmpty.vue:UiEmpty",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/components/ui/UiIconButton.vue:UiIconButton",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/components/ui/UiListRow.vue:UiListRow",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/components/ui/UiPageHeader.vue:UiPageHeader",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/components/ui/UiSplit.vue:UiSplit",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/components/ui/UiStatRow.vue:UiStatRow",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/components/ui/UiTabs.vue:UiTabs",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/components/ui/UiTag.vue:UiTag",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/components/ui/UiSourceTag.vue:UiSourceTag",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/components/ui/UiDateField.vue:UiDateField",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/components/ui/UiFilterBar.vue:UiFilterBar",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/components/ui/tagMeaning.ts:TagMeaning",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/composables/useListDetail.ts:useListDetail",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/composables/useHoldToTalk.ts:useHoldToTalk",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/api/bots.ts:createSupervisorAgent",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/composables/useSupervisorStore.ts:useSupervisorStore",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/components/supervisor/SupervisorSidebar.vue:SupervisorSidebar",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/components/supervisor/SupervisorFeed.vue:SupervisorFeed",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/components/supervisor/SupervisorModelPicker.vue:SupervisorModelPicker",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/components/supervisor/SupervisorResultCard.vue:SupervisorResultCard",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/components/supervisor/SupervisorRuns.vue:SupervisorRuns",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/components/supervisor/SupervisorTodoChip.vue:SupervisorTodoChip",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "repository_generator",
+        "ref": "tv-shell/voice-bridge/build.sh:main",
+        "access": "mutating",
+        "gate_required": false
+      },
+      {
+        "kind": "external_scheduler_script",
+        "ref": "tv-shell/voice-bridge/start.sh:main",
+        "access": "mutating",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/composables/useScreenAccount.ts:useScreenAccount",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/privacyMask.ts:maskPageNumber",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/components/ui/PrivacyEyeToggle.vue:PrivacyEyeToggle",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/components/settings/RemoteProbePanel.vue:RemoteProbePanel",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/utils/businessIcons.ts:iconForText",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/utils/chartTheme.ts:chartTheme",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "shared-frontend/src/dataVersionSync.ts:createDataVersionSync",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "shared-frontend/src/readResourceCache.ts:createReadResourceCache",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "shared-frontend/src/readResourceCache.ts:createResourceObserver",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "shared-frontend/src/composables/useReadResource.ts:useReadResource",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "shared-frontend/src/readFailures.ts:reportReadFailure",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "shared-frontend/src/readFailures.ts:pageReadFailures",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "shared-frontend/src/components/ReadFailureGate.vue:ReadFailureGate",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/adapters/businessEvidence.ts:managementProtectedMediaLoader",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "shared-frontend/src/businessNumber.ts:formatBusinessField",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "shared-frontend/src/components/StructuredSections.vue:StructuredSections",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "shared-frontend/src/pwaLifecycle.ts:setupPwaLifecycle",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "shared-frontend/src/snapshotFreshness.ts:snapshotDateTime",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/components/queue/workQueue.ts:useStageQueueLedger",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "shared-frontend/src/components/ObjectLink.vue:ObjectLink",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "shared-frontend/src/components/CrystalProfileLink.vue:CrystalProfileLink",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "shared-frontend/src/businessIcons.ts:businessIconFor",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "shared-frontend/src/deskUrl.ts:deskUrl",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "shared-frontend/src/components/BusinessDetailDrawer.vue:BusinessDetailDrawer",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "access": "read_only",
+        "gate_required": false,
+        "kind": "read_only_projection",
+        "ref": "shared-frontend/src/presentationText.ts:cleanRowText"
+      },
+      {
+        "access": "read_only",
+        "gate_required": false,
+        "kind": "read_only_projection",
+        "ref": "shared-frontend/src/presentationText.ts:maskPhone"
+      },
+      {
+        "access": "read_only",
+        "gate_required": false,
+        "kind": "read_only_projection",
+        "ref": "shared-frontend/src/presentationText.ts:healthDetailText"
+      },
+      {
+        "access": "read_only",
+        "gate_required": false,
+        "kind": "read_only_projection",
+        "ref": "shared-frontend/src/presentationText.ts:recordedAnswerText"
+      },
+      {
+        "access": "read_only",
+        "gate_required": false,
+        "kind": "read_only_projection",
+        "ref": "shared-frontend/src/presentationText.ts:pendingReadLabel"
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/components/CardActionDialog.vue:CardActionDialog",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/composables/useCardActions.ts:runCardCapability",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "access": "read_only",
+        "gate_required": false,
+        "kind": "read_only_projection",
+        "ref": "frontend/src/components/MonthFoldList.vue:MonthFoldList"
+      },
+      {
+        "access": "read_only",
+        "gate_required": false,
+        "kind": "read_only_projection",
+        "ref": "frontend/src/components/LineDetailTable.vue:LineDetailTable"
+      },
+      {
+        "access": "read_only",
+        "gate_required": false,
+        "kind": "read_only_projection",
+        "ref": "frontend/src/components/LineExpandButton.vue:LineExpandButton"
+      },
+      {
+        "access": "read_only",
+        "gate_required": false,
+        "kind": "read_only_projection",
+        "ref": "frontend/src/erpnext/lineDetails.ts:lineSummary"
+      },
+      {
+        "access": "read_only",
+        "gate_required": false,
+        "kind": "read_only_projection",
+        "ref": "frontend/src/components/event/EventCard.vue:EventCard"
+      },
+      {
+        "access": "read_only",
+        "gate_required": false,
+        "kind": "read_only_projection",
+        "ref": "frontend/src/components/bigscreen/BigScreenControlRoomPage.vue:BigScreenControlRoomPage"
+      },
+      {
+        "access": "read_only",
+        "gate_required": false,
+        "kind": "read_only_projection",
+        "ref": "frontend/src/components/bigscreen/BigScreenDashboard.vue:BigScreenDashboard"
+      },
+      {
+        "access": "read_only",
+        "gate_required": false,
+        "kind": "read_only_projection",
+        "ref": "frontend/src/components/bigscreen/BigScreenSentinel.vue:BigScreenSentinel"
+      },
+      {
+        "access": "read_only",
+        "gate_required": false,
+        "kind": "read_only_projection",
+        "ref": "frontend/src/components/bigscreen/BigScreenCards.vue:BigScreenCards"
+      },
+      {
+        "access": "read_only",
+        "gate_required": false,
+        "kind": "read_only_projection",
+        "ref": "frontend/src/components/bigscreen/BigScreenNowBand.vue:BigScreenNowBand"
+      },
+      {
+        "access": "read_only",
+        "gate_required": false,
+        "kind": "read_only_projection",
+        "ref": "frontend/src/components/bigscreen/bigScreenConfig.ts:withBigScreenDefaults"
+      },
+      {
+        "access": "read_only",
+        "gate_required": false,
+        "kind": "read_only_projection",
+        "ref": "frontend/src/erpnext/bigScreenNow.ts:useBigScreenNow"
+      },
+      {
+        "access": "read_only",
+        "gate_required": false,
+        "kind": "read_only_projection",
+        "ref": "frontend/src/components/chat/ChatBubble.vue:ChatBubble"
+      },
+      {
+        "access": "read_only",
+        "gate_required": false,
+        "kind": "read_only_projection",
+        "ref": "frontend/src/components/chat/ChatGroupList.vue:ChatGroupList"
+      },
+      {
+        "access": "read_only",
+        "gate_required": false,
+        "kind": "read_only_projection",
+        "ref": "frontend/src/erpnext/eventCard.ts:eventFromAttention"
+      },
+      {
+        "access": "read_only",
+        "gate_required": false,
+        "kind": "read_only_projection",
+        "ref": "frontend/src/erpnext/sourceOrigin.ts:resolveSourceOrigin"
+      },
+      {
+        "access": "read_only",
+        "gate_required": false,
+        "kind": "read_only_projection",
+        "ref": "frontend/src/composables/useMonthFold.ts:useMonthFold"
+      },
+      {
+        "access": "read_only",
+        "gate_required": false,
+        "kind": "read_only_projection",
+        "ref": "frontend/src/profileContract.ts:ViewCatalogEntry"
+      },
+      {
+        "access": "read_only",
+        "gate_required": false,
+        "kind": "read_only_projection",
+        "ref": "frontend/src/i18n.ts:i18n"
+      },
+      {
+        "access": "read_only",
+        "gate_required": false,
+        "kind": "read_only_projection",
+        "ref": "frontend/src/locales/zh-CN.json:DISPLAY_MESSAGES"
+      },
+      {
+        "access": "read_only",
+        "gate_required": false,
+        "kind": "read_only_projection",
+        "ref": "frontend/src/locales/en-US.json:DISPLAY_MESSAGES_EN"
+      },
+      {
+        "access": "read_only",
+        "gate_required": false,
+        "kind": "read_only_projection",
+        "ref": "frontend/src/profiles/generic/routes.ts:desktopRoutes"
+      },
+      {
+        "access": "read_only",
+        "gate_required": false,
+        "kind": "read_only_projection",
+        "ref": "frontend/src/profiles/generic/pageConfig.ts:MODULE_HISTORY_CONFIG"
+      },
+      {
+        "access": "read_only",
+        "gate_required": false,
+        "kind": "read_only_projection",
+        "ref": "frontend/src/profiles/generic/locales/zh-CN.json:DISPLAY_OVERRIDES"
+      },
+      {
+        "access": "read_only",
+        "gate_required": false,
+        "kind": "read_only_projection",
+        "ref": "frontend/src/profiles/generic/generated/profileRegistry.ts:BUSINESS_TEXT_LABELS"
+      },
+      {
+        "access": "read_only",
+        "gate_required": false,
+        "kind": "read_only_projection",
+        "ref": "frontend/src/profiles/generic/generated/viewCatalog.ts:VIEW_CATALOG"
+      },
+      {
+        "access": "read_only",
+        "gate_required": false,
+        "kind": "read_only_projection",
+        "ref": "frontend/src/profiles/generic/generated/columnDictionary.ts:COLUMN_DICTIONARY"
+      },
+      {
+        "access": "read_only",
+        "gate_required": false,
+        "kind": "read_only_projection",
+        "ref": "shared-frontend/src/profiles/generic/businessIcons.ts:registerProfileBusinessIcons"
+      },
+      {
+        "access": "read_only",
+        "gate_required": false,
+        "kind": "read_only_projection",
+        "ref": "frontend/src/erpnext/ReadBlock.vue:ReadBlock"
+      },
+      {
+        "access": "read_only",
+        "gate_required": false,
+        "kind": "read_only_projection",
+        "ref": "frontend/src/erpnext/realtime.ts:useDocumentUpdates"
+      },
+      {
+        "access": "read_only",
+        "gate_required": false,
+        "kind": "read_only_projection",
+        "ref": "frontend/src/erpnext/session.ts:ensureErpnextSession"
+      },
+      {
+        "access": "read_only",
+        "gate_required": false,
+        "kind": "read_only_projection",
+        "ref": "frontend/src/erpnext/frappe-ui-data.d.ts:useList"
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/adapters/businessCardNavigation.ts:openDesktopCrystal",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/components/ErpnextOriginals.vue:ErpnextOriginals",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/components/ObjectHomeSection.vue:ObjectHomeSection",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/erpnext/documents.ts:deskDocument",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/erpnext/write/AllocationRows.vue:AllocationRows",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/erpnext/write/WritePanel.vue:WritePanel",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/components/ui/UiLinkPicker.vue:UiLinkPicker",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/erpnext/write/VatDocumentForm.vue:VatDocumentForm",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/erpnext/write/dependsOn.ts:dependsOn",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/erpnext/write/AdvanceOffsetSwitch.vue:AdvanceOffsetSwitch",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/components/ui/FieldError.vue:FieldError",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/utils/formGuard.ts:useFormGuard",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/erpnext/write/gate.ts:writeReady",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "access": "read_only",
+        "gate_required": false,
+        "kind": "read_only_projection",
+        "ref": "frontend/src/components/BosMark.vue:BosMark"
+      },
+      {
+        "access": "read_only",
+        "gate_required": false,
+        "kind": "read_only_projection",
+        "ref": "frontend/src/components/EmptyState.vue:EmptyState"
+      },
+      {
+        "access": "read_only",
+        "gate_required": false,
+        "kind": "read_only_projection",
+        "ref": "frontend/src/composables/readBeam.ts:pulseReadBeam"
+      },
+      {
+        "access": "read_only",
+        "gate_required": false,
+        "kind": "read_only_projection",
+        "ref": "shared-frontend/src/components/BusinessSearchField.vue:BusinessSearchField"
+      },
+      {
+        "access": "read_only",
+        "gate_required": false,
+        "kind": "read_only_projection",
+        "ref": "frontend/src/views/SettingsView.vue:SettingsView"
+      },
+      {
+        "access": "read_only",
+        "gate_required": false,
+        "kind": "read_only_projection",
+        "ref": "frontend/src/components/settings/AppearancePanel.vue:AppearancePanel"
+      },
+      {
+        "access": "read_only",
+        "gate_required": false,
+        "kind": "read_only_projection",
+        "ref": "frontend/src/components/settings/SystemConnectionPanel.vue:SystemConnectionPanel"
+      },
+      {
+        "access": "read_only",
+        "gate_required": false,
+        "kind": "read_only_projection",
+        "ref": "frontend/src/components/settings/settingsSurface.ts:isPhoneSettingsSurface"
+      },
+      {
+        "access": "read_only",
+        "gate_required": false,
+        "kind": "read_only_projection",
+        "ref": "frontend/src/composables/useClientPreferences.ts:useClientPreferences"
+      },
+      {
+        "access": "read_only",
+        "gate_required": false,
+        "kind": "read_only_projection",
+        "ref": "frontend/src/composables/settingsShell.ts:settingsShellKey"
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/components/stats/MonthlyDrilldownWorkspace.vue:MonthlyDrilldownWorkspace",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/components/stats/MonthlyStatsReport.vue:MonthlyStatsReport",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/components/stats/GroupedBandStatsWorkspace.vue:GroupedBandStatsWorkspace",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/components/production/StageSequenceInline.vue:StageSequenceInline",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/components/production/WorkstationRunDrawer.vue:WorkstationRunDrawer",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/components/production/WipQueueTable.vue:WipQueueTable",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/components/production/wipQueue.ts:WipColumn",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "access": "read_only",
+        "gate_required": false,
+        "kind": "read_only_projection",
+        "ref": "frontend/src/components/ui/UiNumberOrigin.vue:UiNumberOrigin"
+      },
+      {
+        "access": "read_only",
+        "gate_required": false,
+        "kind": "read_only_projection",
+        "ref": "frontend/src/components/ui/NumberOriginDrawer.vue:NumberOriginDrawer"
+      },
+      {
+        "access": "read_only",
+        "gate_required": false,
+        "kind": "read_only_projection",
+        "ref": "frontend/src/components/ui/NumberOriginStatement.vue:NumberOriginStatement"
+      },
+      {
+        "access": "read_only",
+        "gate_required": false,
+        "kind": "read_only_projection",
+        "ref": "frontend/src/erpnext/numberOrigin.ts:useStockNumberOrigin"
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/erpnext/write/NativeDocEditPanel.vue:NativeDocEditPanel",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/erpnext/write/ErpnextDocumentContents.vue:ErpnextDocumentContents",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/erpnext/write/nativeDocOps.ts:execute",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/components/queue/WorkQueueWorkspace.vue:WorkQueueWorkspace",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/components/queue/StageProgressDots.vue:StageProgressDots",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/components/queue/ProcessingStageQueueLedger.vue:ProcessingStageQueueLedger",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/trial/main.ts:BizHubTrialBridge",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/trial/transport.ts:installTrialTransport",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/trial/overlay.ts:overlay",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/trial/requestKey.ts:requestKey",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/trial/env.d.ts:__BIZHUB_TRIAL_DATA_VERSION__",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/trial/stubs/pwaUpdate.ts:setupPwaLifecycle",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/trial/stubs/pwaNotifications.ts:setupPwaNotifications",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/trial/stubs/socketIoClient.ts:io",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/vite.trial.config.ts:trialStubsPlugin",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/scripts/trial/record-plan.json:routes",
+        "access": "read_only",
+        "gate_required": false
+      }
+    ],
+    "jobs": [],
+    "mcp_tools": [],
+    "migrations": [],
+    "routes": [],
+    "startup_hooks": [],
+    "ui_routes": [
+      {
+        "frontend_entry": "frontend/src/router/index.ts",
+        "navigation_key": null,
+        "path": "/",
+        "surface_id": "management_web"
+      },
+      {
+        "frontend_entry": "frontend/src/router/index.ts",
+        "navigation_key": null,
+        "path": "/:pathMatch(.*)*",
+        "surface_id": "management_web"
+      },
+      {
+        "frontend_entry": "frontend/src/router/index.ts",
+        "navigation_key": null,
+        "path": "/access-denied",
+        "surface_id": "management_web"
+      },
+      {
+        "frontend_entry": "frontend/src/router/index.ts",
+        "navigation_key": null,
+        "path": "/error",
+        "surface_id": "management_web"
+      },
+      {
+        "frontend_entry": "frontend/src/router/index.ts",
+        "navigation_key": null,
+        "path": "/index.html",
+        "surface_id": "management_web"
+      },
+      {
+        "frontend_entry": "frontend/src/router/index.ts",
+        "navigation_key": null,
+        "path": "/legacy",
+        "surface_id": "management_web"
+      },
+      {
+        "frontend_entry": "frontend/src/router/index.ts",
+        "navigation_key": null,
+        "path": "/login",
+        "surface_id": "management_web"
+      },
+      {
+        "frontend_entry": "frontend/src/views/mobile/MobileToday.vue",
+        "navigation_key": null,
+        "path": "/mobile",
+        "surface_id": "management_web"
+      },
+      {
+        "frontend_entry": "frontend/src/views/mobile/MobileToday.vue",
+        "navigation_key": null,
+        "path": "/mobile/alerts",
+        "surface_id": "management_web"
+      },
+      {
+        "frontend_entry": "frontend/src/views/mobile/MobileAsk.vue",
+        "navigation_key": null,
+        "path": "/mobile/ask",
+        "surface_id": "management_web"
+      },
+      {
+        "frontend_entry": "frontend/src/views/mobile/MobileAgents.vue",
+        "navigation_key": null,
+        "path": "/mobile/agents",
+        "surface_id": "management_web"
+      },
+      {
+        "frontend_entry": "frontend/src/views/mobile/MobileBusiness.vue",
+        "navigation_key": null,
+        "path": "/mobile/business",
+        "surface_id": "management_web"
+      },
+      {
+        "frontend_entry": "frontend/src/views/mobile/MobileToday.vue",
+        "navigation_key": null,
+        "path": "/mobile/operations",
+        "surface_id": "management_web"
+      },
+      {
+        "frontend_entry": "frontend/src/views/mobile/MobileProduction.vue",
+        "navigation_key": null,
+        "path": "/mobile/production",
+        "surface_id": "management_web"
+      },
+      {
+        "frontend_entry": "frontend/src/views/mobile/MobileTodo.vue",
+        "navigation_key": null,
+        "path": "/mobile/review",
+        "surface_id": "management_web"
+      },
+      {
+        "frontend_entry": "frontend/src/views/mobile/MobileTodo.vue",
+        "navigation_key": null,
+        "path": "/mobile/todo",
+        "surface_id": "management_web"
+      },
+      {
+        "frontend_entry": "frontend/src/router/index.ts",
+        "navigation_key": null,
+        "path": "/settings",
+        "surface_id": "management_web"
+      }
+    ]
+  }
+}

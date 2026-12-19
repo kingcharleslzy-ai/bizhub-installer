@@ -1,0 +1,170 @@
+name: generic-images
+
+# 公开仓通用三镜像构建：账本（erp）、通用运行时（runtime）、网页入口（edge）。
+# 只用 GitHub 官方托管机，零自托管机；配方全部读 core/ 下与上游同一份文件
+# （core/packaging/*.Dockerfile、core/erpnext_apps/bizhub_erp/Containerfile）。
+# 三镜像按摘要推到 GHCR 并回读写 manifest.json，三镜像和清单各签一份来源证明并当场验签。
+# 安装器 bizhubctl 认这条工作流在 main 或发布标签上的出处。
+# 清单和摘要写进运行摘要页与日志，不依赖构建产物上传（账号产物存储额度用满时也不会卡红）。
+on:
+  push:
+    tags: ["v[0-9]+.[0-9]+.[0-9]+"]
+  workflow_dispatch:
+    inputs:
+      installer_min:
+        description: 最低兼容安装器版本（如 v0.9.0）
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: generic-images-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    env:
+      PLATFORM: linux/amd64
+      IMAGE_PREFIX: ghcr.io/${{ github.repository_owner }}
+      INSTALLER_MIN: ${{ inputs.installer_min || github.ref_name }}
+      PYTHONDONTWRITEBYTECODE: '1'
+    defaults:
+      run:
+        shell: bash
+        working-directory: core
+    steps:
+      - name: 只在官方托管机、main 或发布标签上跑
+        working-directory: .
+        run: |
+          set -euo pipefail
+          test "${RUNNER_ENVIRONMENT:-}" = github-hosted
+          [[ "$GITHUB_REF" == refs/heads/main || "$GITHUB_REF" =~ ^refs/tags/v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ "$INSTALLER_MIN" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-preview\.[0-9]+)?$ ]]
+
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - uses: docker/setup-buildx-action@v3
+        id: buildx
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: 构建三镜像、按层推送、回读写清单
+        id: bundle
+        env:
+          BUILDER: ${{ steps.buildx.outputs.name }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test -z "$(git status --porcelain)"
+          # 禁入文件核对（上游同款）：快照里不许有软链接、客户目录、环境文件、git 目录、证书私钥。
+          test -z "$(find . \( -type l -o -name customer -o -name '.env*' -o -name .git -o -name '*.pem' \) -print -quit)"
+          export STAGE ERP_BASE PYTHON_IMAGE NODE_IMAGE EDGE_IMAGE
+          STAGE="$(mktemp -d "$RUNNER_TEMP/generic.XXXXXXXX")"
+          echo "stage=$STAGE" >> "$GITHUB_OUTPUT"
+          # 清单脚本按 runtime/、edge/ 两个构建范围读锁和登记；公开仓两者都是 core/ 本身。
+          mkdir "$STAGE/out"
+          ln -s "$PWD" "$STAGE/runtime"
+          ln -s "$PWD" "$STAGE/edge"
+          ERP_BASE="$(sed -n 's/^ARG BIZHUB_BASE_IMAGE=//p' erpnext_apps/bizhub_erp/Containerfile)"
+          PYTHON_IMAGE="$(sed -n 's/^ARG PYTHON_IMAGE=//p' packaging/runtime.Dockerfile)"
+          NODE_IMAGE="$(sed -n 's/^ARG NODE_IMAGE=//p' packaging/edge.Dockerfile)"
+          EDGE_IMAGE="$(sed -n 's/^ARG EDGE_IMAGE=//p' packaging/edge.Dockerfile)"
+          for image in "$ERP_BASE" "$PYTHON_IMAGE" "$NODE_IMAGE" "$EDGE_IMAGE"; do
+            [[ "$image" =~ @sha256:[0-9a-f]{64}$ ]]
+          done
+          build=(docker buildx build --builder "$BUILDER" --platform "$PLATFORM" --provenance=false)
+          "${build[@]}" --network none --output "type=local,dest=$STAGE/versions" --build-arg ERP_BASE - < packaging/app-versions.Dockerfile
+          for name in erp runtime edge; do
+            target="$IMAGE_PREFIX/bizhub-generic-$name:generic-$GITHUB_SHA"
+            labels=(--label "org.opencontainers.image.revision=$GITHUB_SHA")
+            case "$name" in
+              erp) target="$IMAGE_PREFIX/bizhub-erp:generic-$GITHUB_SHA"
+                   args=(-f erpnext_apps/bizhub_erp/Containerfile) ;;
+              runtime) args=(-f packaging/runtime.Dockerfile --build-arg PYTHON_IMAGE --build-arg RUNTIME_LOCK=requirements-runtime.lock) ;;
+              edge) args=(-f packaging/edge.Dockerfile --build-arg NODE_IMAGE --build-arg EDGE_IMAGE) ;;
+            esac
+            [[ "$name" == erp ]] || labels+=(--label "com.bizhub.layer=generic-$name"
+              --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY")
+            "${build[@]}" "${args[@]}" --tag "$target" "${labels[@]}" --push --metadata-file "$STAGE/$name.json" .
+          done
+          python3 packaging/generate_generic_manifest.py --stage "$STAGE" --runtime-lock requirements-runtime.lock
+          cd "$STAGE/out"
+          sha256sum manifest.json > SHA256SUMS
+          test "$(LC_ALL=C ls -A)" = "$(printf 'SHA256SUMS\nmanifest.json')"
+          cat manifest.json SHA256SUMS
+          for name in erp runtime edge; do
+            ref="$(jq -r --arg n "$name" '.images[] | select(.name == $n) | .registry_ref' manifest.json)"
+            echo "${name}_name=${ref%@*}" >> "$GITHUB_OUTPUT"
+            echo "${name}_digest=${ref#*@}" >> "$GITHUB_OUTPUT"
+          done
+          {
+            echo '## 通用三镜像清单'
+            echo
+            echo '`manifest.json`：'
+            echo
+            echo '```json'
+            cat manifest.json
+            echo '```'
+            echo
+            echo '`SHA256SUMS`：'
+            echo
+            echo '```'
+            cat SHA256SUMS
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: 清单签来源证明
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: ${{ steps.bundle.outputs.stage }}/out/manifest.json
+      - name: 账本镜像签来源证明
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-name: ${{ steps.bundle.outputs.erp_name }}
+          subject-digest: ${{ steps.bundle.outputs.erp_digest }}
+      - name: 运行时镜像签来源证明
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-name: ${{ steps.bundle.outputs.runtime_name }}
+          subject-digest: ${{ steps.bundle.outputs.runtime_digest }}
+      - name: 网页入口镜像签来源证明
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-name: ${{ steps.bundle.outputs.edge_name }}
+          subject-digest: ${{ steps.bundle.outputs.edge_digest }}
+
+      - name: 验签回读（清单和三镜像）
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STAGE: ${{ steps.bundle.outputs.stage }}
+        run: |
+          set -euo pipefail
+          verify=(--repo "$GITHUB_REPOSITORY" --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/generic-images.yml"
+                  --source-ref "$GITHUB_REF" --source-digest "$GITHUB_SHA" --deny-self-hosted-runners)
+          gh attestation verify "$STAGE/out/manifest.json" "${verify[@]}"
+          for ref in $(jq -r '.images[].registry_ref' "$STAGE/out/manifest.json"); do
+            gh attestation verify "oci://$ref" "${verify[@]}"
+          done
+          echo '来源证明验签通过：manifest.json 与三镜像。' >> "$GITHUB_STEP_SUMMARY"
+
+      - if: always() && steps.bundle.outputs.stage != ''
+        env:
+          STAGE: ${{ steps.bundle.outputs.stage }}
+        run: |
+          [[ "$STAGE" == "$RUNNER_TEMP"/generic.???????? ]] && rm -rf -- "$STAGE"

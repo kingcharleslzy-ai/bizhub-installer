@@ -1,0 +1,1 @@
+"""Customer-neutral sales module."""

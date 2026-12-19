@@ -1,0 +1,19 @@
+{
+ "doctype": "DocType",
+ "name": "VAT Invoice Face Line",
+ "module": "BizHub ERP",
+ "istable": 1,
+ "editable_grid": 1,
+ "fields": [
+  {"fieldname": "item_code", "label": "货品", "fieldtype": "Link", "options": "Item", "in_list_view": 1, "allow_on_submit": 1},
+  {"fieldname": "printed_item_name", "label": "票面品名", "fieldtype": "Data", "in_list_view": 1, "allow_on_submit": 1},
+  {"fieldname": "weight_g", "label": "票面克重", "fieldtype": "Float", "precision": "6", "in_list_view": 1, "allow_on_submit": 1},
+  {"fieldname": "line_net_amount", "label": "票面未税金额", "fieldtype": "Currency", "in_list_view": 1, "allow_on_submit": 1},
+  {"fieldname": "line_tax_amount", "label": "票面税额", "fieldtype": "Currency", "in_list_view": 1, "allow_on_submit": 1},
+  {"fieldname": "receipt_no", "label": "收料单号", "fieldtype": "Data", "allow_on_submit": 1},
+  {"fieldname": "rt_line", "label": "RT 行", "fieldtype": "Data", "allow_on_submit": 1},
+  {"fieldname": "bizhub_line_key", "label": "来源明细键", "fieldtype": "Data", "hidden": 1, "read_only": 1}
+ ],
+ "permissions": [],
+ "engine": "InnoDB"
+}

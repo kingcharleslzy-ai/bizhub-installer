@@ -1,0 +1,18 @@
+{
+  "schema_version": "bizhub.profile-lock.v1",
+  "profile_id": "generic",
+  "modules": [
+    {
+      "module_id": "kernel.profile_registry",
+      "module_version": "0.1.0-design",
+      "source_commit": "2115984ef40a1c687bd261f6c1d34f2d0568b34f",
+      "module_manifest_sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    {
+      "module_id": "platform.agent_runtime",
+      "module_version": "0.1.0-design",
+      "source_commit": "2115984ef40a1c687bd261f6c1d34f2d0568b34f",
+      "module_manifest_sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+    }
+  ]
+}

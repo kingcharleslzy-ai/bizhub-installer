@@ -1,0 +1,13 @@
+[
+  {
+    "doctype": "Custom Role",
+    "name": "bizhub-stock-balance-report",
+    "report": "Stock Balance",
+    "ref_doctype": "Stock Ledger Entry",
+    "roles": [
+      {"role": "Stock User"},
+      {"role": "Accounts Manager"},
+      {"role": "BizHub 库存结存报表只读"}
+    ]
+  }
+]

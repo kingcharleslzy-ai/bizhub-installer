@@ -1,0 +1,31 @@
+{
+ "doctype": "DocType",
+ "name": "BizHub Master Ref",
+ "module": "BizHub ERP",
+ "istable": 1,
+ "editable_grid": 1,
+ "field_order": [
+  "ref_table",
+  "ref_id"
+ ],
+ "fields": [
+  {
+   "fieldname": "ref_table",
+   "label": "老表名",
+   "fieldtype": "Select",
+   "options": "products\nproduct_specs\nmaterial_items\nmeasurement_units\nbusiness_parties",
+   "reqd": 1,
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "ref_id",
+   "label": "老编号",
+   "fieldtype": "Int",
+   "reqd": 1,
+   "search_index": 1,
+   "in_list_view": 1
+  }
+ ],
+ "permissions": [],
+ "engine": "InnoDB"
+}

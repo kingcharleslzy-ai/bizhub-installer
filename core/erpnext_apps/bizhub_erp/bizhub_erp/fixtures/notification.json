@@ -1,0 +1,63 @@
+[
+  {
+    "doctype": "Notification",
+    "name": "BizHub 交期过 7 天没发完",
+    "enabled": 1,
+    "channel": "System Notification",
+    "notification_type": "Alert",
+    "document_type": "Sales Order Item",
+    "event": "Days After",
+    "date_changed": "delivery_date",
+    "days_in_advance": 7,
+    "condition_type": "Python",
+    "condition": "doc.get('parenttype') == 'Sales Order' and doc.get('parent') and (doc.delivered_qty or 0) < (doc.qty or 0) and frappe.db.get_value('Sales Order', {'name': doc.parent, 'docstatus': 1, 'status': ['not in', ['Closed', 'Completed', 'On Hold']]}, 'name')",
+    "subject": "BizHub 交期过 7 天没发完｜销售订单 {{ doc.parent | e }} 第 {{ doc.idx }} 行",
+    "message_type": "Plain Text",
+    "message": "对象：{{ (customer_name ~ ' ') if customer_name else '' }}{{ (doc.item_name or doc.item_code) | e }}（订单第 {{ doc.idx }} 行）\n原因：交期 {{ doc.delivery_date }} 过了 7 天，还差 {{ '%.15g' | format(frappe.utils.flt(doc.qty - (doc.delivered_qty or 0), doc.precision('qty'))) }} {{ doc.uom | e }} 没发。",
+    "recipients": [
+      {
+        "receiver_by_role": "Stock Manager"
+      }
+    ]
+  },
+  {
+    "doctype": "Notification",
+    "name": "BizHub 增值税发票按先后也分不下",
+    "enabled": 0,
+    "channel": "System Notification",
+    "notification_type": "Alert",
+    "document_type": "VAT Invoice",
+    "event": "Submit",
+    "condition_type": "Python",
+    "condition": "float(doc.grand_total or 0) > 0 and (abs(round(float(doc.unallocated_amount or 0), 9)) > float(frappe.db.get_value('Customer', doc.party, 'bizhub_amount_tolerance') or 10) if doc.party_type == 'Customer' else abs(round(float(doc.unallocated_amount or 0), 9)) >= 0.01) and not (doc.party_type == 'Supplier' and doc.party and frappe.db.get_value('Supplier', doc.party, 'bizhub_no_unallocated_reminder'))",
+    "subject": "BizHub 增值税发票按先后也分不下｜{{ doc.invoice_no | e }}",
+    "message_type": "Plain Text",
+    "message": "{{ doc.direction }}票 {{ doc.invoice_no | e }}，对方 {{ doc.party_name | e }}，按记账日期从早到晚分完，还有 {{ '%.2f' | format(doc.unallocated_amount) }} 没有{{ '销售单' if doc.direction == '销项' else '采购应付单' }}可分（票开多了、预开，或对方认错），请核对这家的总数。",
+    "recipients": [
+      {
+        "receiver_by_role": "Accounts User"
+      }
+    ]
+  },
+  {
+    "doctype": "Notification",
+    "name": "BizHub 收付款按先后也挂不下",
+    "enabled": 0,
+    "channel": "System Notification",
+    "notification_type": "Alert",
+    "document_type": "Payment Entry",
+    "event": "Days After",
+    "date_changed": "creation",
+    "days_in_advance": 1,
+    "condition_type": "Python",
+    "condition": "doc.docstatus == 1 and doc.party and (doc.unallocated_amount or 0) >= 0.01 and ((doc.payment_type == 'Receive' and doc.party_type == 'Customer') or (doc.payment_type == 'Pay' and doc.party_type == 'Supplier' and not frappe.db.get_value('Supplier', doc.party, 'bizhub_no_unallocated_reminder')))",
+    "subject": "BizHub 收付款按先后也挂不下｜{{ doc.name | e }}",
+    "message_type": "Plain Text",
+    "message": "对方 {{ (doc.party_name or doc.party) | e }}，{{ '收款' if doc.payment_type == 'Receive' else '付款' }}日 {{ doc.posting_date }}，还有 {{ '%.2f' | format(doc.unallocated_amount) }} 元没有{{ '销售单' if doc.payment_type == 'Receive' else '采购应付单' }}可挂（多付或{{ '预收' if doc.payment_type == 'Receive' else '预付' }}），请核对这家的总数。",
+    "recipients": [
+      {
+        "receiver_by_role": "Accounts User"
+      }
+    ]
+  }
+]

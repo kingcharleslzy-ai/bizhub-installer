@@ -1,0 +1,310 @@
+{
+  "activation": {
+    "disabled_error_code": "platform_module_disabled",
+    "mode": "build-time",
+    "retains_existing_data_when_disabled": true
+  },
+  "capabilities": {
+    "provides": [
+      "platform.source_ingress.read",
+      "platform.source_ingress.composition",
+      "ingress.presentation_projection.platform.source_ingress",
+      "document.catalog.platform.source_ingress"
+    ],
+    "requires": [
+      "kernel.profile-registry"
+    ]
+  },
+  "dependencies": [
+    "kernel.profile_registry",
+    "kernel.runtime",
+    "kernel.identity",
+    "platform.agent_runtime",
+    "platform.evidence",
+    "platform.agent_attention"
+  ],
+  "implementation_dependencies": [],
+  "module_id": "platform.source_ingress",
+  "module_version": "0.2.0-rg9d",
+  "ownership": {
+    "models": [],
+    "record_types": [],
+    "tables": [
+      {
+        "mode": "delegated_writer",
+        "owner_ref": "platform.source_ingress:existing-platform-owner",
+        "table": "wechat_messages"
+      },
+      {
+        "mode": "delegated_writer",
+        "owner_ref": "platform.source_ingress:existing-platform-owner",
+        "table": "wechat_parse_reviews"
+      },
+      {
+        "mode": "delegated_writer",
+        "owner_ref": "platform.source_ingress:existing-platform-owner",
+        "table": "wechat_parse_tasks"
+      },
+      {
+        "mode": "delegated_writer",
+        "owner_ref": "platform.source_ingress:existing-platform-owner",
+        "table": "wechat_ui_failures"
+      },
+      {
+        "mode": "delegated_writer",
+        "owner_ref": "platform.source_ingress:existing-platform-owner",
+        "table": "mail_messages"
+      },
+      {
+        "mode": "delegated_writer",
+        "owner_ref": "platform.source_ingress:existing-platform-owner",
+        "table": "mail_attachments"
+      },
+      {
+        "mode": "delegated_writer",
+        "owner_ref": "platform.source_ingress:existing-platform-owner",
+        "table": "mail_business_links"
+      },
+      {
+        "mode": "delegated_writer",
+        "owner_ref": "platform.source_ingress:existing-platform-owner",
+        "table": "mail_review_decisions"
+      },
+      {
+        "mode": "delegated_writer",
+        "owner_ref": "platform.source_ingress:existing-platform-owner",
+        "table": "mail_agent_runs"
+      }
+    ]
+  },
+  "package": {
+    "backend": "backend.modules.platform.source_ingress",
+    "frontend_entry": null,
+    "public_api": "backend.modules.platform.source_ingress.public:module_is_enabled"
+  },
+  "schema_version": "bizhub.runtime-module-manifest.v1",
+  "source": {
+    "commit": "d4588ce03b88f689dcf3d7f3027613616230414d",
+    "kind": "generic"
+  },
+  "surfaces": {
+    "actions": [],
+    "execution_entrypoints": [
+      {
+        "access": "read_only",
+        "gate_required": false,
+        "kind": "read_only_projection",
+        "ref": "backend/modules/platform/source_ingress/mail_source_evidence.py:build_mail_evidence_manifest"
+      },
+      {
+        "access": "mutating",
+        "gate_required": true,
+        "kind": "canonical_service_writer",
+        "ref": "backend/modules/platform/source_ingress/mail_workbench_service.py:record_mail_communication_review"
+      },
+      {
+        "access": "read_only",
+        "gate_required": false,
+        "kind": "http_handler",
+        "ref": "backend.routers.wechat:get_review"
+      },
+      {
+        "access": "read_only",
+        "gate_required": true,
+        "kind": "external_scheduler_script",
+        "ref": "scripts.run_image_pipeline_batch:main"
+      },
+      {
+        "kind": "typed_owner_adapter",
+        "ref": "backend/modules/platform/agent_runtime/business_agent_source_correction_service.py:_compile_source_correction",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "external_scheduler_script",
+        "ref": "scripts/plan_wecom_shadow_to_wechat_contract.py:main",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "external_scheduler_script",
+        "ref": "scripts/run_wecom_archive_shadow_ingest.py:main",
+        "access": "mutating",
+        "gate_required": false
+      },
+      {
+        "kind": "external_scheduler_script",
+        "ref": "scripts/apply_wecom_shadow_to_live.py:main",
+        "access": "mutating",
+        "gate_required": false
+      },
+      {
+        "kind": "external_scheduler_script",
+        "ref": "scripts/apply_message_decision_pack.py:main",
+        "access": "mutating",
+        "gate_required": true
+      },
+      {
+        "kind": "external_scheduler_script",
+        "ref": "scripts/run_wecom_archive_live_ingest.sh:main",
+        "access": "mutating",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "backend/schemas/wechat.py:BusinessSourceCorrectionPreviewOut",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "access": "mutating",
+        "gate_required": true,
+        "kind": "http_wrapper",
+        "ref": "backend.modules.platform.source_ingress.mail_workbench_router:router"
+      },
+      {
+        "access": "read_only",
+        "gate_required": true,
+        "kind": "http_media_wrapper",
+        "ref": "backend.modules.platform.source_ingress.mail_workbench_router:image_router"
+      },
+      {
+        "access": "mutating",
+        "gate_required": true,
+        "kind": "canonical_service_writer",
+        "ref": "backend/modules/platform/source_ingress/mail_workbench_service.py:import_mail_workbench_from_report"
+      },
+      {
+        "access": "mutating",
+        "gate_required": true,
+        "kind": "canonical_service_writer",
+        "ref": "backend/modules/platform/source_ingress/mail_workbench_service.py:import_raw_mail_bundle_from_report"
+      },
+      {
+        "kind": "external_scheduler_script",
+        "ref": "scripts/sync_wecom_media_to_cos.py:main",
+        "access": "mutating",
+        "gate_required": true
+      },
+      {
+        "kind": "external_scheduler_script",
+        "ref": "scripts/prepare_tencent_live_media_cos_stage.py:main",
+        "access": "mutating",
+        "gate_required": true
+      }
+    ],
+    "jobs": [
+      {
+        "entrypoint": "backend.modules.platform.source_ingress.public:collector_job",
+        "job_id": "collector",
+        "runtime_ref": "worker-role|backend/worker_main.py|collector"
+      },
+      {
+        "entrypoint": "backend.modules.platform.source_ingress.public:channel_intake_job",
+        "job_id": "channel_intake",
+        "runtime_ref": "worker-role|backend/worker_main.py|channel_intake|profile_scope=generic"
+      },
+      {
+        "entrypoint": "backend.modules.platform.source_ingress.public:job_factory",
+        "job_id": "channel_intake_media_fetch",
+        "runtime_ref": "create_task|backend/modules/platform/source_ingress/channel_intake.py|_guarded(job, channel)"
+      }
+    ],
+    "mcp_tools": [
+      {
+        "tool_id": "live_read_message_image_metadata",
+        "entrypoint": "backend.modules.platform.source_ingress.public:registered_tool_ids",
+        "read_only": true,
+        "agent_surfaces": [
+          "data"
+        ],
+        "live_readonly": true
+      }
+    ],
+    "migrations": [],
+    "routes": [
+      {
+        "method": "GET",
+        "path": "/api/wechat/messages/{message_id}/image",
+        "surface_id": "management_api"
+      },
+      {
+        "method": "GET",
+        "path": "/wecom/archive/callback",
+        "surface_id": "management_api"
+      },
+      {
+        "method": "POST",
+        "path": "/api/wechat/source-corrections/apply",
+        "surface_id": "management_api"
+      },
+      {
+        "method": "POST",
+        "path": "/api/wechat/source-corrections/preview",
+        "surface_id": "management_api"
+      },
+      {
+        "method": "POST",
+        "path": "/wecom/archive/callback",
+        "surface_id": "management_api"
+      },
+      {
+        "method": "GET",
+        "path": "/api/mail-workbench/attachments/{attachment_id}/content",
+        "surface_id": "management_api"
+      },
+      {
+        "method": "GET",
+        "path": "/api/mail-workbench/attachments/{attachment_id}/workbook-preview",
+        "surface_id": "management_api"
+      }
+    ],
+    "startup_hooks": [],
+    "ui_routes": [],
+    "duty_desk_sources": [
+      {
+        "provider": "backend.modules.platform.source_ingress.duty_desk_sources:duty_desk_source",
+        "event_kinds": [
+          {
+            "event_kind": "wechat_review",
+            "incident_scope": "wechat",
+            "incident_id": "source_id",
+            "source_alias": "wechat",
+            "triage": true,
+            "case_priority": 0,
+            "review_round": "object_id"
+          },
+          {
+            "event_kind": "wechat_technical_failure",
+            "incident_scope": "wechat",
+            "incident_id": "source_id",
+            "source_alias": "wechat",
+            "technical": true,
+            "case_priority": 1
+          }
+        ]
+      },
+      {
+        "provider": "backend.modules.platform.source_ingress.mail_duty_desk_sources:duty_desk_source",
+        "event_kinds": [
+          {
+            "event_kind": "mail_review",
+            "incident_scope": "mail",
+            "incident_id": "source_id",
+            "source_alias": "mail",
+            "case_priority": 0,
+            "review_round": "event_key_tail"
+          },
+          {
+            "event_kind": "mail_technical_failure",
+            "incident_scope": "mail",
+            "incident_id": "source_id",
+            "source_alias": "mail",
+            "technical": true,
+            "case_priority": 1
+          }
+        ]
+      }
+    ]
+  }
+}

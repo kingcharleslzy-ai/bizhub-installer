@@ -1,0 +1,97 @@
+/* 业务卡片正文（BusinessCard / CrystalProfileCard 共用，按 scoped 引入）。
+   变量由外壳 BusinessDetailDrawer 在 --ds-* 之上定义（员工端用同值兜底）。
+   规矩：字号 15 正文 / 13 辅助 / 12 小标签，字重 400/500，一行一件事、行间细线不套框。 */
+.bc-card{display:grid;gap:20px;min-width:0}
+.bc-status-line{margin:0;padding:10px 14px;border-radius:var(--card-radius);background:var(--card-page);color:var(--card-text);font-size:var(--card-fs-body)}
+.bc-actions{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:8px}
+.bc-actions button{display:inline-flex;align-items:center;justify-content:center;min-height:32px;padding:0 14px;border:1px solid var(--card-line-strong);border-radius:var(--card-radius);background:var(--card-bg);color:var(--card-secondary);font:inherit;font-size:var(--card-fs-caption);cursor:pointer;transition:background var(--card-motion-fast) var(--card-ease)}
+.bc-actions button:hover:not(:disabled){background:var(--card-hover)}.bc-actions button:disabled{cursor:not-allowed;opacity:.55}
+.bc-section-title{margin:0 0 4px;color:var(--card-muted);font-size:var(--card-fs-caption)}
+
+/* 步骤折叠：一行一个步骤，展开时只开一个 */
+.bc-steps{display:grid;border-top:1px solid var(--card-line)}
+.bc-step{border-bottom:1px solid var(--card-line)}
+.bc-step__toggle{display:grid;grid-template-columns:28px minmax(0,1fr) auto;align-items:center;gap:10px;width:100%;min-height:56px;padding:8px 8px 8px 4px;border:0;border-radius:var(--card-radius);background:transparent;color:inherit;font:inherit;text-align:left;cursor:pointer;transition:background var(--card-motion-fast) var(--card-ease)}
+.bc-step__toggle:hover:not(:disabled),.bc-step__toggle:focus-visible{outline:none;background:var(--card-hover)}
+.bc-step__toggle:disabled{cursor:default}
+.bc-step__icon{display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;border-radius:var(--card-radius);background:var(--card-soft);color:var(--card-secondary)}
+.bc-step__text{display:grid;gap:2px;min-width:0}
+.bc-step__text strong{color:var(--card-text);font-size:var(--card-fs-body);font-weight:var(--card-weight-medium)}
+.bc-step__text small{overflow:hidden;color:var(--card-muted);font-size:var(--card-fs-caption);text-overflow:ellipsis;white-space:nowrap}
+.bc-step__chevron{color:var(--card-muted);transition:transform var(--card-motion-fast) var(--card-ease)}
+.bc-step--open .bc-step__chevron{transform:rotate(180deg);color:var(--card-text)}
+.bc-step__toggle:disabled .bc-step__text strong,.bc-step__toggle:disabled .bc-step__icon{color:var(--card-muted)}
+.bc-step__toggle:disabled .bc-step__icon{background:transparent}
+.bc-step__body{display:grid;gap:16px;min-width:0;padding:4px 4px 20px 42px;animation:bc-fade var(--card-motion-slide) var(--card-ease)}
+@keyframes bc-fade{from{opacity:0;transform:translateY(-4px)}to{opacity:1;transform:none}}
+
+/* 字段：左侧 13px 灰标签，右侧 15px 正文，行间细线 */
+.bc-fields{display:grid;grid-template-columns:112px minmax(0,1fr);margin:0}
+.bc-fields dt,.bc-fields dd{margin:0;padding:8px 0;border-bottom:1px solid var(--card-line);line-height:1.55;overflow-wrap:anywhere}
+.bc-fields dt{padding-right:12px;color:var(--card-muted);font-size:var(--card-fs-caption)}
+.bc-fields dd{color:var(--card-text);font-size:var(--card-fs-body)}
+.bc-fields dd.bc-empty{color:var(--card-muted)}
+
+/* 表格：细线、表头 13px 灰、数字右对齐等宽；能打开的行整行可点 */
+.bc-table-scroll{min-width:0;max-width:100%;overflow-x:auto}
+.bc-table-scroll thead,.reference-table thead{background:transparent}
+.bc-table-scroll table{width:100%;border-collapse:collapse;font-size:var(--card-fs-caption)}
+.bc-table-scroll th{padding:8px 10px 8px 0;background:transparent;border-bottom:1px solid var(--card-line-strong);color:var(--card-muted);font-weight:400;text-align:left;white-space:nowrap}
+.bc-table-scroll td{padding:10px 10px 10px 0;border-bottom:1px solid var(--card-line);color:var(--card-text);text-align:left;vertical-align:top;white-space:nowrap}
+.bc-table-scroll .right{text-align:right;font-variant-numeric:tabular-nums}.bc-table-scroll .center{text-align:center}
+.bc-table-scroll tbody tr,.bc-table-scroll tbody tr:nth-child(n),.bc-table-scroll tbody tr:nth-child(n) td{background:transparent}
+.bc-table-scroll tbody tr{transition:background var(--card-motion-fast) var(--card-ease)}
+.bc-table-scroll tbody tr:nth-child(n):hover{background:var(--card-hover)}
+.bc-row--linked{cursor:pointer}.bc-row--linked:focus-visible{outline:none;background:var(--card-selected)}
+.bc-row__go{width:20px;padding-right:0!important;color:var(--card-muted)}
+.bc-row__act{width:1%;white-space:nowrap;text-align:right}
+.bc-row__act .bc-cell-link[disabled]{color:var(--card-muted);cursor:not-allowed;text-decoration:none}
+.bc-visually-hidden{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+.bc-row--linked:hover .bc-row__go{color:var(--card-link)}
+.bc-cell-link{display:inline-flex;align-items:center;gap:4px;padding:0;border:0;background:none;color:var(--card-link);font:inherit;cursor:pointer}
+.bc-cell-link:hover{text-decoration:underline;text-underline-offset:3px}
+
+/* 时间线（晶体档案步骤）：左侧 13px 灰日期定宽 */
+.bc-timeline{display:grid}
+.bc-timeline article{display:grid;grid-template-columns:96px minmax(0,1fr);gap:12px;padding:10px 0;border-bottom:1px solid var(--card-line)}
+.bc-timeline article:first-child{padding-top:0}
+.bc-timeline time{color:var(--card-muted);font-size:var(--card-fs-caption);font-variant-numeric:tabular-nums;line-height:1.6}
+.bc-timeline strong{color:var(--card-text);font-size:var(--card-fs-body);font-weight:400}
+.bc-timeline p{margin:2px 0 0;color:var(--card-muted);font-size:var(--card-fs-caption);line-height:1.55;overflow-wrap:anywhere}
+
+/* 证据资料：点开才读原件；不读字节，只显示类型与标题 */
+.bc-media{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:12px}
+.bc-media>button{display:grid;align-content:start;gap:6px;min-width:0;padding:0;border:0;background:none;color:inherit;font:inherit;text-align:left;cursor:pointer}
+.bc-media__thumb{display:grid;place-items:center;align-content:center;gap:6px;aspect-ratio:4/3;border:1px solid var(--card-line);border-radius:var(--card-radius);background:var(--card-page);color:var(--card-secondary);transition:border-color var(--card-motion-fast) var(--card-ease)}
+.bc-media>button:hover .bc-media__thumb,.bc-media>button:focus-visible .bc-media__thumb{border-color:var(--card-line-strong);background:var(--card-soft)}
+.bc-media>button:focus-visible{outline:none}
+.bc-media__thumb strong{font-size:var(--card-fs-caption);font-weight:var(--card-weight-medium)}
+.bc-media__thumb small{color:var(--card-muted);font-size:var(--card-fs-tag)}
+.bc-media__title{overflow:hidden;color:var(--card-text);font-size:var(--card-fs-caption);text-overflow:ellipsis;white-space:nowrap}
+.bc-media__meta{overflow:hidden;margin-top:-4px;color:var(--card-muted);font-size:var(--card-fs-caption);text-overflow:ellipsis;white-space:nowrap}
+
+/* 状态：读取中 / 空 / 出错 */
+.bc-state{display:grid;place-items:center;gap:12px;min-height:96px;color:var(--card-muted);font-size:var(--card-fs-caption);text-align:center}
+.bc-state button{min-height:32px;padding:0 14px;border:1px solid var(--card-line-strong);border-radius:var(--card-radius);background:var(--card-bg);color:var(--card-secondary);font:inherit;font-size:var(--card-fs-caption);cursor:pointer}
+.bc-state--error,.bc-inline-error{color:var(--card-danger)}
+.bc-inline-error{margin:0;font-size:var(--card-fs-caption)}
+.bc-loading{display:grid;gap:10px}.bc-loading span{display:block;height:14px;border-radius:4px;background:var(--card-soft);animation:bc-pulse 1.2s ease-in-out infinite}.bc-loading span:nth-child(2){width:72%}.bc-loading span:nth-child(3){width:48%}
+@keyframes bc-pulse{50%{opacity:.5}}
+
+@media(max-width:760px){.bc-card{gap:16px}.bc-step__body{padding:4px 0 16px}.bc-fields{grid-template-columns:96px minmax(0,1fr)}.bc-media{grid-template-columns:repeat(2,minmax(0,1fr))}.bc-timeline article{grid-template-columns:80px minmax(0,1fr)}.bc-actions{display:none}}
+@media(prefers-reduced-motion:reduce){.bc-step__body,.bc-loading span{animation:none}}
+/* 标题下一句人话摘要（提供方给出） */
+.card-headline{margin:0;color:var(--card-text);font-size:var(--card-fs-body);line-height:1.6}
+/* 段落里的进度：已完成 / 当前 / 未到 */
+.bc-progress{display:flex;margin:0 0 12px;padding:0;list-style:none}
+.bc-progress li{position:relative;display:grid;flex:1;justify-items:center;gap:2px;min-width:0;padding-top:16px;text-align:center}
+.bc-progress li::before{content:"";position:absolute;top:7px;left:0;right:0;height:2px;background:var(--card-line)}
+.bc-progress li:first-child::before{left:50%}.bc-progress li:last-child::before{right:50%}
+.bc-progress__dot{position:absolute;top:3px;left:50%;width:10px;height:10px;border-radius:50%;background:var(--card-line-strong);transform:translateX(-50%)}
+.bc-progress strong{color:var(--card-muted);font-size:var(--card-fs-caption);font-weight:400}
+.bc-progress small{color:var(--card-muted);font-size:var(--card-fs-tag);overflow-wrap:anywhere}
+.bc-progress__step--done .bc-progress__dot{background:var(--card-success)}
+.bc-progress__step--done strong{color:var(--card-secondary)}
+.bc-progress__step--current .bc-progress__dot{background:var(--card-bg);border:2px solid var(--card-warn)}
+.bc-progress__step--current strong{color:var(--card-text);font-weight:var(--card-weight-medium)}
+.bc-table-scroll td.bc-cell--success{color:var(--card-success)}.bc-table-scroll td.bc-cell--warn{color:var(--card-warn)}.bc-table-scroll td.bc-cell--danger{color:var(--card-danger)}

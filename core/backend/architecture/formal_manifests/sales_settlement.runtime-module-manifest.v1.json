@@ -1,0 +1,240 @@
+{
+  "activation": {
+    "mode": "build-time",
+    "retains_existing_data_when_disabled": true
+  },
+  "capabilities": {
+    "provides": [
+      "sales_settlement.receipts",
+      "sales_settlement.invoices",
+      "sales_settlement.allocations",
+      "business.edit_datasets.sales_settlement",
+      "document.catalog.sales_settlement"
+    ],
+    "requires": [
+      "kernel.profile-registry"
+    ]
+  },
+  "dependencies": [
+    "kernel.profile_registry",
+    "kernel.runtime",
+    "platform.agent_runtime",
+    "platform.evidence",
+    "sales",
+    "trade_core",
+    "master_data",
+    "platform.operations",
+    "inventory",
+    "platform.source_ingress"
+  ],
+  "module_id": "sales_settlement",
+  "module_version": "0.1.0",
+  "ownership": {
+    "record_types": [],
+    "tables": []
+  },
+  "package": {
+    "backend": "backend.modules.sales_settlement",
+    "frontend_entry": null,
+    "public_api": "backend.modules.sales_settlement.public:edit_datasets",
+    "source_paths": [
+      "erpnext_apps/bizhub_erp/bizhub_erp/sales_money.py"
+    ]
+  },
+  "schema_version": "bizhub.runtime-module-manifest.v1",
+  "source": {
+    "commit": "d4588ce03b88f689dcf3d7f3027613616230414d",
+    "kind": "generic"
+  },
+  "surfaces": {
+    "actions": [],
+    "execution_entrypoints": [
+      {
+        "access": "read_only",
+        "gate_required": false,
+        "kind": "read_only_projection",
+        "ref": "frontend/src/views/SalesPlanOrdersView.vue:SalesPlanOrdersView"
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/erpnext/SalesDocumentDetail.vue:SalesDocumentDetail",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/erpnext/sales.ts:company",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/erpnext/write/AmendSalesPriceForm.vue:AmendSalesPriceForm",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/erpnext/write/ReceiptForm.vue:ReceiptForm",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/erpnext/write/VatLinkForm.vue:VatLinkForm",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/erpnext/customerDebt.ts:useCustomerTotals",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/erpnext/customerDebt.ts:useOutstandingInvoices",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/erpnext/customerDebt.ts:useAdvancePayments",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/erpnext/customerDebt.ts:customerDebtOf",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/components/sales/CustomerDebtBreakdown.vue:CustomerDebtBreakdown",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/components/sales/CustomerReturnCases.vue:CustomerReturnCases",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/components/sales/SalesCustomerDetail.vue:SalesCustomerDetail",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/components/sales/SalesCustomerHome.vue:SalesCustomerHome",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/components/sales/SalesCustomerWrite.vue:SalesCustomerWrite",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/erpnext/customerSales.ts:labels",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "canonical_service_writer",
+        "ref": "backend/modules/sales_settlement/trade_ledger_apply.py:apply_sales_payment_command",
+        "access": "mutating",
+        "gate_required": true
+      },
+      {
+        "kind": "canonical_service_writer",
+        "ref": "backend/modules/sales_settlement/trade_ledger_apply.py:apply_sales_invoice_payload",
+        "access": "mutating",
+        "gate_required": true
+      },
+      {
+        "kind": "canonical_service_writer",
+        "ref": "backend/modules/sales_settlement/trade_ledger_apply.py:apply_customer_order_payload",
+        "access": "mutating",
+        "gate_required": true
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/erpnext/salesBatches.ts:salesBatches",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/components/sales/CustomerOrderPlans.vue:CustomerOrderPlans",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/components/sales/CustomerMonthlyReconciliation.vue:CustomerMonthlyReconciliation",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/components/sales/CustomerVatInvoicesPanel.vue:CustomerVatInvoicesPanel",
+        "access": "read_only",
+        "gate_required": false
+      }
+    ],
+    "jobs": [],
+    "mcp_tools": [],
+    "migrations": [],
+    "routes": [],
+    "ui_routes": [
+      {
+        "frontend_entry": "frontend/src/views/SalesAnomalyDetailView.vue",
+        "navigation_key": null,
+        "path": "/sales/anomalies",
+        "surface_id": "management_web"
+      },
+      {
+        "frontend_entry": "frontend/src/views/SalesPlanOrdersView.vue",
+        "navigation_key": null,
+        "path": "/sales/plans",
+        "surface_id": "management_web"
+      },
+      {
+        "frontend_entry": "frontend/src/views/SalesView.vue",
+        "navigation_key": null,
+        "path": "/sales",
+        "surface_id": "management_web"
+      },
+      {
+        "frontend_entry": "frontend/src/views/SalesView.vue",
+        "navigation_key": null,
+        "path": "/sales/history",
+        "surface_id": "management_web"
+      },
+      {
+        "frontend_entry": "frontend/src/views/SalesCustomersView.vue",
+        "navigation_key": null,
+        "path": "/sales/customers",
+        "surface_id": "management_web"
+      },
+      {
+        "frontend_entry": "frontend/src/views/SalesGenericInvoiceView.vue",
+        "navigation_key": null,
+        "path": "/sales/invoices",
+        "surface_id": "management_web"
+      },
+      {
+        "frontend_entry": "frontend/src/views/SalesCustomerView.vue",
+        "navigation_key": null,
+        "path": "/sales/customer",
+        "surface_id": "management_web"
+      }
+    ]
+  }
+}

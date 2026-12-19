@@ -1,0 +1,51 @@
+/* 客户主页和专项对账页（对象主页形态）。不套框：段和段之间靠留白和一根细线；颜色、字号、圆角全部来自 tokens.css。 */
+.sales-customer-home { display: flex; flex-direction: column; gap: var(--ds-space-6); min-width: 0; }
+.sales-customer-panel { display: grid; gap: var(--ds-space-3); min-width: 0; }
+.sales-customer-panel > :is(p, h3, h4, dl, ul), .sales-customer-toolbar > :is(p, h2, h3) { margin: 0; }
+.sales-customer-panel h3, .sales-customer-detail h4 { color: var(--ds-secondary); font-size: var(--ds-fs-caption); font-weight: var(--ds-weight-medium); }
+.sales-customer-panel button, .sales-customer-detail button, .sales-customer-toolbar :is(button, select, input),
+.sales-customer-home .ui-page-header select, .sales-write-fields :is(input, select) {
+  min-height: 32px; padding: 0 var(--ds-space-3); border: 1px solid var(--ds-line-strong); border-radius: var(--ds-radius);
+  background: var(--ds-card); color: var(--ds-text); font: inherit; font-size: var(--ds-fs-caption);
+}
+.sales-customer-panel button, .sales-customer-detail button, .sales-customer-toolbar button { cursor: pointer; transition: background var(--ds-motion-fast) var(--ds-ease-out); }
+.sales-customer-panel button:hover, .sales-customer-detail button:hover { background: var(--ds-hover); }
+.sales-customer-panel button:disabled, .sales-customer-detail button:disabled { opacity: .55; cursor: default; }
+.sales-customer-panel a, .sales-customer-detail a, .sales-customer-toolbar a { color: var(--ds-secondary); font-size: var(--ds-fs-caption); text-decoration: underline; text-decoration-color: var(--ds-line-strong); text-underline-offset: 3px; }
+.sales-customer-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--ds-space-2) var(--ds-space-3); }
+.sales-customer-toolbar > :is(h2, h3) { margin-right: auto; }
+.sales-customer-toolbar label { display: inline-flex; align-items: center; gap: var(--ds-space-1); color: var(--ds-muted); font-size: var(--ds-fs-caption); }
+.sales-customer-table { width: 100%; table-layout: fixed; border-collapse: collapse; font-size: var(--ds-fs-caption); font-variant-numeric: tabular-nums; }
+.sales-customer-table :is(th, td) { padding: var(--ds-space-2) var(--ds-space-2) var(--ds-space-2) var(--ds-space-1); border-bottom: 1px solid var(--ds-line); text-align: left; vertical-align: top; overflow-wrap: anywhere; }
+.sales-customer-table th { height: 32px; padding-block: 0; vertical-align: middle; color: var(--ds-muted); font-size: var(--ds-fs-tag); font-weight: var(--ds-weight-regular); }
+.sales-customer-table td b { font-weight: var(--ds-weight-medium); }
+.sales-customer-table .num { text-align: right; white-space: nowrap; }
+.sales-customer-table small { display: block; color: var(--ds-muted); }
+.sales-customer-table tr.is-clickable { cursor: pointer; transition: background var(--ds-motion-fast) var(--ds-ease-out); }
+.sales-customer-table tr.is-clickable:hover { background: var(--ds-hover); }
+.sales-customer-table tr.is-selected { background: var(--ds-selected); box-shadow: inset 2px 0 0 var(--ds-beam); }
+.sales-customer-scroll { overflow-x: auto; container-type: inline-size; }
+.sales-customer-facts { display: grid; grid-template-columns: max-content 1fr; gap: var(--ds-space-2) var(--ds-space-4); margin: 0; font-size: var(--ds-fs-caption); }
+.sales-customer-facts dd { margin: 0; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.sales-customer-facts dt, .sales-customer-note { color: var(--ds-muted); font-size: var(--ds-fs-caption); }
+.sales-customer-detail { display: grid; gap: var(--ds-space-4); min-width: 0; }
+.sales-customer-detail ul { display: grid; gap: var(--ds-space-2); margin: 0; padding: 0; list-style: none; font-size: var(--ds-fs-caption); }
+.sales-customer-detail h4 { margin: 0 0 var(--ds-space-1); }
+.sales-write-fields { display: grid; gap: var(--ds-space-2); padding: 0; margin: 0; border: 0; min-width: 0; }
+.sales-write-fields label { display: flex; flex-wrap: wrap; align-items: center; gap: var(--ds-space-2); }
+.sales-allocation-rows { display: grid; gap: var(--ds-space-1); padding: 0; margin: 0; list-style: none; }
+.sales-allocation-rows li { display: flex; justify-content: space-between; align-items: center; gap: var(--ds-space-3); padding: var(--ds-space-2) 0; border-bottom: 1px solid var(--ds-line); }
+.sales-allocation-rows li p { margin: 0; }
+.sales-allocation-rows input { width: 8rem; }
+.customer-order-no { font-variant-numeric: tabular-nums; }
+.customer-return-mark { vertical-align: middle; }
+/* 进度格：收款、开票、退货几个小标签紧挨着排，放不下才整枚换到下一行，不把单个标签折断、不撑出横向滚动。 */
+.customer-progress { display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--ds-space-1); }
+/* 收款和开票都是只上字色的标签，中间隔一个浅色点，免得连成一句。 */
+.customer-progress-sep { color: var(--ds-muted); }
+/* 表是固定列宽（各月上下对齐），进度和标签在格子里折行，不越到旁边一格。 */
+.customer-progress { max-width: 100%; }
+.sales-customer-table td .ui-tag { height: auto; min-height: 22px; padding-block: 3px; line-height: 1.3; white-space: normal; }
+.sales-customer-table .customer-line-qty { white-space: nowrap; }
+/* 展开按钮比一行字高，收掉上下多出的高度，数量和同行其他格的字对齐。 */
+.sales-customer-table .customer-line-qty .line-expand { margin-block: -8px; }

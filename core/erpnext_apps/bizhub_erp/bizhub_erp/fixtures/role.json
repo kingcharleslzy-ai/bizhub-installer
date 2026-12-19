@@ -1,0 +1,26 @@
+[
+ {
+  "doctype": "Role",
+  "name": "BizHub Ledger Writer",
+  "role_name": "BizHub Ledger Writer",
+  "desk_access": 1
+ },
+ {
+  "doctype": "Role",
+  "name": "BizHub 页面写账",
+  "role_name": "BizHub 页面写账",
+  "desk_access": 0
+ },
+ {
+  "doctype": "Role",
+  "name": "BizHub 库存结存报表只读",
+  "role_name": "BizHub 库存结存报表只读",
+  "desk_access": 0
+ },
+ {
+  "doctype": "Role",
+  "name": "BizHub 盘点员",
+  "role_name": "BizHub 盘点员",
+  "desk_access": 1
+ }
+]

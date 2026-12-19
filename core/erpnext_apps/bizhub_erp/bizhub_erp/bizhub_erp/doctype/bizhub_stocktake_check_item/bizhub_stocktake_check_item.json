@@ -1,0 +1,70 @@
+{
+ "doctype": "DocType",
+ "name": "BizHub Stocktake Check Item",
+ "module": "BizHub ERP",
+ "engine": "InnoDB",
+ "istable": 1,
+ "permissions": [],
+ "field_order": [
+  "line_key",
+  "label",
+  "uom",
+  "system_qty",
+  "actual_qty",
+  "difference",
+  "furnace_actual",
+  "spare_actual",
+  "note"
+ ],
+ "fields": [
+  {
+   "fieldname": "line_key",
+   "label": "行键",
+   "fieldtype": "Data"
+  },
+  {
+   "fieldname": "label",
+   "label": "名称",
+   "fieldtype": "Data",
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "uom",
+   "label": "单位",
+   "fieldtype": "Data"
+  },
+  {
+   "fieldname": "system_qty",
+   "label": "系统数量",
+   "fieldtype": "Float",
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "actual_qty",
+   "label": "实盘数量",
+   "fieldtype": "Float",
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "difference",
+   "label": "差异",
+   "fieldtype": "Float",
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "furnace_actual",
+   "label": "炉内实盘",
+   "fieldtype": "Float"
+  },
+  {
+   "fieldname": "spare_actual",
+   "label": "备用实盘",
+   "fieldtype": "Float"
+  },
+  {
+   "fieldname": "note",
+   "label": "备注",
+   "fieldtype": "Small Text"
+  }
+ ]
+}

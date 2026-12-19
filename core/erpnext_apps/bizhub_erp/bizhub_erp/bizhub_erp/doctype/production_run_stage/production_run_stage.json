@@ -1,0 +1,88 @@
+{
+ "doctype": "DocType",
+ "name": "Production Run Stage",
+ "module": "BizHub ERP",
+ "custom": 0,
+ "istable": 1,
+ "is_submittable": 0,
+ "engine": "InnoDB",
+ "editable_grid": 1,
+ "permissions": [],
+ "field_order": [
+  "stage",
+  "stage_date",
+  "operator",
+  "source_message",
+  "source_kind",
+  "bizhub_line_key",
+  "remarks",
+  "human_confirmed",
+  "source_digest",
+  "voided"
+ ],
+ "fields": [
+  {
+   "fieldname": "stage",
+   "label": "阶段",
+   "fieldtype": "Data",
+   "reqd": 1,
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "stage_date",
+   "label": "日期",
+   "fieldtype": "Date",
+   "reqd": 1,
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "operator",
+   "label": "操作人",
+   "fieldtype": "Data",
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "source_message",
+   "label": "来源消息号",
+   "fieldtype": "Data"
+  },
+  {
+   "fieldname": "source_kind",
+   "label": "来源",
+   "fieldtype": "Data"
+  },
+  {
+   "fieldname": "bizhub_line_key",
+   "label": "来源行键",
+   "fieldtype": "Data",
+   "read_only": 1,
+   "reqd": 1,
+   "no_copy": 1,
+   "set_only_once": 1
+  },
+  {
+   "fieldname": "remarks",
+   "label": "备注",
+   "fieldtype": "Small Text"
+  },
+  {
+   "fieldname": "human_confirmed",
+   "label": "人工确认",
+   "fieldtype": "Check",
+   "default": "0"
+  },
+  {
+   "fieldname": "source_digest",
+   "label": "来源内容摘要",
+   "fieldtype": "Data",
+   "read_only": 1
+  },
+  {
+   "fieldname": "voided",
+   "label": "已作废",
+   "fieldtype": "Check",
+   "read_only": 1,
+   "default": "0"
+  }
+ ]
+}

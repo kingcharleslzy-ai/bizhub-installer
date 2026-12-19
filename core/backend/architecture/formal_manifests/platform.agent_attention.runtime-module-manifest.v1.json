@@ -1,0 +1,631 @@
+{
+  "activation": {
+    "disabled_error_code": "platform_module_disabled",
+    "mode": "build-time",
+    "retains_existing_data_when_disabled": true
+  },
+  "agent_context": {
+    "business_facts": [
+      {
+        "fact_id": "company_work_items",
+        "title": "当前统一事项",
+        "tool": "company_work_items_read",
+        "entrypoint": "backend.modules.platform.agent_attention.public:read_company_work_items",
+        "requires_modules": [
+          "platform.agent_attention",
+          "platform.message_operations"
+        ],
+        "params": {
+          "allowed": [
+            "category",
+            "requires_judgment",
+            "offset",
+            "limit",
+            "item_key",
+            "execution_status"
+          ],
+          "required": [],
+          "example": {
+            "category": "processing_blocked",
+            "requires_judgment": true
+          }
+        },
+        "official_sources": [
+          "ERPNext ToDo",
+          "wechat_parse_reviews",
+          "mail_messages",
+          "resident_ai_action_logs"
+        ],
+        "page": "/messages",
+        "example_questions": [
+          "现在有哪些处理受阻和需我判断的事项"
+        ],
+        "notes": "精确 Review 身份合并巡查进度；异常、受阻、关注与正常进度分别计数。"
+      },
+      {
+        "fact_id": "current_anomalies_and_attention",
+        "title": "当前异常与持续关注",
+        "tool": "current_attention_summary",
+        "entrypoint": "backend.modules.platform.agent_attention.public:read_current_attention",
+        "requires_modules": [
+          "platform.agent_attention",
+          "platform.message_operations",
+          "platform.source_ingress"
+        ],
+        "params": {
+          "allowed": [],
+          "required": [],
+          "example": {}
+        },
+        "official_sources": [
+          "ERPNext ToDo"
+        ],
+        "page": "/dashboard/marvis",
+        "example_questions": [
+          "当前全部异常和持续关注有哪些"
+        ],
+        "notes": "异常与用户保留关注分层返回；读取不完整时计数为未知，不把关注重新算成异常。"
+      }
+    ],
+    "anomalies": [
+      {
+        "anomaly_id": "resident_attention_unclosed",
+        "business_impact": "May affect module-level attention, dashboard warning, or manual follow-up until formal readback closes it.",
+        "close_rule": "close_rule 指向的正式 API/DB/health/readback 证据满足",
+        "current_lookup": {
+          "live_fetch_required": false,
+          "mode": "reuse_existing_source",
+          "read_api": "/api/dashboard/control-room",
+          "source": "ERPNext ToDo"
+        },
+        "evidence_refs": [
+          "resident_ai:observation",
+          "resident_ai:action_log",
+          "resident_ai:business_record"
+        ],
+        "handling_entrypoint": "/api/dashboard/control-room",
+        "label": "关注项未闭合",
+        "read_api": "/api/dashboard/control-room",
+        "severity": "watch",
+        "source": "ERPNext ToDo"
+      }
+    ],
+    "anomaly_sources": [
+      {
+        "anomaly_id": "resident_attention_unclosed",
+        "attention_sources": [
+          "ERPNext ToDo"
+        ],
+        "business_impact": "May affect module-level attention, dashboard warning, or manual follow-up until formal readback closes it.",
+        "evidence_refs": [
+          "resident_ai:observation",
+          "resident_ai:action_log",
+          "resident_ai:business_record"
+        ],
+        "handling_entrypoint": "/api/dashboard/control-room",
+        "read_api": "/api/dashboard/control-room",
+        "rule_origin": "existing_module_source",
+        "severity": "watch",
+        "source": "ERPNext ToDo"
+      }
+    ],
+    "attention_sources": [
+      "ERPNext ToDo"
+    ],
+    "brainmaps": [
+      "公司数据库脑图/maps/10-dashboard.md",
+      "公司数据库脑图/maps/80-ops.md"
+    ],
+    "category": "platform",
+    "contracts": [
+      "docs/current-contracts/resident-ai.md",
+      "docs/current-contracts/bizhub-multi-agent-mcp.md"
+    ],
+    "custom_rules": [
+      "当前异常和关注读 ERPNext 编号待办；旧观察保留供历史查阅。",
+      "关闭编号待办需要正式业务回读证据。"
+    ],
+    "data_sources": [
+      "agent_report.v1",
+      "safe_fix_action_log.v1",
+      "resident_ai_observations",
+      "resident_ai_action_logs"
+    ],
+    "display_name": "Resident AI",
+    "entities": [
+      "resident_ai_observation",
+      "resident_ai_feedback",
+      "resident_ai_action_log",
+      "agent_report"
+    ],
+    "evidence_refs": [
+      {
+        "access_method": "formal read API or ERPNext readonly read tools (erpnext MCP)",
+        "description": "旧观察历史档案，只读。",
+        "evidence_type": "business_record",
+        "fields": [
+          "id",
+          "business_date",
+          "status",
+          "source_message_id"
+        ],
+        "legacy_type": "resident_ai_observation",
+        "locator": {
+          "kind": "table_or_artifact",
+          "value": "resident_ai_observations"
+        },
+        "not_found": {
+          "next_steps": [
+            "Confirm the module_id and evidence ref/type.",
+            "Use the listed formal API with auth, or the erpnext MCP read tools (list_documents/get_document) for the current ERPNext record.",
+            "Check the module contract before treating missing evidence as a business fact."
+          ],
+          "reason": "No live evidence was fetched by this tool; use the listed owner/API/table to read current evidence."
+        },
+        "owner": "module owner / existing backend read API",
+        "read_api": "module read_api",
+        "ref": "resident_ai:observation",
+        "schema_version": "module_evidence_ref.v1",
+        "source": "resident_ai_observations",
+        "tables": [],
+        "type": "business_record"
+      },
+      {
+        "access_method": "formal read API or ERPNext readonly read tools (erpnext MCP)",
+        "description": "自修动作审计记录。",
+        "evidence_type": "business_record",
+        "fields": [
+          "id",
+          "business_date",
+          "status",
+          "source_message_id"
+        ],
+        "legacy_type": "safe_fix_action_log",
+        "locator": {
+          "kind": "table_or_artifact",
+          "value": "resident_ai_action_logs"
+        },
+        "not_found": {
+          "next_steps": [
+            "Confirm the module_id and evidence ref/type.",
+            "Use the listed formal API with auth, or the erpnext MCP read tools (list_documents/get_document) for the current ERPNext record.",
+            "Check the module contract before treating missing evidence as a business fact."
+          ],
+          "reason": "No live evidence was fetched by this tool; use the listed owner/API/table to read current evidence."
+        },
+        "owner": "module owner / existing backend read API",
+        "read_api": "module read_api",
+        "ref": "resident_ai:action_log",
+        "schema_version": "module_evidence_ref.v1",
+        "source": "resident_ai_action_logs",
+        "tables": [],
+        "type": "business_record"
+      },
+      {
+        "access_method": "formal read API or ERPNext readonly read tools (erpnext MCP)",
+        "description": "Resident AI formal read API record pointer.",
+        "evidence_type": "business_record",
+        "fields": [
+          "id",
+          "business_date",
+          "status",
+          "source_message_id"
+        ],
+        "legacy_type": null,
+        "locator": {
+          "kind": "api",
+          "value": "/api/dashboard/control-room"
+        },
+        "not_found": {
+          "next_steps": [
+            "Confirm the module_id and evidence ref/type.",
+            "Use the listed formal API with auth, or the erpnext MCP read tools (list_documents/get_document) for the current ERPNext record.",
+            "Check the module contract before treating missing evidence as a business fact."
+          ],
+          "reason": "No live evidence was fetched by this tool; use the listed owner/API/table to read current evidence."
+        },
+        "owner": "module owner / existing backend read API",
+        "read_api": "module read_api",
+        "ref": "resident_ai:business_record",
+        "schema_version": "module_evidence_ref.v1",
+        "source": "/api/dashboard/control-room",
+        "tables": [],
+        "type": "business_record"
+      },
+      {
+        "access_method": "read-only health API/script output",
+        "description": "Resident AI health / attention source pointer.",
+        "evidence_type": "health_snapshot",
+        "fields": [
+          "overall_status",
+          "alerts_json",
+          "checks_json",
+          "module_digest_json",
+          "generated_at"
+        ],
+        "legacy_type": null,
+        "locator": {
+          "kind": "table_or_artifact",
+          "value": "resident_ai_report_publish_service"
+        },
+        "not_found": {
+          "next_steps": [
+            "Confirm the module_id and evidence ref/type.",
+            "Use the listed formal API with auth, or the erpnext MCP read tools (list_documents/get_document) for the current ERPNext record.",
+            "Check the module contract before treating missing evidence as a business fact."
+          ],
+          "reason": "No live evidence was fetched by this tool; use the listed owner/API/table to read current evidence."
+        },
+        "owner": "backend/modules/platform/operations/ops_health_contract.py",
+        "read_api": "/api/ops/external-sync/status or scripts/check_tencent_live_runtime_health.py --json",
+        "ref": "resident_ai:health_snapshot",
+        "schema_version": "module_evidence_ref.v1",
+        "source": "resident_ai_report_publish_service",
+        "tables": [],
+        "type": "health_snapshot"
+      },
+      {
+        "access_method": "ERPNext readonly read of BizHub Workflow Run / Step / Artifact",
+        "description": "Resident AI workflow ledger run / artifact pointer.",
+        "evidence_type": "workflow_run",
+        "fields": [
+          "workflow_id",
+          "status",
+          "environment",
+          "commit_short",
+          "output_summary_json"
+        ],
+        "legacy_type": null,
+        "locator": {
+          "kind": "table_or_artifact",
+          "value": "workflow_runs / workflow_artifacts"
+        },
+        "not_found": {
+          "next_steps": [
+            "Confirm the module_id and evidence ref/type.",
+            "Use the listed formal API with auth, or the erpnext MCP read tools (list_documents/get_document) for the current ERPNext record.",
+            "Check the module contract before treating missing evidence as a business fact."
+          ],
+          "reason": "No live evidence was fetched by this tool; use the listed owner/API/table to read current evidence."
+        },
+        "owner": "backend/modules/platform/workflow/workflow_readonly_runner.py",
+        "read_api": "workflow ledger readback",
+        "ref": "resident_ai:workflow_run",
+        "schema_version": "module_evidence_ref.v1",
+        "source": "workflow_runs / workflow_artifacts",
+        "tables": [
+          "workflow_runs",
+          "workflow_steps",
+          "workflow_artifacts",
+          "workflow_business_links"
+        ],
+        "type": "workflow_run"
+      }
+    ],
+    "evidence_types": [
+      "business_record",
+      "health_snapshot",
+      "runner_artifact",
+      "workflow_run"
+    ],
+    "health_sources": [
+      "resident_ai_report_publish_service"
+    ],
+    "metrics": [
+      {
+        "calculation": "Count current numbered ERPNext ToDos in the shared attention projection.",
+        "description": "工作队列中的现行编号异常与关注。",
+        "fields": [
+          "bizhub_todo_key",
+          "status",
+          "bizhub_watch_reason"
+        ],
+        "label": "当前异常与关注",
+        "metric_id": "resident_observation_active",
+        "read_apis": [
+          "/api/dashboard/work-queue"
+        ],
+        "service": "backend/modules/platform/agent_attention/native_todo_reader.py",
+        "source_refs": {
+          "code_owner": "backend/modules/platform/agent_attention/native_todo_reader.py",
+          "erpnext_doctypes": [
+            "ToDo"
+          ],
+          "module_manifest": true
+        },
+        "sources": [
+          "ERPNext ToDo"
+        ],
+        "tables": [],
+        "unit": "条"
+      },
+      {
+        "calculation": "Count audited safe-fix action-log rows; execution flags remain false unless a gated existing tool action ran.",
+        "description": "动作审计记录数量。",
+        "fields": [
+          "scope",
+          "module",
+          "decision",
+          "execution_enabled",
+          "business_fact_write_enabled"
+        ],
+        "label": "safe-fix 动作日志",
+        "metric_id": "safe_fix_action_log_count",
+        "read_apis": [
+          "/api/dashboard/control-room",
+          "/api/dashboard/retained-anomalies"
+        ],
+        "service": "backend/modules/platform/agent_attention/native_todo_reader.py",
+        "source_refs": {
+          "code_owner": "backend/modules/platform/operations/resident_ai_report_publish_service.py",
+          "module_manifest": true
+        },
+        "sources": [
+          "resident_ai_action_logs"
+        ],
+        "tables": [
+          "resident_ai_action_logs"
+        ],
+        "unit": "条"
+      }
+    ],
+    "productization": {
+      "bizhub_specific_rules": [],
+      "foundation_capabilities": [
+        "AI 观察",
+        "反馈",
+        "action log",
+        "复查闭环"
+      ],
+      "plugin_shape": "AI 观察和自修模块"
+    },
+    "read_api_effects": [
+      {
+        "api": "/api/dashboard/control-room",
+        "method": "GET",
+        "effect": "pure_read",
+        "reason": "Audited 2026-10-31 against the route code: the GET path reaches no commit, report import or snapshot rebuild.",
+        "strict_live_readonly_allowed": true,
+        "writes": []
+      },
+      {
+        "api": "/api/dashboard/retained-anomalies",
+        "method": "GET",
+        "effect": "pure_read",
+        "reason": "Audited 2026-10-31 against the route code: the GET path reaches no commit, report import or snapshot rebuild.",
+        "strict_live_readonly_allowed": true,
+        "writes": []
+      }
+    ],
+    "schema_version": "bizhub.agent-module-context.v1",
+    "summary": "observation、feedback、safe-fix action log、复查和总监关注排序。"
+  },
+  "capabilities": {
+    "provides": [
+      "platform.agent_attention.read",
+      "platform.agent_attention.composition"
+    ],
+    "requires": [
+      "kernel.profile-registry"
+    ]
+  },
+  "dependencies": [
+    "kernel.runtime",
+    "platform.evidence",
+    "platform.notification",
+    "platform.workflow"
+  ],
+  "implementation_dependencies": [],
+  "module_id": "platform.agent_attention",
+  "module_version": "0.1.0-rg2",
+  "ownership": {
+    "models": [],
+    "record_types": [],
+    "tables": [
+      {
+        "mode": "read_only",
+        "owner_ref": "platform.agent_attention:existing-platform-owner",
+        "table": "attention_occurrence_states"
+      },
+      {
+        "mode": "delegated_writer",
+        "owner_ref": "platform.agent_attention:existing-platform-owner",
+        "table": "resident_ai_action_logs"
+      },
+      {
+        "mode": "read_only",
+        "owner_ref": "platform.agent_attention:existing-platform-owner",
+        "table": "resident_ai_feedback"
+      },
+      {
+        "mode": "read_only",
+        "owner_ref": "platform.agent_attention:existing-platform-owner",
+        "table": "resident_ai_observations"
+      },
+      {
+        "mode": "read_only",
+        "owner_ref": "platform.agent_attention:existing-platform-owner",
+        "table": "attention_recheck_dirty_modules"
+      },
+      {
+        "mode": "read_only",
+        "owner_ref": "platform.agent_attention:existing-platform-owner",
+        "table": "dashboard_snapshot_dirty"
+      },
+      {
+        "mode": "delegated_writer",
+        "owner_ref": "platform.agent_attention:existing-platform-owner",
+        "table": "business_data_revisions"
+      },
+      {
+        "mode": "delegated_writer",
+        "owner_ref": "platform.agent_attention:existing-platform-owner",
+        "table": "dashboard_overview_snapshots"
+      }
+    ]
+  },
+  "package": {
+    "backend": "backend.modules.platform.agent_attention",
+    "frontend_entry": null,
+    "public_api": "backend.modules.platform.agent_attention.public:module_is_enabled"
+  },
+  "schema_version": "bizhub.runtime-module-manifest.v1",
+  "source": {
+    "commit": "d4588ce03b88f689dcf3d7f3027613616230414d",
+    "kind": "generic"
+  },
+  "surfaces": {
+    "actions": [
+      {
+        "action_id": "resident_ai:collect_evidence",
+        "business_fact_write_enabled": false,
+        "execution_enabled": false,
+        "owner_ref": "platform.agent_attention:existing-platform-owner",
+        "record_types": []
+      },
+      {
+        "action_id": "resident_ai:read_context",
+        "business_fact_write_enabled": false,
+        "execution_enabled": false,
+        "owner_ref": "platform.agent_attention:existing-platform-owner",
+        "record_types": []
+      },
+      {
+        "action_id": "resident_ai:record_attention",
+        "business_fact_write_enabled": false,
+        "execution_enabled": false,
+        "owner_ref": "platform.agent_attention:existing-platform-owner",
+        "record_types": []
+      }
+    ],
+    "execution_entrypoints": [
+      {
+        "kind": "read_only_projection",
+        "ref": "backend/modules/platform/agent_attention/native_todo_reader.py:read_native_attention",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "backend/modules/platform/agent_attention/work_queue_projection.py:build_work_queue",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "backend/modules/platform/agent_attention/attention_occurrence_service.py:normalize_attention_occurrence",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "backend/modules/platform/agent_attention/attention_stream_service.py:attention_stream_version",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/components/attention/AttentionWorkbench.vue:AttentionWorkbench",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "backend/modules/platform/agent_attention/attention_rule_catalog.py:registered_rule_texts",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/components/attention/AttentionReference.vue:AttentionReference",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/components/attention/AttentionMessageEvidence.vue:AttentionMessageEvidence",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/components/attention/attentionLinks.ts:attentionWorkbenchTarget",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/erpnext/attention.ts:useOpenTodos",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/types/attention.ts:AttentionSubject",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "access": "read_only",
+        "gate_required": false,
+        "kind": "read_only_projection",
+        "ref": "frontend/src/components/attention/ModuleHistoryList.vue:ModuleHistoryList"
+      },
+      {
+        "access": "read_only",
+        "gate_required": false,
+        "kind": "read_only_projection",
+        "ref": "frontend/src/components/attention/moduleHistory.ts:moduleHistoryOf"
+      }
+    ],
+    "jobs": [
+      {
+        "entrypoint": "backend.modules.platform.agent_attention.work_queue_projection:_refresh_queue_comments_quietly",
+        "job_id": "platform.agent_attention.work-queue-comment-refresh",
+        "runtime_ref": "create_task|backend/modules/platform/agent_attention/work_queue_projection.py|_refresh_queue_comments_quietly(key)"
+      }
+    ],
+    "mcp_tools": [],
+    "migrations": [],
+    "routes": [],
+    "startup_hooks": [],
+    "ui_routes": [
+      {
+        "frontend_entry": "frontend/src/views/AttentionWorkbenchView.vue",
+        "navigation_key": null,
+        "path": "/messages/attention",
+        "surface_id": "management_web"
+      }
+    ],
+    "duty_desk_sources": [
+      {
+        "provider": "backend.modules.platform.agent_attention.duty_desk_sources:duty_desk_source",
+        "attention": true,
+        "event_kinds": [
+          {
+            "event_kind": "native_attention",
+            "incident_scope": "erpnext-todo",
+            "incident_id": "object_id",
+            "triage": true,
+            "case_priority": 2
+          },
+          {
+            "event_kind": "sales_return_case",
+            "incident_scope": "erpnext-todo",
+            "incident_id": "object_id",
+            "triage": true,
+            "case_priority": 2,
+            "native_todo": {
+              "scope": "sales-return-case",
+              "module": "sales",
+              "status": "Open",
+              "roles": [
+                "Sales Manager"
+              ]
+            }
+          }
+        ]
+      }
+    ]
+  }
+}

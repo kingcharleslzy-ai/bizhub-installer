@@ -1,0 +1,202 @@
+server_tokens off;
+
+types {
+    application/javascript mjs;
+}
+
+# 只带规范的本地后台路径，丢弃查询串，其他情况回后台首页。
+map $uri $desk_return {
+    default /desk;
+    ~^/desk(?:/[a-zA-Z0-9_-]+)*/?$ $uri;
+}
+
+# 同域共用登录态，只有后台页面需要动态编译模板。
+map $uri $desk_eval {
+    default "";
+    ~^/desk(/|$) "'unsafe-eval'";
+}
+
+server {
+    set $page_csp "default-src 'self'; base-uri 'self'; object-src 'none'; frame-ancestors 'self'; form-action 'self'; script-src 'self' 'unsafe-inline' $desk_eval; style-src 'self' 'unsafe-inline' data:; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' ws://$http_host wss://$http_host; frame-src 'self' blob: data:; worker-src 'self' blob:; media-src 'self' blob: data:";
+    listen 127.0.0.1:8080;
+    absolute_redirect off;
+    server_name _;
+
+    client_max_body_size 50m;
+
+    add_header X-Content-Type-Options "nosniff" always;
+    add_header X-Frame-Options "SAMEORIGIN" always;
+    add_header Content-Security-Policy $page_csp always;
+    add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+
+    location = /edge-health {
+        access_log off;
+        default_type text/plain;
+        return 200 "ok\n";
+    }
+
+    location = / {
+        return 302 /app/;
+    }
+
+    location = /app {
+        return 301 /app/;
+    }
+
+    location = /app/index.html {
+        return 301 /app/;
+    }
+
+    location ^~ /app/assets/ {
+        alias /usr/share/nginx/html/app/assets/;
+        expires 1y;
+        add_header Content-Security-Policy $page_csp always;
+        add_header Cache-Control "public, max-age=31536000, immutable, no-transform";
+        add_header X-Content-Type-Options "nosniff" always;
+        add_header X-Frame-Options "SAMEORIGIN" always;
+    }
+
+    location = /app/version.json {
+        alias /usr/share/nginx/html/app/version.json;
+        add_header Content-Security-Policy $page_csp always;
+        add_header Cache-Control "no-cache";
+        add_header X-Content-Type-Options "nosniff" always;
+    }
+
+    location = /app/llms.txt {
+        root /;
+        default_type "text/plain; charset=utf-8";
+        charset utf-8;
+        add_header Content-Security-Policy $page_csp always;
+        add_header Cache-Control "no-cache";
+        add_header X-Content-Type-Options "nosniff" always;
+        try_files /usr/share/nginx/html/llms.txt /usr/share/nginx/html/app/llms.txt =404;
+    }
+
+    location = /app/ {
+        root /usr/share/nginx/html;
+        try_files /app/index.html =404;
+        add_header Content-Security-Policy $page_csp always;
+        add_header Cache-Control "no-cache";
+        add_header X-Content-Type-Options "nosniff" always;
+        add_header X-Frame-Options "SAMEORIGIN" always;
+    }
+
+    location ^~ /app/ {
+        alias /usr/share/nginx/html/app/;
+        add_header Content-Security-Policy $page_csp always;
+        add_header Cache-Control "no-cache";
+        add_header X-Content-Type-Options "nosniff" always;
+        add_header X-Frame-Options "SAMEORIGIN" always;
+        try_files $uri $uri/ @app_spa;
+    }
+
+    location @app_spa {
+        root /usr/share/nginx/html;
+        try_files /app/index.html =404;
+        add_header Content-Security-Policy $page_csp always;
+        add_header Cache-Control "no-cache";
+        add_header X-Content-Type-Options "nosniff" always;
+        add_header X-Frame-Options "SAMEORIGIN" always;
+    }
+
+    location ^~ /socket.io/ {
+        proxy_pass http://${ERPNEXT_UPSTREAM};
+        proxy_http_version 1.1;
+        proxy_set_header Host ${ERPNEXT_SITE};
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection "upgrade";
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_buffering off;
+        proxy_read_timeout 3600s;
+    }
+
+    location = /login { return 302 /app/login; }
+
+    location = /_desk_access {
+        internal;
+        proxy_method GET;
+        proxy_pass_request_body off;
+        proxy_set_header Content-Length "";
+        proxy_set_header Host $host;
+        proxy_pass http://${RUNTIME_UPSTREAM}/api/auth/desk-access;
+    }
+
+    location = /_cost_rpc_access {
+        internal;
+        proxy_method GET;
+        proxy_pass_request_body off;
+        proxy_set_header Content-Length "";
+        proxy_set_header Host $host;
+        proxy_pass http://${RUNTIME_UPSTREAM}/api/auth/cost-rpc-access;
+    }
+
+    location @desk_login_redirect {
+        # 外层只允许无查询串的客户端页面，片段留在浏览器，后台仍走租约核验。
+        return 302 "/app/login#redirect=$desk_return";
+    }
+
+    location ^~ /ext/ {
+        proxy_pass http://${ERPNEXT_UPSTREAM};
+        proxy_http_version 1.1;
+        proxy_set_header Host ${ERPNEXT_SITE};
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_read_timeout 120s;
+        proxy_send_timeout 120s;
+    }
+
+    # /hrms：官方人事应用的员工手机自助页（请假、报销、考勤），企业配置开了 hr 业务块时公开安装器才装人事应用（第四期 4.2 c）。
+    location ~ ^/(?:desk(?:/|$)|hrms(?:/|$)|api/(?:method|resource|v2)/|printview(?:/|$)|assets/|files/|private/files/) {
+        proxy_pass http://${ERPNEXT_UPSTREAM};
+        proxy_http_version 1.1;
+        proxy_set_header Host ${ERPNEXT_SITE};
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_read_timeout 120s;
+        proxy_send_timeout 120s;
+
+        location ~ ^/desk(?:/|$) {
+            auth_request /_desk_access;
+            error_page 401 = @desk_login_redirect;
+            proxy_pass http://${ERPNEXT_UPSTREAM};
+        }
+
+        location ~ ^/api/(?:v[12]/)?method/(?:erpnext\.stock\.get_item_details(?:\.|/|$)|frappe\.desk\.reportview\.export_query(?:/|$)) {
+            auth_request /_cost_rpc_access;
+            proxy_pass http://${ERPNEXT_UPSTREAM};
+        }
+    }
+
+    location = /health {
+        proxy_pass http://${RUNTIME_UPSTREAM}/health;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+
+    location /api/ {
+        proxy_pass http://${RUNTIME_UPSTREAM};
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection "upgrade";
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_buffering off;
+        proxy_read_timeout 300s;
+        proxy_send_timeout 300s;
+    }
+
+    gzip on;
+    gzip_vary on;
+    gzip_comp_level 5;
+    gzip_types text/plain text/css application/json application/javascript text/xml application/xml;
+    gzip_min_length 256;
+}

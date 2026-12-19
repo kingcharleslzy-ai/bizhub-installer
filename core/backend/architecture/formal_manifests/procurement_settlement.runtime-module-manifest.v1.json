@@ -1,0 +1,255 @@
+{
+  "activation": {
+    "mode": "build-time",
+    "retains_existing_data_when_disabled": true,
+    "disabled_error_code": "procurement_settlement_module_disabled"
+  },
+  "capabilities": {
+    "provides": [
+      "procurement_settlement.payments",
+      "procurement_settlement.invoices",
+      "procurement_settlement.allocations",
+      "document.catalog.procurement_settlement",
+      "business.edit_datasets.procurement_settlement"
+    ],
+    "requires": [
+      "kernel.profile-registry"
+    ]
+  },
+  "dependencies": [
+    "kernel.profile_registry",
+    "kernel.runtime",
+    "master_data",
+    "platform.agent_runtime",
+    "platform.evidence",
+    "platform.operations",
+    "platform.source_ingress",
+    "procurement",
+    "sales_settlement",
+    "trade_core"
+  ],
+  "module_id": "procurement_settlement",
+  "module_version": "0.1.0",
+  "ownership": {
+    "record_types": [],
+    "tables": []
+  },
+  "package": {
+    "backend": "backend.modules.procurement_settlement",
+    "frontend_entry": null,
+    "public_api": "backend.modules.procurement_settlement.public:read_ledger_line_candidates",
+    "source_paths": [
+      "erpnext_apps/bizhub_erp/bizhub_erp/procurement_money.py"
+    ]
+  },
+  "schema_version": "bizhub.runtime-module-manifest.v1",
+  "source": {
+    "commit": "c5e3812708bf420723a7c807f8f89170a23b0210",
+    "kind": "generic"
+  },
+  "surfaces": {
+    "actions": [],
+    "jobs": [],
+    "mcp_tools": [],
+    "migrations": [],
+    "routes": [],
+    "ui_routes": [
+      {
+        "frontend_entry": "frontend/src/views/ProcurementView.vue",
+        "navigation_key": null,
+        "path": "/procurement",
+        "surface_id": "management_web"
+      },
+      {
+        "frontend_entry": "frontend/src/views/ProcurementView.vue",
+        "navigation_key": null,
+        "path": "/procurement/history",
+        "surface_id": "management_web"
+      },
+      {
+        "frontend_entry": "frontend/src/views/ProcurementView.vue",
+        "navigation_key": null,
+        "path": "/procurement/invoices",
+        "surface_id": "management_web"
+      },
+      {
+        "frontend_entry": "frontend/src/views/ProcurementAnomalyDetailView.vue",
+        "navigation_key": null,
+        "path": "/procurement/anomalies",
+        "surface_id": "management_web"
+      },
+      {
+        "frontend_entry": "frontend/src/views/SupplierHomeView.vue",
+        "navigation_key": null,
+        "path": "/procurement/supplier",
+        "surface_id": "management_web"
+      }
+    ],
+    "execution_entrypoints": [
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/components/SupplierHomeContent.vue:SupplierHomeContent",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/components/SupplierRecordDrawer.vue:SupplierRecordDrawer",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/components/procurement/SubcontractProcessingDetail.vue:SubcontractProcessingDetail",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/components/procurement/SubcontractProcessingLedger.vue:SubcontractProcessingLedger",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/components/procurement/processingLedger.ts:closureFormula",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/erpnext/procurement.ts:allocationFields",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/erpnext/procurementRoute.ts:useProcurementRoute",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/erpnext/subcontractProcessing.ts:useSubcontractingOrders",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/erpnext/supplierHome.ts:useSupplierHistory",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/erpnext/write/AmendPurchasePriceForm.vue:AmendPurchasePriceForm",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/erpnext/write/PaymentAllocationForm.vue:PaymentAllocationForm",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/erpnext/write/PurchaseLineForm.vue:PurchaseLineForm",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/erpnext/write/PurchaseReceivedForm.vue:PurchaseReceivedForm",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/erpnext/write/PurchaseVatForm.vue:PurchaseVatForm",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/erpnext/write/SupplierAllocationForm.vue:SupplierAllocationForm",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/views/ProcurementAllocationsDetail.vue:ProcurementAllocationsDetail",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/views/ProcurementDetail.vue:ProcurementDetail",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/views/ProcurementInvoiceView.vue:ProcurementInvoiceView",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/views/ProcurementLedger.vue:ProcurementLedger",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "access": "mutating",
+        "gate_required": true,
+        "kind": "canonical_service_writer",
+        "ref": "backend/modules/procurement_settlement/trade_ledger_apply.py:apply_procurement_invoice_payload"
+      },
+      {
+        "access": "mutating",
+        "gate_required": true,
+        "kind": "canonical_service_writer",
+        "ref": "backend/modules/procurement_settlement/trade_ledger_apply.py:apply_procurement_payment_evidence_payload"
+      },
+      {
+        "access": "read_only",
+        "gate_required": true,
+        "kind": "read_only_projection",
+        "ref": "backend/modules/procurement_settlement/trade_ledger_apply.py:preview_procurement_payment_evidence_payload"
+      },
+      {
+        "access": "read_only",
+        "gate_required": true,
+        "kind": "read_only_projection",
+        "ref": "backend/modules/procurement_settlement/trade_ledger_apply.py:_procurement_payment_core_preflight"
+      },
+      {
+        "access": "read_only",
+        "gate_required": true,
+        "kind": "read_only_projection",
+        "ref": "backend/modules/procurement_settlement/trade_ledger_apply.py:_preview_confirmed_payment_purchase"
+      },
+      {
+        "kind": "canonical_service_writer",
+        "ref": "backend/modules/procurement_settlement/trade_ledger_apply.py:apply_procurement_batch_payload",
+        "access": "mutating",
+        "gate_required": true
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "backend/modules/procurement_settlement/trade_ledger_apply.py:preview_procurement_batch_payload",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "backend/modules/procurement_settlement/trade_ledger_apply.py:preview_procurement_invoice_payload",
+        "access": "read_only",
+        "gate_required": false
+      }
+    ],
+    "duty_desk_sources": [],
+    "agent_tools": []
+  }
+}

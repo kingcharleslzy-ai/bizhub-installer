@@ -1,0 +1,93 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "bizhub://contracts/read-only-operation-data.v1",
+  "title": "BizHub read-only operation-specific data contracts",
+  "$defs": {
+    "docs_search_contracts_input": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["query"],
+      "properties": {
+        "query": {"type": "string"},
+        "limit": {"type": "integer", "minimum": 1, "maximum": 8}
+      }
+    },
+    "docs_search_contracts_result": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": ["schema_version", "query", "rows", "source"],
+      "properties": {
+        "schema_version": {"const": "bizhub-mcp-tools.p1"},
+        "query": {"type": "string"},
+        "rows": {"type": "array", "items": {"type": "object"}},
+        "source": {"type": "string", "minLength": 1}
+      }
+    },
+    "live_read_health_input": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [],
+      "properties": {
+        "allow_subprocess": {"type": "boolean"}
+      }
+    },
+    "live_read_health_result": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": ["schema_version", "status", "read_only"],
+      "properties": {
+        "schema_version": {"const": "bizhub-mcp-tools.p1"},
+        "status": {"enum": ["planned", "success", "failed"]},
+        "read_only": {"const": true}
+      }
+    },
+    "ops_find_related_scripts_input": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["query"],
+      "properties": {
+        "query": {"type": "string"},
+        "limit": {"type": "integer", "minimum": 1, "maximum": 8}
+      }
+    },
+    "ops_find_related_scripts_result": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": ["schema_version", "query", "rows", "source"],
+      "properties": {
+        "schema_version": {"const": "bizhub-mcp-tools.p1"},
+        "query": {"type": "string"},
+        "rows": {"type": "array", "items": {"type": "object"}},
+        "source": {"const": "scripts/registry/scripts.json"}
+      }
+    },
+    "ops_get_registered_script_input": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["script"],
+      "properties": {
+        "script": {"type": "string"}
+      }
+    },
+    "ops_get_registered_script_result": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": [
+        "schema_version",
+        "script",
+        "path",
+        "exists",
+        "mutation_policy",
+        "execution_boundary"
+      ],
+      "properties": {
+        "schema_version": {"const": "bizhub-mcp-tools.p1"},
+        "script": {"type": "object"},
+        "path": {"type": "string", "minLength": 1},
+        "exists": {"const": true},
+        "mutation_policy": {"type": "boolean"},
+        "execution_boundary": {"type": "string", "minLength": 1}
+      }
+    }
+  }
+}

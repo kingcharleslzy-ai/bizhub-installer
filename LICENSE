@@ -33,11 +33,12 @@ items 2-4 below is covered by item 1.
    - `examples/`
    - `AGENTS.md`, `CLAUDE.md`, `docs/customer-skill-extension.md`
 
-3. 账本扩展包 / ERPNext ledger extension package (`bizhub_erp`, exported
-   in a later phase) — GPL-3.0-or-later (full text:
-   LICENSES/GPL-3.0-or-later.txt), matching ERPNext itself. When that
-   package is added to this repository it will live in its own directory
-   and carry its own license file.
+3. 账本扩展包 / ERPNext ledger extension package
+   (`core/erpnext_apps/bizhub_erp/`) — GPL-3.0-or-later (full text:
+   LICENSES/GPL-3.0-or-later.txt and
+   core/erpnext_apps/bizhub_erp/license.txt), matching ERPNext itself.
+   The rest of `core/` (the exported generic backend, frontend and build
+   recipes) is covered by item 1.
 
 4. 第三方组件 / Third-party components — keep their original licenses and
    copyright notices; nothing in this file changes them. See NOTICE for the
@@ -47,6 +48,8 @@ items 2-4 below is covered by item 1.
      (desktop/vendor/extract-zip-safe/LICENSE)
    - `docs/generic-bos-kit/bos-design/` — MIT
      (docs/generic-bos-kit/bos-design/LICENSE)
+   - `core/skills/bizhub-bos-design/` — MIT
+     (core/skills/bizhub-bos-design/LICENSE)
    - `mobile/www/vendor/jsqr.js` — Apache-2.0 (LICENSES/Apache-2.0.txt)
    - `mobile/www/vendor/noble-ed25519.js` — MIT
    - Gradle wrapper files under `mobile/android/` — Apache-2.0

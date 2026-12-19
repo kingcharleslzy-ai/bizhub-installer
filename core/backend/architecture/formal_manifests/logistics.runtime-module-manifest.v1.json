@@ -1,0 +1,588 @@
+{
+  "activation": {
+    "disabled_error_code": "logistics_module_disabled",
+    "mode": "build-time",
+    "retains_existing_data_when_disabled": true
+  },
+  "agent_context": {
+    "anomalies": [],
+    "anomaly_sources": [],
+    "attention_sources": [],
+    "brainmaps": [
+      "公司数据库脑图/maps/65-logistics.md"
+    ],
+    "category": "business",
+    "contracts": [
+      "docs/current-contracts/logistics.md",
+      "docs/current-contracts/external-sync-center.md"
+    ],
+    "custom_rules": [
+      "物流 missing 统一按 17:00 / 18:00 / 次日 08:00 补查时点判定。",
+      "非顺丰物流不能误报成顺丰缺失。",
+      "回程件须符合当前企业收件归属规则的完整签名和正式历史次数；签收窗口内唯一未绑运单的回库才补凭证，否则只按规则记收件归属，不能猜库存批次或另开待审。"
+    ],
+    "data_sources": [
+      "sf_laas_route_sync",
+      "wechat_sales_shipping_form",
+      "erpnext_shipments"
+    ],
+    "display_name": "物流 / 顺丰",
+    "entities": [
+      "shipment",
+      "waybill",
+      "logistics_anomaly"
+    ],
+    "evidence_refs": [
+      {
+        "access_method": "ERPNext read-only REST (Shipment)",
+        "description": "正式物流单号记录。",
+        "evidence_type": "business_record",
+        "fields": [
+          "id",
+          "business_date",
+          "status",
+          "source_message_id"
+        ],
+        "legacy_type": "shipment_record",
+        "locator": {
+          "kind": "api",
+          "value": "/api/resource/Shipment"
+        },
+        "not_found": {
+          "next_steps": [
+            "Confirm the module_id and evidence ref/type.",
+            "Use the listed formal API with auth, or the erpnext MCP read tools (list_documents/get_document) for the current ERPNext record.",
+            "Check the module contract before treating missing evidence as a business fact."
+          ],
+          "reason": "No live evidence was fetched by this tool; use the listed owner/API/table to read current evidence."
+        },
+        "owner": "module owner / existing backend read API",
+        "read_api": "module read_api",
+        "ref": "logistics:waybill",
+        "schema_version": "module_evidence_ref.v1",
+        "source": "/api/resource/Shipment",
+        "tables": [],
+        "type": "business_record"
+      },
+      {
+        "access_method": "read-only artifact pointer; do not execute runner",
+        "description": "顺丰 CDP 刷新证据。",
+        "evidence_type": "runner_artifact",
+        "fields": [
+          "artifact_ref",
+          "summary_json",
+          "status",
+          "error",
+          "created_at"
+        ],
+        "legacy_type": "browser_reload_evidence",
+        "locator": {
+          "kind": "table_or_artifact",
+          "value": "sf_laas_route_sync.json.reload_evidence"
+        },
+        "not_found": {
+          "next_steps": [
+            "Confirm the module_id and evidence ref/type.",
+            "Use the listed formal API with auth, or the erpnext MCP read tools (list_documents/get_document) for the current ERPNext record.",
+            "Check the module contract before treating missing evidence as a business fact."
+          ],
+          "reason": "No live evidence was fetched by this tool; use the listed owner/API/table to read current evidence."
+        },
+        "owner": "existing agent/script runner owner",
+        "read_api": "runner output summary or registered artifact path",
+        "ref": "logistics:sf_reload",
+        "schema_version": "module_evidence_ref.v1",
+        "source": "sf_laas_route_sync.json.reload_evidence",
+        "tables": [
+          "workflow_artifacts",
+          "mail_agent_runs",
+          "resident_ai_action_logs"
+        ],
+        "type": "runner_artifact"
+      },
+      {
+        "access_method": "ERPNext read-only REST (Shipment)",
+        "description": "物流 / 顺丰 formal read API record pointer.",
+        "evidence_type": "business_record",
+        "fields": [
+          "id",
+          "business_date",
+          "status",
+          "source_message_id"
+        ],
+        "legacy_type": null,
+        "locator": {
+          "kind": "api",
+          "value": "/api/resource/Shipment"
+        },
+        "not_found": {
+          "next_steps": [
+            "Confirm the module_id and evidence ref/type.",
+            "Use the listed formal API with auth, or the erpnext MCP read tools (list_documents/get_document) for the current ERPNext record.",
+            "Check the module contract before treating missing evidence as a business fact."
+          ],
+          "reason": "No live evidence was fetched by this tool; use the listed owner/API/table to read current evidence."
+        },
+        "owner": "module owner / existing backend read API",
+        "read_api": "module read_api",
+        "ref": "logistics:business_record",
+        "schema_version": "module_evidence_ref.v1",
+        "source": "/api/resource/Shipment",
+        "tables": [],
+        "type": "business_record"
+      },
+      {
+        "access_method": "read-only health API/script output",
+        "description": "物流 / 顺丰 health / attention source pointer.",
+        "evidence_type": "health_snapshot",
+        "fields": [
+          "overall_status",
+          "alerts_json",
+          "checks_json",
+          "module_digest_json",
+          "generated_at"
+        ],
+        "legacy_type": null,
+        "locator": {
+          "kind": "table_or_artifact",
+          "value": "external_sync.sf_laas"
+        },
+        "not_found": {
+          "next_steps": [
+            "Confirm the module_id and evidence ref/type.",
+            "Use the listed formal API with auth, or the erpnext MCP read tools (list_documents/get_document) for the current ERPNext record.",
+            "Check the module contract before treating missing evidence as a business fact."
+          ],
+          "reason": "No live evidence was fetched by this tool; use the listed owner/API/table to read current evidence."
+        },
+        "owner": "backend/modules/platform/operations/ops_health_contract.py",
+        "read_api": "/api/ops/external-sync/status or scripts/check_tencent_live_runtime_health.py --json",
+        "ref": "logistics:health_snapshot",
+        "schema_version": "module_evidence_ref.v1",
+        "source": "external_sync.sf_laas",
+        "tables": [],
+        "type": "health_snapshot"
+      }
+    ],
+    "evidence_types": [
+      "business_record",
+      "health_snapshot",
+      "runner_artifact",
+      "wechat_message"
+    ],
+    "health_sources": [
+      "external_sync.sf_laas",
+      "sf_laas_route_sync.json"
+    ],
+    "metrics": [
+      {
+        "calculation": "Count ERPNext Shipment documents written by the logistics Owner (bizhub_logistics_source set, docstatus 0).",
+        "description": "物流 shipments 查询结果。",
+        "fields": [
+          "waybill_no",
+          "carrier",
+          "status_text",
+          "order_time",
+          "latest_event_time"
+        ],
+        "label": "物流单数",
+        "metric_id": "logistics_shipment_count",
+        "read_apis": [
+          "/api/resource/Shipment"
+        ],
+        "service": "backend/modules/logistics/erpnext_shipments.py:list_shipments",
+        "source_refs": {
+          "code_owner": "backend/modules/logistics/erpnext_shipments.py:list_shipments",
+          "module_manifest": true
+        },
+        "sources": [
+          "/api/resource/Shipment"
+        ],
+        "tables": [
+          "Shipment"
+        ],
+        "unit": "单"
+      },
+      {
+        "calculation": "Aggregate existing logistics anomaly builder output; no extra MCP-specific anomaly rule is added.",
+        "description": "顺丰运单与销售群发货单按单号和时间窗口对账后的异常数。",
+        "fields": [
+          "waybill_no",
+          "source_message_id",
+          "business_time",
+          "related_path",
+          "evidence"
+        ],
+        "label": "物流异常",
+        "metric_id": "logistics_anomaly_count",
+        "read_apis": [
+          "/api/logistics/anomalies"
+        ],
+        "service": "backend/modules/logistics/logistics_service.py:build_logistics_anomalies",
+        "source_refs": {
+          "code_owner": "backend/modules/logistics/logistics_service.py:build_logistics_anomalies",
+          "module_manifest": true
+        },
+        "sources": [
+          "/api/logistics/anomalies"
+        ],
+        "tables": [
+          "Shipment",
+          "Delivery Note",
+          "Purchase Receipt",
+          "Stock Entry",
+          "wechat_messages"
+        ],
+        "unit": "条"
+      },
+      {
+        "calculation": "ERPNext 顺丰运单（carrier=sf、bizhub_logistics_source 有值、docstatus=0）的张数；页面和总监表格直读 ERPNext，物流 Owner 只经导入、标私人件、人工确认收到这几个入口写。",
+        "description": "ERPNext 顺丰运单（carrier=sf、bizhub_logistics_source 有值、docstatus=0）的张数；页面和总监表格直读 ERPNext，物流 Owner 只经导入、标私人件、人工确认收到这几个入口写。",
+        "fields": [
+          "id",
+          "waybill_no",
+          "status_text",
+          "monthly_account",
+          "source",
+          "total"
+        ],
+        "label": "顺丰运单",
+        "metric_id": "sf_shipment_count",
+        "read_apis": [
+          "/api/resource/Shipment",
+          "/api/logistics/anomalies",
+          "/api/logistics/shipments/{shipment_id}/mark-non-business",
+          "/api/logistics/shipments/{shipment_id}/confirm-delivered",
+          "/api/logistics/shipments/{shipment_id}/confirm-delivered/revoke",
+          "/api/logistics/shipments/{shipment_id}/platinum-attribution/preview",
+          "/api/logistics/shipments/{shipment_id}/platinum-attribution/apply",
+          "/api/logistics/shipments/{shipment_id}/platinum-return-attribution/preview",
+          "/api/logistics/shipments/{shipment_id}/platinum-return-attribution/apply"
+        ],
+        "service": "backend/modules/logistics/erpnext_shipments.py:list_shipments",
+        "source_refs": {
+          "code_owner": "backend/modules/logistics/erpnext_shipments.py:list_shipments",
+          "module_manifest": true
+        },
+        "sources": [
+          "/api/resource/Shipment",
+          "/api/logistics/anomalies",
+          "/api/logistics/shipments/{shipment_id}/mark-non-business",
+          "/api/logistics/shipments/{shipment_id}/confirm-delivered",
+          "/api/logistics/shipments/{shipment_id}/confirm-delivered/revoke",
+          "/api/logistics/shipments/{shipment_id}/platinum-attribution/preview",
+          "/api/logistics/shipments/{shipment_id}/platinum-attribution/apply",
+          "/api/logistics/shipments/{shipment_id}/platinum-return-attribution/preview",
+          "/api/logistics/shipments/{shipment_id}/platinum-return-attribution/apply"
+        ],
+        "tables": [
+          "Shipment"
+        ],
+        "unit": "单"
+      }
+    ],
+    "productization": {
+      "bizhub_specific_rules": [
+        "顺丰页面、17/18/次日08点补查时点"
+      ],
+      "foundation_capabilities": [
+        "waybill",
+        "浏览器采集",
+        "异常宽限"
+      ],
+      "plugin_shape": "物流同步模块"
+    },
+    "read_api_effects": [
+      {
+        "api": "/api/logistics/anomalies",
+        "method": "GET",
+        "effect": "pure_read",
+        "reason": "Audited 2026-10-31 against the route code: the GET path reaches no commit, report import or snapshot rebuild.",
+        "strict_live_readonly_allowed": true,
+        "writes": []
+      }
+    ],
+    "schema_version": "bizhub.agent-module-context.v1",
+    "summary": "顺丰 waybill、浏览器采集、物流回读和装箱单联动异常。"
+  },
+  "capabilities": {
+    "provides": [
+      "logistics.read",
+      "attention.policy.logistics",
+      "logistics.owner-delegation",
+      "business.cards.logistics",
+      "business.edit_datasets.logistics",
+      "operations.external_sync.logistics",
+      "module.action_preview.logistics",
+      "logistics.owner-matches.read",
+      "agent.contracts.logistics"
+    ],
+    "requires": [
+      "kernel.profile-registry"
+    ]
+  },
+  "dependencies": [
+    "material_inventory",
+    "kernel.profile_registry",
+    "kernel.rule_governance",
+    "kernel.runtime",
+    "platform.agent_attention",
+    "platform.agent_runtime",
+    "platform.evidence",
+    "platform.operations",
+    "trade_core",
+    "sales",
+    "sales_settlement",
+    "platform.source_ingress",
+    "master_data"
+  ],
+  "implementation_dependencies": [
+    {
+      "formal_module_dependency": false,
+      "relationship": "delegated_existing_writer",
+      "source_ref": "scripts/import_sf_route_payload.py:main"
+    },
+    {
+      "formal_module_dependency": false,
+      "relationship": "delegated_existing_writer",
+      "source_ref": "scripts/run_sf_laas_route_sync.py:main"
+    },
+    {
+      "formal_module_dependency": false,
+      "relationship": "delegated_existing_writer",
+      "source_ref": "scripts/backfill_logistics_wechat_waybill_links.py:main"
+    },
+    {
+      "formal_module_dependency": false,
+      "relationship": "delegated_existing_writer",
+      "source_ref": "backend/modules/logistics/logistics_service.py:upsert_sf_laas_orders"
+    },
+    {
+      "formal_module_dependency": false,
+      "relationship": "delegated_existing_writer",
+      "source_ref": "backend/modules/logistics/logistics_service.py:mark_logistics_shipment_non_business"
+    }
+  ],
+  "module_id": "logistics",
+  "module_version": "0.1.0-mcl3",
+  "ownership": {
+    "models": [],
+    "record_types": [
+      {
+        "canonical_writer": "backend/modules/logistics/logistics_service.py:upsert_sf_laas_orders",
+        "owner_ref": "logistics:existing-owner-set",
+        "record_type": "logistics_shipment"
+      }
+    ],
+    "tables": [
+      {
+        "mode": "delegated_writer",
+        "owner_ref": "logistics:existing-owner-set",
+        "table": "logistics_shipments"
+      },
+      {
+        "mode": "delegated_writer",
+        "owner_ref": "logistics:existing-owner-set",
+        "table": "logistics_shipment_manual_events"
+      },
+      {
+        "mode": "delegated_writer",
+        "owner_ref": "logistics:existing-owner-set",
+        "table": "logistics_shipment_source_links"
+      },
+      {
+        "mode": "delegated_writer",
+        "owner_ref": "logistics:existing-owner-set",
+        "table": "logistics_sf_push_events"
+      }
+    ]
+  },
+  "package": {
+    "backend": "backend.modules.logistics",
+    "frontend_entry": null,
+    "public_api": "backend.modules.logistics.public:module_is_enabled"
+  },
+  "schema_version": "bizhub.runtime-module-manifest.v1",
+  "source": {
+    "commit": "ebdace1c606aa619e3a47fe5f049da97656cc617",
+    "kind": "generic"
+  },
+  "surfaces": {
+    "actions": [
+      {
+        "action_id": "logistics:read_context",
+        "business_fact_write_enabled": false,
+        "execution_enabled": false,
+        "owner_ref": "logistics:action-provider",
+        "record_types": []
+      },
+      {
+        "action_id": "logistics:collect_evidence",
+        "business_fact_write_enabled": false,
+        "execution_enabled": false,
+        "owner_ref": "logistics:action-provider",
+        "record_types": []
+      },
+      {
+        "action_id": "logistics:preview_business_apply",
+        "business_fact_write_enabled": false,
+        "execution_enabled": false,
+        "owner_ref": "logistics:action-provider",
+        "record_types": [
+          "logistics_shipment"
+        ]
+      }
+    ],
+    "execution_entrypoints": [
+      {
+        "access": "mutating",
+        "gate_required": true,
+        "kind": "http_wrapper",
+        "ref": "backend.modules.logistics.routers.logistics:router"
+      },
+      {
+        "access": "mutating",
+        "gate_required": true,
+        "kind": "external_scheduler_script",
+        "ref": "scripts/import_sf_route_payload.py:main"
+      },
+      {
+        "access": "mutating",
+        "gate_required": true,
+        "kind": "external_scheduler_script",
+        "ref": "scripts/run_sf_laas_route_sync.py:main"
+      },
+      {
+        "access": "mutating",
+        "gate_required": true,
+        "kind": "external_scheduler_script",
+        "ref": "scripts/query_sf_waybill_fee.py:main"
+      },
+      {
+        "access": "mutating",
+        "gate_required": true,
+        "kind": "external_scheduler_script",
+        "ref": "scripts/install_mac_sf_laas_route_sync_launch_agent.py:main"
+      },
+      {
+        "access": "read_only",
+        "gate_required": true,
+        "kind": "external_scheduler_script",
+        "ref": "frontend/scripts/collect-sf-laas-orders-cdp.mjs:main"
+      },
+      {
+        "access": "mutating",
+        "gate_required": true,
+        "kind": "external_scheduler_script",
+        "ref": "scripts/solve_sf_geetest_v4.py:main"
+      },
+      {
+        "access": "mutating",
+        "gate_required": true,
+        "kind": "external_scheduler_script",
+        "ref": "scripts/backfill_logistics_wechat_waybill_links.py:main"
+      },
+      {
+        "access": "mutating",
+        "gate_required": true,
+        "kind": "canonical_service_writer",
+        "ref": "backend/modules/logistics/logistics_service.py:upsert_sf_laas_orders"
+      },
+      {
+        "access": "mutating",
+        "gate_required": true,
+        "kind": "canonical_service_writer",
+        "ref": "backend/modules/logistics/logistics_service.py:mark_logistics_shipment_non_business"
+      },
+      {
+        "access": "read_only",
+        "gate_required": false,
+        "kind": "read_only_projection",
+        "ref": "backend/modules/logistics/logistics_service.py:build_logistics_anomalies"
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "backend/modules/logistics/routers/logistics.py:list_logistics_anomalies",
+        "access": "read_only",
+        "gate_required": true
+      },
+      {
+        "kind": "typed_owner_adapter",
+        "ref": "backend/schemas/logistics.py:LogisticsAnomalyOut",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/erpnext/logistics.ts:useShipmentCounts",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/components/logistics/ShipmentDetail.vue:ShipmentDetail",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "backend/modules/logistics/owner_threshold_defaults.py:OWNER_THRESHOLD_DEFAULTS",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "scripts/lib/sf_api_credentials.py:resolve_sf_credentials",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "typed_owner_adapter",
+        "ref": "scripts/lib/geekedtest/geeked/icon.py:IconSolver.find_icon_position",
+        "access": "read_only",
+        "gate_required": false
+      }
+    ],
+    "jobs": [],
+    "mcp_tools": [],
+    "migrations": [],
+    "routes": [
+      {
+        "method": "GET",
+        "stability": "stable",
+        "path": "/api/logistics/anomalies",
+        "surface_id": "management_api"
+      },
+      {
+        "method": "POST",
+        "path": "/api/logistics/shipments/{shipment_id}/mark-non-business",
+        "surface_id": "management_api"
+      },
+      {
+        "method": "POST",
+        "path": "/api/logistics/shipments/{shipment_id}/confirm-delivered",
+        "surface_id": "management_api"
+      },
+      {
+        "method": "POST",
+        "path": "/api/logistics/shipments/{shipment_id}/confirm-delivered/revoke",
+        "surface_id": "management_api"
+      }
+    ],
+    "startup_hooks": [],
+    "ui_routes": [
+      {
+        "frontend_entry": "frontend/src/views/LogisticsView.vue",
+        "navigation_key": "logistics.overview",
+        "path": "/logistics",
+        "surface_id": "management_web"
+      },
+      {
+        "frontend_entry": "frontend/src/views/LogisticsAnomaliesView.vue",
+        "navigation_key": "logistics.anomalies",
+        "path": "/logistics/anomalies",
+        "surface_id": "management_web"
+      }
+    ]
+  }
+}

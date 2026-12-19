@@ -1,0 +1,54 @@
+{
+ "doctype": "DocType",
+ "name": "BizHub Shipment Route",
+ "module": "BizHub ERP",
+ "istable": 1,
+ "editable_grid": 1,
+ "field_order": [
+  "event_key",
+  "event_time",
+  "status_code",
+  "status_text",
+  "location",
+  "remark"
+ ],
+ "fields": [
+  {
+   "fieldname": "event_key",
+   "fieldtype": "Data",
+   "label": "轨迹识别键",
+   "reqd": 1,
+   "hidden": 1
+  },
+  {
+   "fieldname": "event_time",
+   "fieldtype": "Datetime",
+   "label": "发生时间",
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "status_code",
+   "fieldtype": "Data",
+   "label": "状态码"
+  },
+  {
+   "fieldname": "status_text",
+   "fieldtype": "Data",
+   "label": "状态",
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "location",
+   "fieldtype": "Data",
+   "label": "节点",
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "remark",
+   "fieldtype": "Long Text",
+   "label": "轨迹说明",
+   "in_list_view": 1
+  }
+ ],
+ "permissions": []
+}

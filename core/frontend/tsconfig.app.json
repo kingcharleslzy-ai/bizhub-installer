@@ -1,0 +1,27 @@
+{
+  "extends": "@vue/tsconfig/tsconfig.dom.json",
+  "include": ["env.d.ts", "src/**/*", "src/**/*.vue", "../shared-frontend/src/**/*.ts", "../shared-frontend/src/**/*.vue"],
+  "exclude": ["src/**/__tests__/*"],
+  "compilerOptions": {
+    "baseUrl": ".",
+    // Extra safety for array and object lookups, but may have false positives.
+    "noUncheckedIndexedAccess": true,
+
+    // Path mapping for cleaner imports.
+    "paths": {
+      "@/*": ["./src/*"],
+      "@bizhub-shared/*": ["../shared-frontend/src/*"],
+      "@bizhub-profile/*": ["../shared-frontend/src/profiles/generic/*"],
+      "@bizhub-desktop-profile/*": ["./src/profiles/generic/*"],
+      "@file-viewer/*": ["./node_modules/@file-viewer/*"],
+      "vue": ["./node_modules/vue"],
+      "@lucide/vue": ["./node_modules/@lucide/vue"],
+      // 只给类型检查用，见 src/erpnext/frappe-ui-data.d.ts 开头的说明。
+      "frappe-ui": ["./src/erpnext/frappe-ui-data.d.ts"]
+    },
+
+    // `vue-tsc --build` produces a .tsbuildinfo file for incremental type-checking.
+    // Specified here to keep it out of the root directory.
+    "tsBuildInfoFile": "./.bizhub-test-cache/tsconfig.app.tsbuildinfo"
+  }
+}

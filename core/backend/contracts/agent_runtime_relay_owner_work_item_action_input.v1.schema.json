@@ -1,0 +1,14 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "bizhub://contracts/agent_runtime.relay_owner_work_item_action.input.v1",
+  "title": "Owner work-item action relay input (example operation)",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["item_key", "action_id", "owner_quote"],
+  "properties": {
+    "item_key": {"type": "string", "minLength": 1, "maxLength": 300},
+    "action_id": {"type": "string", "minLength": 1, "maxLength": 40},
+    "note": {"type": "string", "maxLength": 1000},
+    "owner_quote": {"type": "string", "minLength": 1, "maxLength": 2000}
+  }
+}

@@ -1,0 +1,29 @@
+id: supervisor
+name_zh: 总管
+description_zh: 按需查阅业务手册，串查单据、核对报表、计算数字，用大白话回答。
+role_in_team: leader
+default_track: fast_api
+supported_tracks:
+  - fast_api
+tool_surface:
+  - erp_search_doctypes
+  - erp_get_doctype_schema
+  - erp_list_documents
+  - erp_get_document
+  - erp_count_documents
+  - erp_call_method
+  - erp_search_reports
+  - erp_get_report_meta
+  - readonly_compute
+  - trace_document_chain
+  - open_erp_view
+  - read_view_data
+  - show_erp_attachments
+  - show_result_cards
+  - preview_business_edit_card
+  - preview_work_item_action_card
+  - preview_threshold_impact
+  - read_team_board
+allow_write_apply: false
+order: 10
+is_default: true

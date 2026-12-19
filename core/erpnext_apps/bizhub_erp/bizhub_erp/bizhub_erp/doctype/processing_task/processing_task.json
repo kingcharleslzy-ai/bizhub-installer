@@ -1,0 +1,138 @@
+{
+ "doctype": "DocType",
+ "name": "Processing Task",
+ "module": "BizHub ERP",
+ "custom": 0,
+ "istable": 0,
+ "is_submittable": 0,
+ "engine": "InnoDB",
+ "autoname": "format:PROC-TASK-{#####}",
+ "naming_rule": "Expression",
+ "track_changes": 1,
+ "title_field": "operation",
+ "sort_field": "business_date",
+ "sort_order": "DESC",
+ "permissions": [
+  {
+   "role": "BizHub Ledger Writer",
+   "read": 1,
+   "create": 1,
+   "write": 1
+  },
+  {
+   "role": "BizHub 页面写账",
+   "read": 1,
+   "create": 1,
+   "write": 1
+  },
+  {
+   "role": "System Manager",
+   "read": 1,
+   "create": 1,
+   "write": 1,
+   "delete": 1
+  }
+ ],
+ "field_order": [
+  "business_date",
+  "batch",
+  "spec",
+  "requirement_kind",
+  "target_thickness_mm",
+  "operation",
+  "pickup_stock_entry",
+  "operator",
+  "source_kind",
+  "source_detail",
+  "remarks",
+  "bizhub_source_key",
+  "source_digest",
+  "human_confirmed",
+  "voided",
+  "seed_quantity",
+  "seed_quantity_confirmed_date"
+ ],
+ "fields": [
+  {
+   "fieldname": "business_date",
+   "label": "业务日",
+   "fieldtype": "Date",
+   "reqd": 1,
+   "in_list_view": 1,
+   "in_standard_filter": 1
+  },
+  {
+   "fieldname": "batch",
+   "label": "物料批次",
+   "fieldtype": "Link",
+   "options": "Batch",
+   "in_list_view": 1,
+   "in_standard_filter": 1
+  },
+  {
+   "fieldname": "spec",
+   "label": "规格",
+   "fieldtype": "Data"
+  },
+  {
+   "fieldname": "requirement_kind",
+   "label": "需求类别",
+   "fieldtype": "Data"
+  },
+  {
+   "fieldname": "target_thickness_mm",
+   "label": "目标厚度（毫米）",
+   "fieldtype": "Float",
+   "non_negative": 1
+  },
+  {
+   "fieldname": "operation",
+   "label": "工序",
+   "fieldtype": "Data",
+   "reqd": 1,
+   "in_list_view": 1,
+   "in_standard_filter": 1
+  },
+  {
+   "fieldname": "pickup_stock_entry",
+   "label": "领料库存凭证",
+   "fieldtype": "Link",
+   "options": "Stock Entry"
+  },
+  {
+   "fieldname": "operator",
+   "label": "操作人",
+   "fieldtype": "Data"
+  },
+  {
+   "fieldname": "source_kind",
+   "label": "来源类别",
+   "fieldtype": "Data"
+  },
+  {
+   "fieldname": "source_detail",
+   "label": "来源详情",
+   "fieldtype": "Small Text"
+  },
+  {
+   "fieldname": "remarks",
+   "label": "备注",
+   "fieldtype": "Small Text"
+  },
+  {"fieldname": "source_digest", "label": "来源内容摘要", "fieldtype": "Data", "hidden": 1},
+  {"fieldname": "human_confirmed", "label": "人工更正", "fieldtype": "Check", "default": "0"},
+  {"fieldname": "voided", "label": "已作废", "fieldtype": "Check", "default": "0"},
+  {"fieldname": "seed_quantity", "label": "副产出数量", "fieldtype": "Int", "non_negative": 1},
+  {"fieldname": "seed_quantity_confirmed_date", "label": "副产出数量确认日", "fieldtype": "Date"},
+  {
+   "fieldname": "bizhub_source_key",
+   "label": "来源键",
+   "fieldtype": "Data",
+   "read_only": 1,
+   "reqd": 1,
+   "unique": 1,
+   "no_copy": 1,
+   "set_only_once": 1
+  }
+ ]
+}

@@ -1,0 +1,700 @@
+/*
+ * 客户端外壳：左侧导航、主区、模块页面导航、窄屏抽屉、设置弹窗。外壳的样式只写在这一处。
+ * 颜色、字号、动效全部来自 tokens.css；规矩见 docs/current-contracts/frontend-design-system.md。
+ */
+* { margin: 0; padding: 0; box-sizing: border-box; }
+
+/* 官方零件的全站默认值（official-ui.css）在这里收回成我们的：
+ * 字形用 Inter 自带的光学尺寸，不用官方定死的 24 号；标题、图标、按钮和输入框的字号颜色、提示字、等宽字保持浏览器样子，由各页面零件自己定。
+ * 官方零件自己的标题、图标都带了类名，不受这几行影响。 */
+html, body, button, p, span, div { font-variation-settings: normal; }
+input::placeholder, textarea::placeholder { color: revert; opacity: revert; }
+code, kbd, samp, pre { font-family: revert; font-size: revert; font-feature-settings: revert; font-variation-settings: revert; }
+h1, h2, h3, h4, h5, h6 { font-size: revert; font-weight: revert; }
+img, svg, video, canvas, audio, iframe, embed, object { display: revert; vertical-align: revert; }
+button, input, optgroup, select, textarea { font-size: revert; font-weight: revert; line-height: revert; letter-spacing: revert; color: revert; }
+/* 链接颜色下划线、列表圆点只在电脑版外壳（含它弹出的抽屉、确认框）里收回：手机外壳的官方页签是不带下划线的链接 */
+:where(.app-layout, .ui-detail-panel, .card-action-backdrop) a { color: revert; text-decoration: revert; }
+:where(.app-layout, .ui-detail-panel, .card-action-backdrop) :is(ol, ul, menu) { list-style: revert; }
+
+html,
+body,
+#app {
+  width: 100%;
+  height: 100%;
+}
+
+/* 手机上双击、双指不放大外层页面（index.html 的 viewport 锁缩放，苹果另由 main.ts 拦手势）。
+ * 看原图的容器标了 data-allow-pinch-zoom，照常双指放大。 */
+html { touch-action: manipulation; }
+
+body {
+  overflow: hidden;
+  background: var(--ds-bg);
+  color: var(--ds-text);
+  font-family: var(--ds-font);
+  font-size: 14px;
+  line-height: 1.5;
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: 'cv11', 'calt';
+  -webkit-font-smoothing: antialiased;
+}
+
+:focus-visible {
+  outline: 2px solid var(--ds-beam);
+  outline-offset: 2px;
+}
+
+/* ---------- 几种整页布局 ---------- */
+.app-layout {
+  --sidebar-width: 184px;
+  display: grid;
+  /* 第三栏是右侧总管边栏（收起时宽 0），宽度由 App.vue 写进 --supervisor-dock-width */
+  grid-template-columns: var(--sidebar-width) minmax(0, 1fr) var(--supervisor-dock-width, 0px);
+  width: 100%;
+  height: 100dvh;
+  overflow: hidden;
+  background: var(--ds-bg);
+}
+
+.standalone-layout,
+.login-layout {
+  width: 100%;
+  min-height: 100vh;
+  background: var(--ds-bg);
+}
+
+.immersive-layout {
+  width: 100vw;
+  min-height: 100vh;
+  overflow: hidden;
+}
+
+.mobile-product-layout {
+  width: 100%;
+  height: 100dvh;
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+  -webkit-overflow-scrolling: touch;
+  background: var(--ds-bg);
+}
+
+/* ---------- 左侧导航 ---------- */
+.sidebar {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+  height: 100dvh;
+  padding: 16px 10px 12px;
+  overflow: hidden;
+  background: var(--ds-sidebar);
+  color: var(--ds-text);
+  z-index: 100;
+}
+
+/* 顶上一条（导航和页面两边同高、分割线对齐；所有者 11-29：像 Claude 客户端那样）。
+ * 桌面客户端的窗口按钮压在这一条里，让多宽由 App.vue 写进两个变量（useWindowChrome，事项 #237）：
+ *   --shell-chrome-left：macOS 窗口态左上角三个按钮 78px，macOS 全屏、Windows、浏览器 0；
+ *   --shell-chrome-right：Windows 融合顶栏窗口态右上角“- □ ×” 138px，其余 0。
+ * 开合导航按钮的位置在展开、收起两态尽量不动：没有左边窗口按钮时对齐下面一列图标的中线（展开时图标中线在 29px，
+ * 按钮 28 宽，左边 14；收起后在 56px 窄栏正中 28）；macOS 窗口态两态都在窗口按钮右边 8 像素（86px）。 */
+.app-layout { --shell-topbar-h: 44px; }
+.sidebar-top {
+  display: flex;
+  flex: 0 0 var(--shell-topbar-h);
+  align-items: center;
+  margin: -16px -10px 0;
+  padding: 0 10px 0 max(14px, calc(var(--shell-chrome-left, 0px) + 8px));
+  border-bottom: 1px solid var(--ds-line);
+  -webkit-app-region: drag;
+  user-select: none;
+}
+.sidebar-top :is(a, button, input, select, textarea, [role='button']) { -webkit-app-region: no-drag; }
+
+.logo {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  padding: 2px 8px;
+}
+
+.bos-mark {
+  flex: 0 0 auto;
+  width: 26px;
+  height: auto;
+  color: var(--ds-text);
+}
+
+.bos-mark .bos-mark__dot { fill: var(--ds-beam); }
+
+.brand-text { display: block; min-width: 0; }
+
+.brand-name {
+  display: block;
+  overflow: hidden;
+  font-size: var(--ds-fs-body);
+  font-weight: var(--ds-weight-strong);
+  line-height: 1.2;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.brand-sub {
+  display: block;
+  color: var(--ds-muted);
+  font-size: var(--ds-fs-tag);
+  line-height: 1.3;
+  white-space: nowrap;
+}
+
+.module-nav {
+  position: relative;
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 10px;
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  scrollbar-width: none;
+}
+
+.module-nav::-webkit-scrollbar { display: none; }
+
+.nav-group {
+  display: grid;
+  gap: 2px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--ds-line);
+}
+
+.nav-group:last-child { padding-bottom: 0; border-bottom: 0; }
+
+.nav-group__label { display: none; }
+
+.nav-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  height: 34px;
+  padding: 0 10px;
+  border-radius: var(--ds-radius);
+  color: var(--ds-secondary);
+  font-size: var(--ds-fs-caption);
+  text-decoration: none;
+  transition: color var(--ds-motion-mid) var(--ds-ease-out), background var(--ds-motion-fast) var(--ds-ease-out);
+}
+
+.nav-item:hover { background: var(--ds-hover); color: var(--ds-text); }
+
+.nav-item.active,
+.nav-item.router-link-exact-active {
+  background: var(--ds-selected);
+  color: var(--ds-text);
+  font-weight: var(--ds-weight-medium);
+}
+
+.nav-icon {
+  flex: 0 0 16px;
+  width: 16px;
+  height: 16px;
+  color: currentColor;
+  stroke: currentColor;
+}
+
+.nav-label {
+  display: block;
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nav-label strong { font: inherit; color: inherit; }
+
+.nav-count-badge {
+  flex: 0 0 auto;
+  margin-left: auto;
+  color: var(--ds-warn);
+  font-size: var(--ds-fs-tag);
+  font-weight: var(--ds-weight-medium);
+  font-variant-numeric: tabular-nums;
+}
+
+.nav-count-badge.danger { color: var(--ds-danger); }
+.nav-count-badge.unknown { color: var(--ds-muted); }
+
+.sidebar-footer {
+  display: grid;
+  flex: 0 0 auto;
+  gap: 2px;
+  padding-top: 10px;
+  border-top: 1px solid var(--ds-line);
+}
+
+.sidebar-update-btn,
+.sidebar-notification-btn,
+.sidebar-settings-btn {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  height: 32px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--ds-radius);
+  background: none;
+  color: var(--ds-secondary);
+  font: inherit;
+  font-size: var(--ds-fs-caption);
+  text-align: left;
+  cursor: pointer;
+  transition: background var(--ds-motion-fast) var(--ds-ease-out), color var(--ds-motion-fast) var(--ds-ease-out);
+}
+
+.sidebar-update-btn:hover,
+.sidebar-notification-btn:hover,
+.sidebar-settings-btn:hover { background: var(--ds-hover); color: var(--ds-text); }
+
+.sidebar-notification-btn.active { color: var(--ds-success); }
+.sidebar-notification-btn:disabled { cursor: not-allowed; opacity: 0.6; }
+
+.account-trigger {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+  height: 36px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--ds-radius);
+  background: none;
+  color: var(--ds-text);
+  font: inherit;
+  font-size: var(--ds-fs-caption);
+  text-align: left;
+  cursor: pointer;
+}
+.account-trigger:hover,
+.account-trigger[data-state='open'] { background: var(--ds-hover); }
+.account-avatar {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: var(--ds-accent);
+  color: var(--ds-accent-contrast);
+  font-size: var(--ds-fs-tag);
+  font-weight: var(--ds-weight-medium);
+}
+.account-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.account-chevron { flex: none; color: var(--ds-muted); }
+
+/* ---------- 主区 ---------- */
+.main-content {
+  position: relative;
+  display: grid;
+  grid-template-rows: minmax(0, 1fr);
+  min-width: 0;
+  height: 100dvh;
+  overflow: hidden;
+  border-left: 1px solid var(--ds-line);
+  background: var(--ds-card);
+  container-type: inline-size;
+  container-name: main-content;
+}
+
+.main-content--with-section-nav { grid-template-rows: auto minmax(0, 1fr); }
+
+/* 去服务器读数时顶上扫过的绿色读数指示光 */
+.main-content::before {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 6;
+  width: 42%;
+  height: 2px;
+  background: linear-gradient(90deg, transparent, var(--ds-beam) 70%, transparent);
+  transform: translateX(-110%);
+  pointer-events: none;
+  content: '';
+}
+
+.main-content.is-reading::before { animation: ds-beam-sweep 850ms cubic-bezier(0.4, 0, 0.2, 1); }
+
+@keyframes ds-beam-sweep { to { transform: translateX(260%); } }
+
+.route-viewport {
+  min-width: 0;
+  min-height: 0;
+  padding: 22px 28px 32px;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+}
+
+.route-viewport > * {
+  min-width: 0;
+  max-width: 100%;
+  animation: ds-rise 420ms var(--ds-ease-out) both;
+}
+
+/* 窄窗展开总管边栏导致主区宽度收窄时，收紧左右留白并保证所有数据表在容器内横向滚动，不裁切右列。 */
+@container main-content (max-width: 760px) {
+  .route-viewport { padding: 16px 16px 24px; }
+  /* 页签和下面页面标题一起收窄留白（写在“模块页面导航”一节前面，所以多带一层外壳类才压得过它） */
+  .main-content .section-nav { padding-right: 16px; padding-left: 16px; }
+}
+.route-viewport .data-view__scroll,
+.route-viewport .table-scroll { max-width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; }
+
+@keyframes ds-rise { from { opacity: 0; transform: translateY(10px); } }
+
+/* 页面里的基本元素：链接不用颜色，靠下划线；下拉、日期、数字框和按钮零件同一个样子 */
+.route-viewport a, .ui-detail-panel a { color: inherit; text-decoration: underline; text-decoration-color: var(--ds-line-strong); text-underline-offset: 3px; transition: text-decoration-color var(--ds-motion-fast) var(--ds-ease-out); }
+.route-viewport a:hover { text-decoration-color: var(--ds-muted); }
+/* 筛选栏的样子在 components/ui/UiFilterBar.vue（所有者 12-09 批：只占一行）。 */
+
+:is(.route-viewport, .ui-detail-panel, .ui-filter-bar__panel) select,
+:is(.route-viewport, .ui-detail-panel, .ui-filter-bar__panel) input[type='month'],
+:is(.route-viewport, .ui-detail-panel, .ui-filter-bar__panel) input[type='number'] {
+  height: 32px;
+  max-width: 100%;
+  padding: 0 10px;
+  border: 1px solid var(--ds-line-strong);
+  border-radius: var(--ds-radius);
+  background: var(--ds-card);
+  color: var(--ds-text);
+  font: inherit;
+  font-size: var(--ds-fs-caption);
+}
+/* 下拉不用系统箭头（系统箭头各平台不一样，和录入页也不是一个样子，12-14 实拍）：换成统一的图标箭头，展开后仍是系统菜单。
+   日期一律用 components/ui/UiDateField.vue，不在这里给自带日期框写样子。
+   用分开写的几项加较高的权重，各页自己给下拉写的 background、padding 也盖不掉箭头。 */
+:is(.route-viewport, .ui-detail-panel, .ui-filter-bar__panel) select:not([multiple]):not([size]) {
+  appearance: none;
+  padding-right: 28px;
+  background-image: var(--ds-select-chevron);
+  background-repeat: no-repeat;
+  background-position: right 9px center;
+  background-size: 14px 14px;
+  cursor: pointer;
+}
+:is(.route-viewport, .ui-detail-panel, .ui-filter-bar__panel) select:focus,
+:is(.route-viewport, .ui-detail-panel, .ui-filter-bar__panel) input[type='month']:focus,
+:is(.route-viewport, .ui-detail-panel, .ui-filter-bar__panel) input[type='number']:focus { outline: 2px solid var(--ds-beam); outline-offset: 1px; }
+
+[data-scroll-owner] { scrollbar-width: thin; scrollbar-color: var(--ds-line-strong) transparent; }
+[data-scroll-owner]::-webkit-scrollbar { width: 8px; height: 8px; }
+[data-scroll-owner]::-webkit-scrollbar-track { background: transparent; }
+[data-scroll-owner]::-webkit-scrollbar-thumb { border: 2px solid transparent; border-radius: 999px; background: var(--ds-line-strong); background-clip: padding-box; }
+
+/* ---------- 模块页面导航：下划线跟着滑 ---------- */
+.main-topbar {
+  display: flex;
+  align-items: stretch;
+  min-width: 0;
+  min-height: var(--shell-topbar-h);
+  border-bottom: 1px solid var(--ds-line);
+  -webkit-app-region: drag;
+}
+/* 总管边栏收起时这一条贴着窗口右边：给 Windows 的“- □ ×”让位，总管按钮、小眼睛停在它们左边。
+   总管边栏展开时窗口右边是总管顶栏，由它让位（SupervisorSidebar.vue 的 .sv-dock__head），这一条不再留白。 */
+.main-topbar--edge { padding-right: var(--shell-chrome-right, 0px); }
+/* 桌面客户端拖窗口：整条顶栏连同页签那一段的空白处都能按住拖，只有真能点的东西（页签、按钮、链接、输入框）不拖。
+   以前写成“顶栏的直接子元素都不拖”，占满整条宽度的页签区一起被划成不拖，只剩最右一点点能拖（所有者 12-13）。 */
+.main-topbar :is(a, button, input, select, textarea, [role='button'], [role='tab'], [tabindex]:not([tabindex='-1'])) { -webkit-app-region: no-drag; }
+/* 主区左边框占 1 像素，所以减 7：展开按钮和展开态收起按钮落在同一个横坐标（窗口按钮右边 8 像素） */
+.main-topbar__lead { display: flex; flex: none; align-items: center; padding-left: calc(var(--shell-chrome-left, 0px) - var(--sidebar-width) + 7px); }
+/* 电视账号的小眼睛（和大屏右上角那个是同一个开关）：顶上这一条最右边 */
+.main-topbar__privacy {
+  display: inline-flex; flex: none; align-self: center; align-items: center; justify-content: center;
+  width: 30px; height: 30px; margin: 0 14px 0 auto; padding: 0;
+  border: 1px solid var(--ds-line); border-radius: 6px; background: none; color: var(--ds-secondary); cursor: pointer;
+}
+.main-topbar__privacy.is-visible { color: var(--ds-accent, currentColor); }
+.main-topbar__privacy svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+/* 右侧总管边栏的开合按钮：顶上这一条最右边 */
+.main-topbar__supervisor {
+  display: inline-flex; flex: none; align-self: center; align-items: center; gap: 6px;
+  height: 28px; margin: 0 14px 0 auto; padding: 0 10px;
+  border: 1px solid var(--ds-line); border-radius: var(--ds-radius); background: none;
+  color: var(--ds-secondary); font: inherit; font-size: var(--ds-fs-caption); cursor: pointer;
+  transition: background var(--ds-motion-fast) var(--ds-ease-out), color var(--ds-motion-fast) var(--ds-ease-out);
+}
+.main-topbar__supervisor:hover { background: var(--ds-hover); color: var(--ds-text); }
+.main-topbar__supervisor.active { background: var(--ds-selected); color: var(--ds-text); }
+/* 只有 macOS 窗口态收起导航时，三个窗口按钮（78px）比 56px 的窄栏还宽、伸进这一条：展开按钮紧跟在它们右边 8 像素
+   （和展开态收起按钮同一个位置），页签接在后面。其他情况展开按钮留在窄栏正中，这一条页签和下面页面标题左边对齐。 */
+.main-topbar--lead .section-nav { padding-left: 14px; }
+
+.section-nav {
+  position: relative;
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  align-self: stretch;
+  gap: 22px;
+  min-width: 0;
+  padding: 0 28px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.section-nav::-webkit-scrollbar { display: none; }
+
+.section-nav__item {
+  position: relative;
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  align-self: stretch;
+  gap: 6px;
+  color: var(--ds-muted);
+  font-size: var(--ds-fs-caption);
+  text-decoration: none;
+  white-space: nowrap;
+  transition: color var(--ds-motion-mid) var(--ds-ease-out);
+}
+
+.section-nav__item::after {
+  position: absolute;
+  right: 0;
+  bottom: -1px;
+  left: 0;
+  height: 2px;
+  border-radius: 1px;
+  background: var(--ds-accent);
+  transform: scaleX(0);
+  transition: transform var(--ds-motion-slide) var(--ds-ease-slide);
+  content: '';
+}
+
+.section-nav__item:hover { color: var(--ds-secondary); }
+.section-nav__item.active { color: var(--ds-text); font-weight: var(--ds-weight-medium); }
+.section-nav__item.active::after { transform: scaleX(1); }
+
+.section-nav__badge {
+  color: var(--ds-warn);
+  font-size: var(--ds-fs-tag);
+  font-weight: var(--ds-weight-medium);
+  font-variant-numeric: tabular-nums;
+}
+
+.section-nav__badge.danger { color: var(--ds-danger); }
+.section-nav__badge.unknown { color: var(--ds-muted); }
+
+.section-nav__watch {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: var(--ds-radius-tag);
+  background: var(--ds-watch-bg);
+  color: var(--ds-watch);
+  font-size: var(--ds-fs-tag);
+  font-weight: var(--ds-weight-medium);
+  white-space: nowrap;
+}
+
+/* ---------- 窄屏：导航收进抽屉 ---------- */
+.mobile-header {
+  display: none;
+  position: fixed;
+  top: 0;
+  right: 0;
+  left: 0;
+  z-index: 99;
+  align-items: center;
+  gap: 12px;
+  height: 52px;
+  padding: 0 16px;
+  border-bottom: 1px solid var(--ds-line);
+  background: var(--ds-bg);
+}
+
+.mobile-title { color: var(--ds-text); font-size: var(--ds-fs-body); font-weight: var(--ds-weight-strong); }
+.hamburger { padding: 6px; border: 0; background: none; cursor: pointer; }
+.hamburger span { display: block; width: 18px; height: 2px; margin: 4px 0; border-radius: 1px; background: var(--ds-text); }
+
+.sidebar-overlay {
+  display: none;
+  position: fixed;
+  inset: 0;
+  z-index: 99;
+  background: oklch(0.2 0.01 255 / 0.28);
+}
+
+/* ---------- 左侧导航收起和拖宽（照 Frappe CRM 的 SidebarEdge、Resizer；窄屏抽屉不受影响） ---------- */
+.app-layout { transition: grid-template-columns var(--ds-motion-mid) var(--ds-ease-out); }
+.app-layout.sidebar-resizing { transition: none; cursor: col-resize; user-select: none; }
+.app-layout.supervisor-resizing { transition: none; cursor: col-resize; user-select: none; }
+.sidebar { position: relative; }
+.sidebar-resizer {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 2;
+  width: 6px;
+  cursor: col-resize;
+  touch-action: none;
+}
+.sidebar-resizer::after {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  right: 0;
+  width: 2px;
+  background: transparent;
+  transition: background var(--ds-motion-fast) var(--ds-ease-out);
+  content: '';
+}
+.sidebar-resizer:hover::after,
+.sidebar-resizer:focus-visible::after,
+.sidebar-resizing .sidebar-resizer::after { background: var(--ds-line-strong); }
+.sidebar-resizer:focus-visible { outline: none; }
+
+
+
+/* 收起：只剩图标；数字角标变小圆点；名字靠悬停提示（只在电脑宽度，窄屏抽屉照常） */
+@media (min-width: 769px) {
+  /* 顶上那一条合成一整条（所有者 12-01：“上方去掉分割线合成一条才对”）：macOS 的三个窗口按钮约 78 像素宽，
+     比 56 像素的窄栏还宽，原来通顶的竖分割线正好从窗口按钮身上穿过去、顶栏断成错位的两截。
+     所以收起时左顶格和右顶栏同一个底色，竖分割线从顶栏下沿（44px）才开始往下画（宽度由边框让出来，排版不动）。 */
+  .app-layout.sidebar-collapsed .sidebar-top { justify-content: center; padding: 0; background: var(--ds-card); }
+  .app-layout.sidebar-collapsed .main-content { border-left-color: transparent; }
+  .app-layout.sidebar-collapsed .main-content::after {
+    position: absolute;
+    top: var(--shell-topbar-h);
+    bottom: 0;
+    left: 0;
+    width: 1px;
+    background: var(--ds-line);
+    content: '';
+  }
+  .app-layout.sidebar-collapsed .sidebar { padding-right: 8px; padding-left: 8px; }
+  .app-layout.sidebar-collapsed .brand-text,
+  .app-layout.sidebar-collapsed .nav-label,
+  .app-layout.sidebar-collapsed .sidebar-btn-text,
+  .app-layout.sidebar-collapsed .account-name,
+  .app-layout.sidebar-collapsed .account-chevron { display: none; }
+  .app-layout.sidebar-collapsed .account-trigger { justify-content: center; padding: 0; }
+  .app-layout.sidebar-collapsed .sidebar-top { margin-right: -8px; margin-left: -8px; }
+  .app-layout.sidebar-collapsed .logo { justify-content: center; }
+  .app-layout.sidebar-collapsed .nav-item { position: relative; justify-content: center; padding: 0; }
+  .app-layout.sidebar-collapsed .nav-count-badge {
+    position: absolute;
+    top: 6px;
+    right: 8px;
+    width: 6px;
+    height: 6px;
+    overflow: hidden;
+    border-radius: 50%;
+    background: currentColor;
+    font-size: 0;
+  }
+  .app-layout.sidebar-collapsed .sidebar-search-btn {
+    justify-content: center;
+    padding: 0;
+    font-size: 0;
+  }
+}
+
+@media (max-width: 768px) {
+  /* 窄屏是抽屉，收起和拖宽都不用 */
+  .sidebar-resizer, .sidebar-top, .main-topbar__lead, .main-topbar--empty { display: none; }
+
+  .app-layout { display: block; }
+  .mobile-header { display: flex; }
+
+  .sidebar {
+    position: fixed;
+    top: 0;
+    bottom: 0;
+    left: 0;
+    width: min(82vw, 240px);
+    box-shadow: var(--ds-shadow-float);
+    transform: translateX(-100%);
+    transition: transform var(--ds-motion-slide) var(--ds-ease-sheet);
+  }
+
+  .sidebar.open { transform: none; }
+  .sidebar-overlay { display: block; }
+
+  .main-content { height: 100dvh; padding-top: 52px; border-left: 0; }
+  .section-nav { padding: 8px 16px 0; }
+  .route-viewport { padding: 16px 16px 24px; }
+}
+
+:root[data-density='compact'] .route-viewport { padding: 12px 16px 16px; }
+:root[data-density='compact'] .section-nav__item { height: 28px; }
+@media (prefers-reduced-motion: reduce) {
+  .route-viewport > *,
+  .main-content.is-reading::before { animation: none; }
+}
+
+/* 办完事右下角浮出一句话：用 frappe-ui 自带的 toast（外壳里装一次 ToastProvider，页面调 toast.success / toast.error），
+   它的样子本来靠 Tailwind，这里换成我们的颜色、字号、圆角和浮起阴影。 */
+[data-sonner-toaster] { --width: 320px; font-family: inherit; }
+[data-sonner-toast] {
+  display: flex; align-items: center; gap: var(--ds-space-2); box-sizing: border-box; width: var(--width);
+  padding: 10px 12px 10px 14px; border: 1px solid var(--ds-line); border-radius: var(--ds-radius);
+  background: var(--ds-card); color: var(--ds-text); box-shadow: var(--ds-shadow-float);
+  font-size: var(--ds-fs-caption); line-height: 1.5;
+}
+[data-sonner-toast] [data-icon] { display: flex; flex: none; color: var(--ds-success); }
+[data-sonner-toast] [data-icon] svg { width: 16px; height: 16px; }
+[data-sonner-toast][data-type='error'] [data-icon] { color: var(--ds-danger); }
+[data-sonner-toast][data-type='warning'] [data-icon] { color: var(--ds-warn); }
+[data-sonner-toast] [data-content] { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+/* 官方 toast 给标题和说明套的是深底白字（text-ink-base），底子这里已换成白卡，字色跟着换回正文色，不然白底白字看不见 */
+[data-sonner-toast] :is([data-title], [data-description]) { color: var(--ds-text); }
+[data-sonner-toast] [data-close-button] {
+  display: grid; flex: none; place-items: center; order: 1; width: 20px; height: 20px; padding: 0;
+  border: 0; border-radius: 4px; background: transparent; color: var(--ds-muted); cursor: pointer;
+}
+[data-sonner-toast] [data-close-button]:hover { background: var(--ds-card-soft); color: var(--ds-text); }
+[data-sonner-toast] [data-close-button] svg { width: 14px; height: 14px; }
+
+/* 会议隐私模式（html[data-privacy="masked"]）：原件缩略图与附件自动模糊并禁止点击放大。 */
+html[data-privacy='masked'] [data-sensitive='media'] {
+  pointer-events: none;
+  user-select: none;
+  cursor: not-allowed;
+}
+html[data-privacy='masked'] [data-sensitive='media'] img,
+html[data-privacy='masked'] img[data-sensitive='media'] {
+  filter: blur(16px);
+  transform: scale(1.08);
+}
+html[data-privacy='masked'] button[data-sensitive='media'].original-doc,
+html[data-privacy='masked'] button[data-sensitive='media'].media-doc,
+html[data-privacy='masked'] button[data-sensitive='media'].message-evidence__file {
+  filter: blur(6px);
+}
+
+/* 表单栏位出错（全站共用，useFormGuard 挂 aria-invalid）：柔和红框、淡红底，原因用 .field-error 紧贴框下一行小红字。
+ * 只认 aria-invalid="true"，没点过保存的空栏不会先红。 */
+:is(input, select, textarea)[aria-invalid='true'],
+[data-field][aria-invalid='true']:not(input, select, textarea) :is(input:not([data-slot='trigger'] input), select, textarea, [data-slot='trigger']) {
+  border-color: var(--ds-danger) !important;
+  background-color: var(--ds-danger-bg) !important;
+}
+/* 搜索下拉（frappe-ui Combobox）整框标红，框里的小输入框保持透明，不出现框中框。 */
+[data-field][aria-invalid='true'] [data-slot='trigger'] input { background-color: transparent !important; }
+:is(input, select, textarea)[aria-invalid='true']:focus-visible { outline-color: var(--ds-danger) !important; }
+.field-error { display: block; margin-top: 2px; color: var(--ds-danger); font-size: var(--ds-fs-tag); line-height: 1.4; overflow-wrap: anywhere; }

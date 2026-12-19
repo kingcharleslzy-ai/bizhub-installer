@@ -1,0 +1,217 @@
+{
+ "doctype": "DocType",
+ "name": "Production Run",
+ "module": "BizHub ERP",
+ "custom": 0,
+ "istable": 0,
+ "is_submittable": 1,
+ "engine": "InnoDB",
+ "autoname": "format:PROD-RUN-{#####}",
+ "naming_rule": "Expression",
+ "track_changes": 1,
+ "title_field": "run_no",
+ "sort_field": "start_date",
+ "sort_order": "DESC",
+ "permissions": [
+  {
+   "role": "BizHub Ledger Writer",
+   "read": 1,
+   "report": 1,
+   "create": 1,
+   "write": 1
+  },
+  {
+   "role": "BizHub 页面写账",
+   "read": 1,
+   "report": 1,
+   "create": 1,
+   "write": 1
+  },
+  {
+   "role": "System Manager",
+   "read": 1,
+   "report": 1,
+   "create": 1,
+   "write": 1,
+   "delete": 1
+  }
+ ],
+ "field_order": [
+  "workstation",
+  "run_no",
+  "crystal_system",
+  "run_size",
+  "status",
+  "planned_stage",
+  "planned_start_date",
+  "plan_source_message",
+  "planned_lift_date",
+  "lift_plan_source_message",
+  "start_date",
+  "end_date",
+  "expected_lift_date",
+  "bizhub_forecast_attention_date",
+  "forecast_basis",
+  "crystal_batch",
+  "historical_inbound_date",
+  "historical_inbound_source",
+  "crystal_weight_g",
+  "grade",
+  "stages",
+  "remarks",
+  "bizhub_source_key"
+ ],
+ "fields": [
+  {
+   "fieldname": "workstation",
+   "label": "工作站",
+   "fieldtype": "Link",
+   "options": "Workstation",
+   "reqd": 1,
+   "in_list_view": 1,
+   "in_standard_filter": 1
+  },
+  {
+   "fieldname": "run_no",
+   "label": "轮次编号",
+   "fieldtype": "Data",
+   "reqd": 1,
+   "in_list_view": 1,
+   "in_standard_filter": 1
+  },
+  {
+   "fieldname": "crystal_system",
+   "label": "生产品类",
+   "fieldtype": "Data",
+   "reqd": 1,
+   "in_standard_filter": 1
+  },
+  {
+   "fieldname": "run_size",
+   "label": "轮次规格",
+   "fieldtype": "Select",
+   "options": "\n大\n小"
+  },
+  {
+   "fieldname": "status",
+   "label": "状态",
+   "fieldtype": "Select",
+   "options": "计划\n进行中\n已完成\n已中止\n失败\n已弃用",
+   "default": "进行中",
+   "reqd": 1,
+   "in_list_view": 1,
+   "in_standard_filter": 1
+  },
+  {
+   "fieldname": "planned_stage",
+   "label": "计划阶段",
+   "fieldtype": "Select",
+   "options": "\n开工\n完工",
+   "no_copy": 1
+  },
+  {
+   "fieldname": "planned_start_date",
+   "label": "计划开工日",
+   "fieldtype": "Date"
+  },
+  {
+   "fieldname": "plan_source_message",
+   "label": "开工计划来源消息",
+   "fieldtype": "Data",
+   "no_copy": 1
+  },
+  {
+   "fieldname": "planned_lift_date",
+   "label": "计划完工日",
+   "fieldtype": "Date",
+   "no_copy": 1
+  },
+  {
+   "fieldname": "lift_plan_source_message",
+   "label": "完工计划来源消息",
+   "fieldtype": "Data",
+   "no_copy": 1
+  },
+  {
+   "fieldname": "start_date",
+   "label": "实际开始日",
+   "fieldtype": "Date",
+   "in_standard_filter": 1
+  },
+  {
+   "fieldname": "end_date",
+   "label": "实际完成日",
+   "fieldtype": "Date"
+  },
+  {
+   "fieldname": "expected_lift_date",
+   "label": "预计完成日",
+   "fieldtype": "Date",
+   "in_standard_filter": 1
+  },
+  {
+   "fieldname": "bizhub_forecast_attention_date",
+   "label": "预计完成关注到期日",
+   "fieldtype": "Date",
+   "read_only": 1,
+   "no_copy": 1,
+   "search_index": 1
+  },
+  {
+   "fieldname": "forecast_basis",
+   "label": "预计依据",
+   "fieldtype": "Small Text"
+  },
+  {
+   "fieldname": "crystal_batch",
+   "label": "产出批次",
+   "fieldtype": "Link",
+   "options": "Batch",
+   "no_copy": 1
+  },
+  {
+   "fieldname": "historical_inbound_date",
+   "label": "历史入库日",
+   "fieldtype": "Date",
+   "no_copy": 1
+  },
+  {
+   "fieldname": "historical_inbound_source",
+   "label": "历史入库来源",
+   "fieldtype": "Data",
+   "no_copy": 1
+  },
+  {
+   "fieldname": "crystal_weight_g",
+   "label": "产出重量（克）",
+   "fieldtype": "Float",
+   "non_negative": 1
+  },
+  {
+   "fieldname": "grade",
+   "label": "等级",
+   "fieldtype": "Data"
+  },
+  {
+   "fieldname": "stages",
+   "label": "轮次阶段",
+   "fieldtype": "Table",
+   "options": "Production Run Stage"
+  },
+  {
+   "fieldname": "remarks",
+   "label": "备注",
+   "fieldtype": "Small Text"
+  },
+  {
+   "fieldname": "bizhub_source_key",
+   "label": "来源键",
+   "fieldtype": "Data",
+   "read_only": 1,
+   "reqd": 1,
+   "unique": 1,
+   "no_copy": 1,
+   "set_only_once": 1
+  }
+ ]
+}

@@ -1,0 +1,90 @@
+{
+  "activation": {
+    "disabled_error_code": "platform_module_disabled",
+    "mode": "build-time",
+    "retains_existing_data_when_disabled": true
+  },
+  "capabilities": {
+    "provides": [
+      "platform.evidence.read",
+      "platform.evidence.composition"
+    ],
+    "requires": [
+      "kernel.profile-registry"
+    ]
+  },
+  "dependencies": [
+    "kernel.profile_registry",
+    "kernel.runtime",
+    "kernel.identity"
+  ],
+  "implementation_dependencies": [],
+  "module_id": "platform.evidence",
+  "module_version": "0.1.0-rg2",
+  "ownership": {
+    "models": [],
+    "record_types": [],
+    "tables": [
+      {
+        "mode": "delegated_writer",
+        "owner_ref": "platform.evidence:existing-platform-owner",
+        "table": "business_evidence_assets"
+      },
+      {
+        "mode": "delegated_writer",
+        "owner_ref": "platform.evidence:existing-platform-owner",
+        "table": "business_evidence_documents"
+      },
+      {
+        "mode": "delegated_writer",
+        "owner_ref": "platform.evidence:existing-platform-owner",
+        "table": "sales_order_evidence_document_links"
+      }
+    ]
+  },
+  "package": {
+    "backend": "backend.modules.platform.evidence",
+    "frontend_entry": null,
+    "public_api": "backend.modules.platform.evidence.public:module_is_enabled"
+  },
+  "schema_version": "bizhub.runtime-module-manifest.v1",
+  "source": {
+    "commit": "d4588ce03b88f689dcf3d7f3027613616230414d",
+    "kind": "generic"
+  },
+  "surfaces": {
+    "actions": [],
+    "execution_entrypoints": [
+      {
+        "kind": "typed_owner_adapter",
+        "ref": "backend/modules/platform/evidence/office_archive_sync.py:run_office_archive_sync",
+        "access": "mutating",
+        "gate_required": false
+      },
+      {
+        "kind": "typed_owner_adapter",
+        "ref": "shared-frontend/src/types/business-card.ts:BusinessCardType",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "access": "read_only",
+        "gate_required": false,
+        "kind": "typed_owner_adapter",
+        "ref": "shared-frontend/src/mediaDelivery.ts:openDeliveredMediaBlob"
+      },
+      {
+        "kind": "typed_owner_adapter",
+        "ref": "backend/modules/platform/evidence/source_file_service.py:read_source_file",
+        "access": "read_only",
+        "gate_required": false
+      }
+    ],
+    "jobs": [],
+    "mcp_tools": [],
+    "migrations": [],
+    "routes": [],
+    "startup_hooks": [],
+    "ui_routes": []
+  }
+}

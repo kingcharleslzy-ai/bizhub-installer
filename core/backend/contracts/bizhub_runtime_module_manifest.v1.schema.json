@@ -1,0 +1,572 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://bizhub.example/schemas/bizhub_runtime_module_manifest.v1.schema.json",
+  "title": "BizHub runtime module manifest design contract",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "module_id", "module_version", "source", "package", "dependencies", "capabilities", "surfaces", "ownership", "activation"],
+  "$defs": {
+    "non_empty_string": {"type": "string", "minLength": 1},
+    "owner_ref": {"type": "string", "pattern": "^[A-Za-z0-9_.-]+:[A-Za-z0-9_.-]+$"},
+    "code_ref": {"type": "string", "pattern": "^[A-Za-z0-9_./-]+:[A-Za-z0-9_.-]+$"},
+    "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "route": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["surface_id", "method", "path"],
+      "properties": {
+        "surface_id": {"$ref": "#/$defs/non_empty_string"},
+        "method": {"enum": ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"]},
+        "path": {"type": "string", "pattern": "^/"},
+        "stability": {"enum": ["stable", "internal"], "description": "stable: promised to agents and outside callers, renamed or retired only through replaced_by. Omitted means internal."},
+        "replaced_by": {"type": "string", "pattern": "^/", "description": "The path that replaces this route when it is renamed or retired."},
+        "effect": {"enum": ["read", "write"], "description": "Declared read/write effect, only for a route whose effect cannot be derived (a non-GET read guarded by no management policy, e.g. POST card manifests). Omitted means derived from the router policy and method."}
+      }
+    },
+    "ui_route": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["surface_id", "path", "navigation_key", "frontend_entry"],
+      "properties": {
+        "surface_id": {"$ref": "#/$defs/non_empty_string"},
+        "path": {"type": "string", "pattern": "^/"},
+        "navigation_key": {"type": ["string", "null"]},
+        "frontend_entry": {"$ref": "#/$defs/non_empty_string"},
+        "navigation_catalog_id": {"$ref": "#/$defs/non_empty_string"}
+      }
+    },
+    "execution_entrypoint": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "ref", "access", "gate_required"],
+      "properties": {
+        "kind": {
+          "enum": [
+            "http_wrapper",
+            "http_media_wrapper",
+            "employee_http_wrapper",
+            "http_handler",
+            "worker_job",
+            "background_loop",
+            "agent_entrypoint",
+            "agent_queue_entrypoint",
+            "external_scheduler_script",
+            "canonical_service_writer",
+            "typed_owner_adapter",
+            "audit_writer",
+            "cross_module_delegated_effect",
+            "read_only_projection",
+            "repository_guard",
+            "repository_generator"
+          ]
+        },
+        "ref": {"$ref": "#/$defs/code_ref"},
+        "access": {"enum": ["read_only", "mutating"]},
+        "gate_required": {"type": "boolean"}
+      }
+    },
+    "job": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["job_id", "entrypoint"],
+      "properties": {
+        "job_id": {"$ref": "#/$defs/non_empty_string"},
+        "entrypoint": {"$ref": "#/$defs/non_empty_string"},
+        "runtime_ref": {"$ref": "#/$defs/non_empty_string"}
+      }
+    },
+    "startup_hook": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["hook_id", "factory", "profile_scope"],
+      "properties": {
+        "hook_id": {"$ref": "#/$defs/non_empty_string"},
+        "factory": {"$ref": "#/$defs/code_ref"},
+        "profile_scope": {"$ref": "#/$defs/non_empty_string"}
+      }
+    },
+    "mcp_tool": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["tool_id", "entrypoint", "read_only"],
+      "properties": {
+        "tool_id": {"$ref": "#/$defs/non_empty_string"},
+        "entrypoint": {"$ref": "#/$defs/non_empty_string"},
+        "read_only": {"type": "boolean"},
+        "agent_surfaces": {
+          "description": "MCP surfaces that expose this tool: dev = repository-bound, data = deployment-bound; a dual-surface tool lists both.",
+          "type": "array",
+          "uniqueItems": true,
+          "items": {"enum": ["dev", "data"]}
+        },
+        "live_readonly": {"description": "Exposed by the live-readonly profile (only read_only tools qualify).", "type": "boolean"},
+        "safe_fix": {"type": "boolean", "description": "false = safe-fix may never call this tool (e.g. recursion into the safe-fix or Resident AI tools)."},
+        "duty_desk": {"$ref": "#/$defs/duty_desk_tool"}
+      }
+    },
+    "duty_desk_source": {
+      "description": "Where the unattended duty desk finds this module's events. provider(registry, *, include_recent_closed, cutoff) returns {discovery_sql, live_state}: one SELECT of the standard event columns and, per event kind, the SQL expression that reads its current state from the requested row.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["provider", "event_kinds"],
+      "properties": {
+        "provider": {"$ref": "#/$defs/code_ref"},
+        "attention": {"type": "boolean", "description": "Resident attention events (skipped when discovery excludes attention)."},
+        "event_kinds": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["event_kind", "incident_scope", "incident_id", "case_priority"],
+            "properties": {
+              "event_kind": {"$ref": "#/$defs/non_empty_string"},
+              "incident_scope": {"$ref": "#/$defs/non_empty_string"},
+              "incident_id": {"enum": ["source_id", "object_id"]},
+              "source_alias": {"$ref": "#/$defs/non_empty_string"},
+              "technical": {"type": "boolean", "description": "Registered only; never delivered as a question nor executed."},
+              "closes_on_report": {"type": "boolean", "description": "A routine check (e.g. daily health): its source stays 'active' all day by construction; a duty-desk 'done' with the formal readback closes the day's occurrence instead of being rejected as still open."},
+              "triage": {"type": "boolean", "description": "A new unanswered event gets one read-only intake triage round."},
+              "case_priority": {"type": "integer", "minimum": 0, "description": "Lower wins when several events share one physical case."},
+              "review_round": {"enum": ["object_id", "event_key_tail"]},
+              "native_todo": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["scope", "status", "roles"],
+                "properties": {
+                  "scope": {"$ref": "#/$defs/non_empty_string"},
+                  "module": {"$ref": "#/$defs/non_empty_string"},
+                  "status": {"const": "Open"},
+                  "roles": {
+                    "type": "array", "minItems": 1, "uniqueItems": true,
+                    "items": {"$ref": "#/$defs/non_empty_string"}
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "duty_desk_tool": {
+      "description": "Present = the unattended duty desk may call this tool. answers = the event kinds whose recorded owner answers this tool executes, and the registered fact that opens such a case.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "answers": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["event_kind"],
+            "properties": {
+              "event_kind": {"$ref": "#/$defs/non_empty_string"},
+              "case_fact": {"$ref": "#/$defs/non_empty_string"}
+            }
+          }
+        }
+      }
+    },
+    "action": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["action_id", "record_types", "owner_ref"],
+      "properties": {
+        "action_id": {"$ref": "#/$defs/non_empty_string"},
+        "record_types": {"type": "array", "items": {"$ref": "#/$defs/non_empty_string"}, "uniqueItems": true},
+        "owner_ref": {"$ref": "#/$defs/owner_ref"},
+        "execution_enabled": {"type": "boolean"},
+        "business_fact_write_enabled": {"type": "boolean"}
+      }
+    },
+    "agent_tool": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["tool_id", "module_id", "runner_ref", "record_types", "required_args", "optional_args"],
+      "properties": {
+        "tool_id": {"$ref": "#/$defs/non_empty_string"},
+        "module_id": {"$ref": "#/$defs/non_empty_string"},
+        "runner_ref": {"$ref": "#/$defs/code_ref"},
+        "record_types": {"type": "array", "items": {"$ref": "#/$defs/non_empty_string"}, "uniqueItems": true},
+        "required_args": {"type": "array", "items": {"$ref": "#/$defs/non_empty_string"}, "uniqueItems": true},
+        "optional_args": {"type": "array", "items": {"$ref": "#/$defs/non_empty_string"}, "uniqueItems": true},
+        "title": {"$ref": "#/$defs/non_empty_string"},
+        "domain": {"$ref": "#/$defs/non_empty_string"},
+        "notes": {"type": "string"},
+        "runtime_spec_ref": {"$ref": "#/$defs/code_ref", "description": "Group agent run-for-date spec: the tool runs through the shared business-date runner."},
+        "safe_fix": {"type": "boolean", "description": "false = safe-fix may never call this tool."}
+      }
+    },
+    "migration": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["migration_id", "lineage_id", "owner_ref", "dependencies", "checksum"],
+      "properties": {
+        "migration_id": {"$ref": "#/$defs/non_empty_string"},
+        "lineage_id": {"$ref": "#/$defs/non_empty_string"},
+        "owner_ref": {"$ref": "#/$defs/owner_ref"},
+        "dependencies": {"type": "array", "items": {"$ref": "#/$defs/non_empty_string"}, "uniqueItems": true},
+        "checksum": {"$ref": "#/$defs/sha256"}
+      }
+    },
+    "record_type_owner": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["record_type", "owner_ref"],
+      "properties": {
+        "record_type": {"$ref": "#/$defs/non_empty_string"},
+        "owner_ref": {"$ref": "#/$defs/owner_ref"},
+        "canonical_writer": {"$ref": "#/$defs/code_ref"},
+        "apply_entrypoint": {"$ref": "#/$defs/code_ref"},
+        "business_write": {"$ref": "#/$defs/business_write_description"}
+      },
+      "allOf": [{"if": {"required": ["business_write"]}, "then": {"required": ["canonical_writer"]}}]
+    },
+    "business_write_description": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "domain",
+        "auto_write_enabled",
+        "allowed_auto_entrypoints",
+        "allowed_review_entrypoint",
+        "business_fact_tables"
+      ],
+      "properties": {
+        "domain": {
+          "$ref": "#/$defs/non_empty_string"
+        },
+        "auto_write_enabled": {
+          "type": "boolean"
+        },
+        "allowed_auto_entrypoints": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/code_ref"
+          },
+          "uniqueItems": true
+        },
+        "allowed_review_entrypoint": {
+          "$ref": "#/$defs/code_ref"
+        },
+        "business_fact_tables": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_]*$"
+          },
+          "minItems": 1,
+          "uniqueItems": true
+        },
+        "notes": {
+          "type": "string"
+        },
+        "order": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "auto_write_enabled": {
+                "const": true
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "allowed_auto_entrypoints": {
+                "minItems": 1
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "allowed_auto_entrypoints": {
+                "maxItems": 0
+              }
+            }
+          }
+        }
+      ]
+    },
+    "table_owner": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["table", "mode", "owner_ref"],
+      "properties": {
+        "table": {"type": "string", "pattern": "^[a-z][a-z0-9_]*$"},
+        "lineage_id": {"$ref": "#/$defs/non_empty_string"},
+        "mode": {"enum": ["read_only", "formal_writer", "delegated_writer"]},
+        "classification": {"const": "module_owned_table"},
+        "owner_ref": {"$ref": "#/$defs/owner_ref"},
+        "canonical_writer": {"$ref": "#/$defs/code_ref"}
+      }
+    },
+    "model_owner": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["model", "source_ref", "table"],
+      "properties": {
+        "model": {"type": "string", "pattern": "^[A-Z][A-Za-z0-9_]*$"},
+        "source_ref": {"$ref": "#/$defs/non_empty_string"},
+        "table": {"type": "string", "pattern": "^[a-z][a-z0-9_]*$"}
+      }
+    },
+    "delegated_business_effect": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["table", "record_type", "canonical_writer", "table_ownership_claimed"],
+      "properties": {
+        "table": {"type": "string", "pattern": "^[a-z][a-z0-9_]*$"},
+        "record_type": {"$ref": "#/$defs/non_empty_string"},
+        "canonical_writer": {"$ref": "#/$defs/code_ref"},
+        "table_ownership_claimed": {"const": false}
+      }
+    },
+    "schema_observation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["table", "classification", "runtime_access", "authority", "module_business_write_authorized"],
+      "properties": {
+        "table": {"type": "string", "pattern": "^[a-z][a-z0-9_]*$"},
+        "classification": {"enum": ["formal_business_table", "module_owned_table", "delegated_business_effect", "read_only_dependency", "derived_projection", "configuration_reference", "unresolved_writer", "audit_evidence", "derived_audit_table"]},
+        "runtime_access": {"enum": ["read_only", "read_write_audit", "read_write_business", "delegated_business_write"]},
+        "authority": {"enum": ["runtime_read_only", "write_authority_unresolved", "outside_current_module", "existing_canonical_writer"]},
+        "module_business_write_authorized": {"type": "boolean"},
+        "canonical_writer": {"$ref": "#/$defs/code_ref"},
+        "canonical_writers": {"type": "array", "items": {"$ref": "#/$defs/code_ref"}, "uniqueItems": true},
+        "record_types": {"type": "array", "items": {"$ref": "#/$defs/non_empty_string"}, "uniqueItems": true},
+        "allowed_entrypoint_modules": {"type": "array", "items": {"$ref": "#/$defs/non_empty_string"}, "uniqueItems": true},
+        "business_fact": {"type": "boolean"},
+        "historical_import_authority": {"const": "outside_current_module"}
+      }
+    },
+    "metric": {
+      "type": "object",
+      "required": ["metric_id", "label", "unit", "description", "calculation", "service", "read_apis", "tables", "fields", "source_refs"],
+      "properties": {
+        "metric_id": {"type": "string", "pattern": "^[a-z][a-z0-9_]*$"},
+        "label": {"$ref": "#/$defs/non_empty_string"},
+        "unit": {"$ref": "#/$defs/non_empty_string"},
+        "description": {"$ref": "#/$defs/non_empty_string"},
+        "calculation": {"$ref": "#/$defs/non_empty_string"},
+        "service": {"$ref": "#/$defs/code_ref"},
+        "read_apis": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/non_empty_string"}, "uniqueItems": true},
+        "tables": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/non_empty_string"}, "uniqueItems": true},
+        "fields": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/non_empty_string"}, "uniqueItems": true},
+        "source_refs": {
+          "type": "object",
+          "required": ["code_owner", "module_manifest"],
+          "properties": {"code_owner": {"$ref": "#/$defs/code_ref"}, "module_manifest": {"const": true}}
+        }
+      }
+    },
+    "agent_context": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema_version",
+        "display_name",
+        "category",
+        "summary",
+        "entities",
+        "data_sources",
+        "health_sources",
+        "attention_sources",
+        "evidence_types",
+        "evidence_refs",
+        "contracts",
+        "brainmaps",
+        "metrics",
+        "anomalies",
+        "anomaly_sources",
+        "custom_rules",
+        "productization",
+        "read_api_effects"
+      ],
+      "properties": {
+        "schema_version": {"const": "bizhub.agent-module-context.v1"},
+        "display_name": {"$ref": "#/$defs/non_empty_string"},
+        "category": {"$ref": "#/$defs/non_empty_string"},
+        "summary": {"$ref": "#/$defs/non_empty_string"},
+        "entities": {"type": "array", "items": {"$ref": "#/$defs/non_empty_string"}, "uniqueItems": true},
+        "data_sources": {"type": "array", "items": {"$ref": "#/$defs/non_empty_string"}, "uniqueItems": true},
+        "health_sources": {"type": "array", "items": {"$ref": "#/$defs/non_empty_string"}, "uniqueItems": true},
+        "attention_sources": {"type": "array", "items": {"$ref": "#/$defs/non_empty_string"}, "uniqueItems": true},
+        "evidence_types": {"type": "array", "items": {"$ref": "#/$defs/non_empty_string"}, "uniqueItems": true},
+        "evidence_refs": {"type": "array", "items": {"type": "object"}},
+        "contracts": {"type": "array", "items": {"$ref": "#/$defs/non_empty_string"}, "uniqueItems": true},
+        "brainmaps": {"type": "array", "items": {"$ref": "#/$defs/non_empty_string"}, "uniqueItems": true},
+        "metrics": {"type": "array", "items": {"type": "object"}},
+        "anomalies": {"type": "array", "items": {"type": "object"}},
+        "anomaly_sources": {"type": "array", "items": {"type": "object"}},
+        "custom_rules": {"type": "array", "items": {"$ref": "#/$defs/non_empty_string"}, "uniqueItems": true},
+        "productization": {"type": "object"},
+        "read_api_effects": {"type": "array", "items": {"type": "object"}},
+        "business_facts": {"type": "array", "items": {"$ref": "#/$defs/business_fact"}}
+      }
+    },
+    "business_fact": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["fact_id", "title", "tool", "entrypoint", "requires_modules", "params", "official_sources", "page"],
+      "description": "One registered business question this module can answer read-only. platform_query_fact lists and runs it; the director and duty desk resolve it by fact_id. entrypoint is the reader `module:function`, called as reader(db, **params) and returning the fact payload. requires_modules are the module ids it reads, its business module first (shown as the fact's module); tool is the director's name for it.",
+      "properties": {
+        "fact_id": {"type": "string", "pattern": "^[a-z][a-z0-9_]*$"},
+        "title": {"$ref": "#/$defs/non_empty_string"},
+        "tool": {"type": "string", "pattern": "^[a-z][a-z0-9_]*$"},
+        "entrypoint": {"$ref": "#/$defs/code_ref"},
+        "requires_modules": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/non_empty_string"}, "uniqueItems": true},
+        "params": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["allowed", "required", "example"],
+          "properties": {
+            "allowed": {"type": "array", "items": {"$ref": "#/$defs/non_empty_string"}, "uniqueItems": true},
+            "required": {"type": "array", "items": {"$ref": "#/$defs/non_empty_string"}, "uniqueItems": true},
+            "example": {"type": "object"}
+          }
+        },
+        "official_sources": {"type": "array", "items": {"$ref": "#/$defs/non_empty_string"}},
+        "forbidden_sources": {"type": "array", "items": {"$ref": "#/$defs/non_empty_string"}},
+        "page": {"type": ["string", "null"]},
+        "example_questions": {"type": "array", "items": {"$ref": "#/$defs/non_empty_string"}},
+        "notes": {"type": "string"}
+      }
+    },
+    "implementation_dependency": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["source_ref", "relationship", "formal_module_dependency"],
+      "properties": {
+        "source_ref": {"$ref": "#/$defs/code_ref"},
+        "relationship": {"const": "delegated_existing_writer"},
+        "formal_module_dependency": {"const": false}
+      }
+    },
+    "business_text_token_pattern": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["token_key", "prefix", "suffix", "embedded_in_free_text"],
+      "properties": {
+        "token_key": {"type": "string", "pattern": "^[a-z][a-z0-9_]*$"},
+        "prefix": {"type": "string"},
+        "suffix": {"type": "string"},
+        "embedded_in_free_text": {"type": "boolean"}
+      }
+    },
+    "business_text": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["labels", "token_patterns", "hidden_technical_prefixes"],
+      "description": "Owner-registered display text for this module's own business codes and note tokens. Build-time generators read it so the customer-neutral frontends carry no customer-specific wording; it is never a Runtime API surface.",
+      "properties": {
+        "labels": {"type": "object", "additionalProperties": {"$ref": "#/$defs/non_empty_string"}},
+        "token_patterns": {"type": "array", "items": {"$ref": "#/$defs/business_text_token_pattern"}, "uniqueItems": true},
+        "hidden_technical_prefixes": {"type": "array", "items": {"$ref": "#/$defs/non_empty_string"}, "uniqueItems": true}
+      }
+    },
+    "evidence_protocol_entry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["owner", "read_api", "tables", "fields", "access_method"],
+      "properties": {
+        "owner": {"$ref": "#/$defs/non_empty_string"},
+        "read_api": {"$ref": "#/$defs/non_empty_string"},
+        "tables": {"type": "array", "items": {"$ref": "#/$defs/non_empty_string"}, "uniqueItems": true},
+        "fields": {"type": "array", "items": {"$ref": "#/$defs/non_empty_string"}, "uniqueItems": true},
+        "access_method": {"$ref": "#/$defs/non_empty_string"}
+      }
+    },
+    "evidence_protocol": {
+      "type": "object",
+      "description": "Owner-module contributions to the kernel evidence protocol catalog: each key is an evidence type this module owns, merged over the platform-inherent catalog when the kernel resolves evidence read protocols; it is never a Runtime API surface.",
+      "additionalProperties": {"$ref": "#/$defs/evidence_protocol_entry"}
+    }
+  },
+  "properties": {
+    "name_types": {"type": "object", "additionalProperties": {"type": "object", "additionalProperties": false, "required": ["owner", "table", "key_column", "label_column", "status_column", "numeric_key", "scope_dimensions", "reference_fields", "allow_groups", "normalization", "confirmation"], "properties": {"owner": {"type": "string", "minLength": 1}, "table": {"type": "string", "pattern": "^[a-z][a-z0-9_]*$"}, "key_column": {"type": "string", "pattern": "^[a-z][a-z0-9_]*$"}, "label_column": {"type": "string", "pattern": "^[a-z][a-z0-9_]*$"}, "status_column": {"type": "string", "pattern": "^[a-z][a-z0-9_]*$"}, "numeric_key": {"type": "boolean"}, "scope_dimensions": {"type": "array", "items": {"type": "string"}, "uniqueItems": true}, "reference_fields": {"type": "array", "items": {"type": "string"}, "uniqueItems": true}, "allow_groups": {"type": "boolean"}, "normalization": {"const": "format"}, "confirmation": {"const": "owner"}, "catalog": {"enum": ["table", "provider"]}}}},
+
+    "schema_version": {"const": "bizhub.runtime-module-manifest.v1"},
+    "module_id": {"type": "string", "pattern": "^[a-z][a-z0-9]*(?:[._-][a-z0-9]+)*$"},
+    "module_version": {"$ref": "#/$defs/non_empty_string"},
+    "source": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "commit"],
+      "properties": {
+        "kind": {"enum": ["kernel", "generic", "customer-private"]},
+        "commit": {"type": "string", "pattern": "^[0-9a-f]{40}$"}
+      }
+    },
+    "package": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["backend", "public_api"],
+      "properties": {
+        "backend": {"$ref": "#/$defs/non_empty_string"},
+        "public_api": {"$ref": "#/$defs/non_empty_string"},
+        "frontend_entry": {"type": ["string", "null"]},
+        "source_paths": {"type": "array", "uniqueItems": true, "items": {"$ref": "#/$defs/non_empty_string"}}
+      }
+    },
+    "dependencies": {"type": "array", "items": {"$ref": "#/$defs/non_empty_string"}, "uniqueItems": true},
+    "capabilities": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["provides", "requires"],
+      "properties": {
+        "provides": {"type": "array", "items": {"$ref": "#/$defs/non_empty_string"}, "uniqueItems": true},
+        "requires": {"type": "array", "items": {"$ref": "#/$defs/non_empty_string"}, "uniqueItems": true}
+      }
+    },
+    "surfaces": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["routes", "ui_routes", "jobs", "mcp_tools", "actions", "migrations"],
+      "properties": {
+        "routes": {"type": "array", "items": {"$ref": "#/$defs/route"}, "uniqueItems": true},
+        "ui_routes": {"type": "array", "items": {"$ref": "#/$defs/ui_route"}, "uniqueItems": true},
+        "jobs": {"type": "array", "items": {"$ref": "#/$defs/job"}, "uniqueItems": true},
+        "startup_hooks": {"type": "array", "items": {"$ref": "#/$defs/startup_hook"}, "uniqueItems": true},
+        "execution_entrypoints": {"type": "array", "items": {"$ref": "#/$defs/execution_entrypoint"}, "uniqueItems": true},
+        "mcp_tools": {"type": "array", "items": {"$ref": "#/$defs/mcp_tool"}, "uniqueItems": true},
+        "agent_tools": {"type": "array", "items": {"$ref": "#/$defs/agent_tool"}, "uniqueItems": true},
+        "actions": {"type": "array", "items": {"$ref": "#/$defs/action"}, "uniqueItems": true},
+        "migrations": {"type": "array", "items": {"$ref": "#/$defs/migration"}, "uniqueItems": true},
+        "duty_desk_sources": {"type": "array", "items": {"$ref": "#/$defs/duty_desk_source"}, "uniqueItems": true}
+      }
+    },
+    "ownership": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["record_types", "tables"],
+      "properties": {
+        "models": {"type": "array", "items": {"$ref": "#/$defs/model_owner"}, "uniqueItems": true},
+        "record_types": {"type": "array", "items": {"$ref": "#/$defs/record_type_owner"}, "uniqueItems": true},
+        "tables": {"type": "array", "items": {"$ref": "#/$defs/table_owner"}, "uniqueItems": true},
+        "delegated_business_effects": {"type": "array", "items": {"$ref": "#/$defs/delegated_business_effect"}, "uniqueItems": true},
+        "schema_observations": {"type": "array", "items": {"$ref": "#/$defs/schema_observation"}, "uniqueItems": true}
+      }
+    },
+    "agent_context": {"$ref": "#/$defs/agent_context"},
+    "metrics": {"type": "array", "items": {"$ref": "#/$defs/metric"}},
+    "business_text": {"$ref": "#/$defs/business_text"},
+    "evidence_protocol": {"$ref": "#/$defs/evidence_protocol"},
+    "implementation_dependencies": {"type": "array", "items": {"$ref": "#/$defs/implementation_dependency"}, "uniqueItems": true},
+    "activation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["mode", "retains_existing_data_when_disabled"],
+      "properties": {
+        "mode": {"const": "build-time"},
+        "disabled_error_code": {"$ref": "#/$defs/non_empty_string"},
+        "retains_existing_data_when_disabled": {"const": true}
+      }
+    }
+  }
+}

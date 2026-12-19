@@ -1,0 +1,164 @@
+/*
+ * 库存各页（逐批、分规格、按类、盘点）共用的列表与详情样式，W43 换装。
+ * 写法与采购外加工页一致：页头一句摘要 + 一张白卡列表（一行一件、按月折叠）+ 右侧滑出详情。
+ * 颜色/字号/间距只用 tokens.css 的 --ds-* 变量。
+ */
+.inv-page {
+  display: flex;
+  min-height: 0;
+  flex-direction: column;
+  gap: var(--ds-space-3);
+}
+
+/* 结存合计那排数（共用汇总条），和下面的卡片隔开一点 */
+.inv-strip { margin-bottom: var(--ds-space-2); }
+
+/* 表格里能点的数字：点了看这个数怎么算的 */
+.inv-num-button {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.inv-num-button:hover,
+.inv-num-button:focus-visible {
+  color: var(--ds-link);
+  text-decoration: underline;
+  outline: 0;
+}
+
+/* 列表上方的筛选栏用共用 UiFilterBar；流水台账的年份框收窄到四位数 */
+.inventory-year-input { width: 6.5em; }
+
+.inv-text-button {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--ds-link);
+  font: inherit;
+  font-size: var(--ds-fs-caption);
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.inv-text-button:hover {
+  text-decoration: underline;
+}
+
+.inv-alert {
+  margin: 0;
+  padding: var(--ds-space-2) var(--ds-space-3);
+  border-radius: var(--ds-radius);
+  background: var(--ds-danger-bg);
+  color: var(--ds-danger);
+  font-size: var(--ds-fs-caption);
+}
+
+/* 表格不套框，和销售、采购各页一样（设计规矩“间距、圆角、线”：只有浮在上面的东西才给框）。 */
+.inv-card {
+  min-width: 0;
+  background: var(--ds-card);
+  overflow: hidden;
+}
+
+.inv-head,
+.inv-row {
+  display: grid;
+  align-items: center;
+  gap: var(--ds-space-3);
+}
+
+.inv-head {
+  padding: 10px calc(var(--ds-space-2) * 2) 8px;
+  border-bottom: 1px solid var(--ds-line);
+  color: var(--ds-muted);
+  font-size: var(--ds-fs-caption);
+}
+
+.inv-num {
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  white-space: nowrap;
+}
+
+.inv-empty {
+  padding: var(--ds-space-8) var(--ds-space-4);
+  color: var(--ds-muted);
+  text-align: center;
+}
+
+
+.inv-rows {
+  margin: 0;
+  padding: 0 var(--ds-space-2) var(--ds-space-2);
+  list-style: none;
+}
+
+.inv-rows li + li > .inv-row {
+  border-top: 1px solid var(--ds-line);
+}
+
+.inv-row {
+  width: 100%;
+  padding: 8px var(--ds-space-2);
+  border: 0;
+  background: transparent;
+  color: var(--ds-text);
+  font: inherit;
+  font-size: var(--ds-fs-caption);
+  text-align: left;
+  cursor: pointer;
+  transition: background var(--ds-motion-fast) var(--ds-ease-out);
+}
+
+button.inv-row:hover,
+button.inv-row:focus-visible {
+  background: var(--ds-hover);
+  outline: 0;
+}
+
+.inv-row__date {
+  color: var(--ds-muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.inv-more-rows {
+  padding: 6px var(--ds-space-2) 8px;
+  border: 0;
+  background: transparent;
+  color: var(--ds-link);
+  font: inherit;
+  font-size: var(--ds-fs-caption);
+  cursor: pointer;
+}
+
+.inventory-rough-row { grid-template-columns: 110px minmax(120px, 1fr) minmax(90px, 1fr) minmax(80px, auto); }
+.inventory-flow-row { grid-template-columns: 65px minmax(0, 1fr) auto auto; }
+.inventory-stocktake-row { grid-template-columns: 115px minmax(120px, 1fr) minmax(145px, auto) minmax(100px, auto); }
+.inventory-flow-line + .inventory-flow-line { border-top: 1px solid var(--ds-line); }
+.inventory-detail-section { padding: var(--ds-space-3) var(--ds-space-4); border-bottom: 1px solid var(--ds-line); }
+.inventory-detail-section h3 { margin: 0 0 var(--ds-space-2); font-size: var(--ds-fs-body); }
+.inventory-detail-section p { margin: var(--ds-space-1) 0; }
+.inventory-detail-section ul { list-style: none; margin: 0; padding: 0; }
+.inventory-detail-section li + li { border-top: 1px solid var(--ds-line); }
+.inventory-detail-section li { padding: var(--ds-space-2) 0; }
+.inventory-detail-line { display: flex; justify-content: space-between; align-items: baseline; gap: var(--ds-space-3); }
+.inventory-detail-line strong { white-space: nowrap; }
+.inventory-table { width: 100%; border-collapse: collapse; font-size: var(--ds-fs-caption); }
+.inventory-table th, .inventory-table td { padding: var(--ds-space-2) var(--ds-space-3); border-bottom: 1px solid var(--ds-line); text-align: left; }
+.inventory-table .inv-num { text-align: right; }
+.inventory-table th { font-weight: var(--ds-weight-medium); color: var(--ds-secondary); }
+.inventory-table-scroll { overflow-x: auto; }
+.inventory-field { display: inline-grid; gap: var(--ds-space-1); color: var(--ds-secondary); font-size: var(--ds-fs-caption); }
+.inventory-field :is(input, select, textarea) { padding: var(--ds-space-1) var(--ds-space-2); border: 1px solid var(--ds-line-strong); border-radius: var(--ds-radius); background: var(--ds-card); color: var(--ds-text); font: inherit; }
+.inventory-form { display: grid; gap: var(--ds-space-3); padding: var(--ds-space-4); }
+.inventory-row-note { display: block; color: var(--ds-muted); font-size: var(--ds-fs-caption); }
+.inv-detail-grid { display: grid; grid-template-columns: auto 1fr; gap: var(--ds-space-2) var(--ds-space-4); }
+.inv-detail-grid dd { margin: 0; }

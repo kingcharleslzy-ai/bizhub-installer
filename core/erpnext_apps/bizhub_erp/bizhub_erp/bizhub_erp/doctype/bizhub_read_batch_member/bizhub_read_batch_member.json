@@ -1,0 +1,79 @@
+{
+ "doctype": "DocType",
+ "name": "BizHub Read Batch Member",
+ "module": "BizHub ERP",
+ "engine": "InnoDB",
+ "field_order": [
+  "ordinal",
+  "source_ref",
+  "source_kind",
+  "source_id",
+  "source_sha256",
+  "coverage_status",
+  "candidate_refs_json",
+  "error_fingerprint",
+  "processed_at"
+ ],
+ "fields": [
+  {
+   "fieldname": "ordinal",
+   "label": "序号",
+   "fieldtype": "Int",
+   "reqd": 1,
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "source_ref",
+   "label": "来源",
+   "fieldtype": "Data",
+   "length": 160,
+   "reqd": 1,
+   "search_index": 1,
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "source_kind",
+   "label": "来源种类",
+   "fieldtype": "Data",
+   "reqd": 1
+  },
+  {
+   "fieldname": "source_id",
+   "label": "来源号",
+   "fieldtype": "Data",
+   "length": 160,
+   "search_index": 1
+  },
+  {
+   "fieldname": "source_sha256",
+   "label": "来源指纹",
+   "fieldtype": "Data"
+  },
+  {
+   "fieldname": "coverage_status",
+   "label": "覆盖状态",
+   "fieldtype": "Data",
+   "search_index": 1,
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "candidate_refs_json",
+   "label": "候选",
+   "fieldtype": "Long Text"
+  },
+  {
+   "fieldname": "error_fingerprint",
+   "label": "出错指纹",
+   "fieldtype": "Data"
+  },
+  {
+   "fieldname": "processed_at",
+   "label": "处理时刻",
+   "fieldtype": "Datetime"
+  }
+ ],
+ "permissions": [],
+ "track_changes": 0,
+ "istable": 1,
+ "editable_grid": 0
+}

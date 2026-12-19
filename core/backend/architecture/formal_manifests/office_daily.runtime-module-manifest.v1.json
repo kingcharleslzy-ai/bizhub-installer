@@ -1,0 +1,181 @@
+{
+  "activation": {
+    "disabled_error_code": "office_daily_module_disabled",
+    "mode": "build-time",
+    "retains_existing_data_when_disabled": true
+  },
+  "capabilities": {
+    "provides": [
+      "office_daily.read",
+      "office_daily.owner-delegation",
+      "agent.contracts.office_daily",
+      "agent.compiler_policy.office_daily",
+      "ingress.workbench.office_daily",
+      "document.catalog.office_daily"
+    ],
+    "requires": [
+      "kernel.profile-registry"
+    ]
+  },
+  "dependencies": [
+    "kernel.profile_registry",
+    "platform.agent_runtime",
+    "platform.source_ingress",
+    "platform.operations",
+    "platform.evidence",
+    "kernel.runtime"
+  ],
+  "implementation_dependencies": [
+    {
+      "formal_module_dependency": false,
+      "relationship": "delegated_existing_writer",
+      "source_ref": "backend/modules/platform/agent_runtime/trade_ledger_apply_service.py:apply_trade_ledger_result"
+    },
+    {
+      "formal_module_dependency": false,
+      "relationship": "delegated_existing_writer",
+      "source_ref": "backend/modules/office_daily/office_daily_report_service.py:apply_office_daily_report_payload"
+    }
+  ],
+  "metrics": [
+    {
+      "calculation": "取当年（不早于日报起始月）的办公室日报原图，按 business_date 分组，每月数至少有一张原图的日历天数。",
+      "description": "某月已经归档至少一张办公室日报原图的天数。",
+      "fields": [
+        "business_date",
+        "months[].reported_day_count"
+      ],
+      "label": "有日报天数",
+      "metric_id": "reported_day_count",
+      "read_apis": [
+        "/api/v2/method/frappe.desk.query_report.run?report_name=Office%20Daily%20Calendar"
+      ],
+      "service": "erpnext_apps/bizhub_erp/bizhub_erp/bizhub_erp/report/office_daily_calendar/office_daily_calendar.py:execute",
+      "source_refs": {
+        "code_owner": "backend/modules/office_daily/office_daily_report_service.py:build_office_daily_report_calendar",
+        "module_manifest": true
+      },
+      "sources": [
+        "/api/v2/method/frappe.desk.query_report.run?report_name=Office%20Daily%20Calendar"
+      ],
+      "tables": [
+        "office_daily_reports"
+      ],
+      "unit": "天"
+    },
+    {
+      "calculation": "同一取数范围内，每天的原图张数为日数，逐日相加为月数；同一天多张逐张计，不去重。",
+      "description": "办公室日报原图归档数量；同一天允许多张。",
+      "fields": [
+        "business_date",
+        "months[].report_count",
+        "months[].days[].report_count"
+      ],
+      "label": "日报原图数",
+      "metric_id": "report_count",
+      "read_apis": [
+        "/api/v2/method/frappe.desk.query_report.run?report_name=Office%20Daily%20Calendar"
+      ],
+      "service": "erpnext_apps/bizhub_erp/bizhub_erp/bizhub_erp/report/office_daily_calendar/office_daily_calendar.py:execute",
+      "source_refs": {
+        "code_owner": "backend/modules/office_daily/office_daily_report_service.py:build_office_daily_report_calendar",
+        "module_manifest": true
+      },
+      "sources": [
+        "/api/v2/method/frappe.desk.query_report.run?report_name=Office%20Daily%20Calendar"
+      ],
+      "tables": [
+        "office_daily_reports"
+      ],
+      "unit": "张"
+    }
+  ],
+  "module_id": "office_daily",
+  "module_version": "0.1.0-mcl5",
+  "ownership": {
+    "models": [],
+    "record_types": [
+      {
+        "canonical_writer": "backend/modules/platform/agent_runtime/trade_ledger_apply_service.py:apply_trade_ledger_result",
+        "owner_ref": "office_daily:existing-trade-owner",
+        "record_type": "office_daily_report",
+        "apply_entrypoint": "backend/modules/office_daily/office_daily_report_service.py:apply_office_daily_report_payload",
+        "business_write": {
+          "domain": "trade",
+          "auto_write_enabled": true,
+          "allowed_auto_entrypoints": [
+            "backend/modules/platform/agent_runtime/business_agent_semantic_coordinator.py:execute_semantic_business_agent_batch"
+          ],
+          "allowed_review_entrypoint": "backend/modules/platform/agent_runtime/business_agent_manual_review.py:apply_business_agent_review_edit",
+          "business_fact_tables": [
+            "office_daily_reports"
+          ],
+          "notes": "Archive-only office daily image; it must not become sales/logistics/procurement facts.",
+          "order": 13
+        }
+      }
+    ],
+    "tables": [
+      {
+        "mode": "delegated_writer",
+        "owner_ref": "office_daily:existing-trade-owner",
+        "table": "office_daily_reports"
+      }
+    ]
+  },
+  "package": {
+    "backend": "backend.modules.office_daily",
+    "frontend_entry": null,
+    "public_api": "backend.modules.office_daily.public:module_is_enabled",
+    "source_paths": [
+      "backend/schemas/office.py"
+    ]
+  },
+  "schema_version": "bizhub.runtime-module-manifest.v1",
+  "source": {
+    "commit": "d4588ce03b88f689dcf3d7f3027613616230414d",
+    "kind": "generic"
+  },
+  "surfaces": {
+    "actions": [],
+    "execution_entrypoints": [
+      {
+        "access": "mutating",
+        "gate_required": false,
+        "kind": "cross_module_delegated_effect",
+        "ref": "backend/modules/platform/agent_runtime/trade_ledger_apply_service.py:apply_trade_ledger_result"
+      },
+      {
+        "access": "mutating",
+        "gate_required": true,
+        "kind": "canonical_service_writer",
+        "ref": "backend/modules/office_daily/office_daily_report_service.py:apply_office_daily_report_payload"
+      },
+      {
+        "access": "read_only",
+        "gate_required": false,
+        "kind": "read_only_projection",
+        "ref": "frontend/src/erpnext/officeDaily.ts:useOfficeDailyCalendar"
+      },
+      {
+        "access": "read_only",
+        "gate_required": false,
+        "kind": "read_only_projection",
+        "ref": "frontend/src/erpnext/officeDaily.ts:useOfficeDailyDay"
+      }
+    ],
+    "jobs": [],
+    "mcp_tools": [],
+    "migrations": [],
+    "routes": [],
+    "startup_hooks": [],
+    "ui_routes": [
+      {
+        "frontend_entry": "frontend/src/views/OfficeDailyReportsView.vue",
+        "navigation_key": null,
+        "path": "/office",
+        "surface_id": "management_web"
+      }
+    ]
+  }
+}

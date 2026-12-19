@@ -1,0 +1,92 @@
+{
+  "activation": {
+    "mode": "build-time",
+    "retains_existing_data_when_disabled": true
+  },
+  "capabilities": {
+    "provides": [
+      "architecture.module-builder"
+    ],
+    "requires": [
+      "architecture.rule-governance"
+    ]
+  },
+  "dependencies": [
+    "kernel.profile_registry",
+    "kernel.rule_governance"
+  ],
+  "module_id": "kernel.module_builder",
+  "module_version": "0.3.0-artifact-builder-consolidation",
+  "ownership": {
+    "record_types": [],
+    "tables": []
+  },
+  "package": {
+    "backend": "backend.modules.module_builder",
+    "frontend_entry": null,
+    "public_api": "backend.modules.module_builder.public:module_is_enabled"
+  },
+  "schema_version": "bizhub.runtime-module-manifest.v1",
+  "source": {
+    "commit": "31fa76339d09c40c45598e65f35aaaeb42e75d41",
+    "kind": "kernel"
+  },
+  "surfaces": {
+    "actions": [],
+    "execution_entrypoints": [
+      {
+        "access": "read_only",
+        "gate_required": false,
+        "kind": "read_only_projection",
+        "ref": "backend.architecture.platform_native_manifest:load_formal_runtime_manifests"
+      },
+      {
+        "access": "read_only",
+        "gate_required": false,
+        "kind": "repository_guard",
+        "ref": "backend.architecture.module_candidate_contract:validate_module_candidate"
+      },
+      {
+        "access": "mutating",
+        "gate_required": false,
+        "kind": "repository_generator",
+        "ref": "scripts.architecture.build_cp5_common_artifact:main"
+      },
+      {
+        "access": "mutating",
+        "gate_required": false,
+        "kind": "repository_generator",
+        "ref": "scripts.architecture.build_cp5_deploy_layer:main"
+      },
+      {
+        "access": "read_only",
+        "gate_required": false,
+        "kind": "repository_generator",
+        "ref": "packaging.generate_generic_manifest:main"
+      },
+      {
+        "kind": "repository_guard",
+        "ref": "packaging/bizhub-deploy-base.allowlist.json:deploy_base_allowlist",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "repository_guard",
+        "ref": "packaging/bizhub-common.allowlist.json:common_artifact_allowlist",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "repository_guard",
+        "ref": "packaging/bizhub-frontend-generic.allowlist.json:frontend_generic_allowlist",
+        "access": "read_only",
+        "gate_required": false
+      }
+    ],
+    "jobs": [],
+    "mcp_tools": [],
+    "migrations": [],
+    "routes": [],
+    "ui_routes": []
+  }
+}

@@ -1,0 +1,22 @@
+/*
+ * 官方零件（frappe-ui）的样式入口：Tailwind 三层加官方样式表里的两条外壳规矩。
+ * 不引 frappe-ui/style.css 整份：它会再带一套 Inter 字体，和 fonts.css 里我们打包的那套重复。
+ * 官方颜色变量指到我们设计变量的那一段在 tokens.css 末尾；字形、原生控件的默认样子在 shell.css 开头，都在这一份之后加载。
+ */
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* 换深浅色那两帧不放过渡，免得整页一闪（照官方样式表） */
+.no-transition *,
+.no-transition *::before,
+.no-transition *::after {
+  transition: none !important;
+}
+
+/* 装到手机桌面的网页：iOS 26 在页面比屏幕短时把可视区算短，底部页签会离开屏幕底（照官方样式表） */
+@media (display-mode: standalone) {
+  html {
+    min-height: min(100lvh, calc(100% + env(safe-area-inset-top)));
+  }
+}

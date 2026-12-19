@@ -1,0 +1,59 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://bizhub.example/schemas/bizhub_edge_adapter_contract.v1.schema.json",
+  "title": "BizHub RG-1 edge adapter audit",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "status", "runtime_authority", "entries", "summary"],
+  "properties": {
+    "schema_version": {"const": "bizhub.rg1-edge-adapter-baseline.v1"},
+    "status": {"enum": ["ready", "incomplete_blocks_rg2"]},
+    "runtime_authority": {"const": false},
+    "entries": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "adapter_id",
+          "kind",
+          "surface",
+          "mechanism_module_id",
+          "surface_owner_module_id",
+          "owner_ref",
+          "consumers",
+          "replacement_ref",
+          "exit_condition",
+          "readback",
+          "business_rule_authority",
+          "writer_authority",
+          "status"
+        ],
+        "properties": {
+          "adapter_id": {"type": "string", "minLength": 1},
+          "kind": {"enum": ["url", "import", "payload", "cli", "legacy_marker"]},
+          "surface": {"type": "string", "minLength": 1},
+          "mechanism_module_id": {"type": ["string", "null"]},
+          "surface_owner_module_id": {"type": ["string", "null"]},
+          "owner_ref": {"type": ["string", "null"]},
+          "consumers": {"type": "array", "items": {"type": "string"}, "uniqueItems": true},
+          "replacement_ref": {"type": ["string", "null"]},
+          "exit_condition": {"type": ["string", "null"]},
+          "readback": {"type": ["string", "null"]},
+          "business_rule_authority": {"const": false},
+          "writer_authority": {"const": false},
+          "status": {"enum": ["active", "incomplete_blocks_rg2", "retired"]}
+        }
+      }
+    },
+    "summary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["adapter_count", "incomplete_count"],
+      "properties": {
+        "adapter_count": {"type": "integer", "minimum": 0},
+        "incomplete_count": {"type": "integer", "minimum": 0}
+      }
+    }
+  }
+}

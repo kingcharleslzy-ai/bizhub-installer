@@ -1,0 +1,76 @@
+{
+  "activation": {
+    "disabled_error_code": "platform_module_disabled",
+    "mode": "build-time",
+    "retains_existing_data_when_disabled": true
+  },
+  "capabilities": {
+    "provides": [
+      "platform.business_edit.read",
+      "platform.business_edit.composition"
+    ],
+    "requires": [
+      "kernel.profile-registry"
+    ]
+  },
+  "dependencies": [
+    "kernel.identity",
+    "platform.agent_runtime"
+  ],
+  "implementation_dependencies": [],
+  "metrics": [],
+  "module_id": "platform.business_edit",
+  "module_version": "0.1.0-rg2",
+  "ownership": {
+    "models": [],
+    "record_types": [],
+    "tables": [
+      {
+        "mode": "delegated_writer",
+        "owner_ref": "platform.business_edit:existing-platform-owner",
+        "table": "business_edit_overrides"
+      }
+    ]
+  },
+  "package": {
+    "backend": "backend.modules.platform.business_edit",
+    "frontend_entry": null,
+    "public_api": "backend.modules.platform.business_edit.public:module_is_enabled"
+  },
+  "schema_version": "bizhub.runtime-module-manifest.v1",
+  "source": {
+    "commit": "d4588ce03b88f689dcf3d7f3027613616230414d",
+    "kind": "generic"
+  },
+  "surfaces": {
+    "actions": [],
+    "execution_entrypoints": [],
+    "jobs": [],
+    "mcp_tools": [],
+    "migrations": [],
+    "routes": [
+      {
+        "method": "GET",
+        "path": "/api/business-edits/permissions",
+        "surface_id": "management_api"
+      },
+      {
+        "method": "GET",
+        "path": "/api/business-edits/summary",
+        "surface_id": "management_api"
+      },
+      {
+        "method": "POST",
+        "path": "/api/business-edits/apply",
+        "surface_id": "management_api"
+      },
+      {
+        "method": "POST",
+        "path": "/api/business-edits/preview",
+        "surface_id": "management_api"
+      }
+    ],
+    "startup_hooks": [],
+    "ui_routes": []
+  }
+}

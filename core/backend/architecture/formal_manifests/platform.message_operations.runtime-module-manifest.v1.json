@@ -1,0 +1,922 @@
+{
+  "activation": {
+    "disabled_error_code": "platform_module_disabled",
+    "mode": "build-time",
+    "retains_existing_data_when_disabled": true
+  },
+  "agent_context": {
+    "business_facts": [
+      {
+        "fact_id": "wechat_review_case_context",
+        "title": "审核 N 的完整上下文",
+        "tool": "wechat_review_case_context",
+        "entrypoint": "backend.modules.platform.agent_runtime.public:build_wechat_review_case_context",
+        "requires_modules": [
+          "platform.message_operations",
+          "platform.agent_attention",
+          "platform.agent_runtime",
+          "platform.evidence",
+          "platform.source_ingress"
+        ],
+        "params": {
+          "allowed": [
+            "review_id"
+          ],
+          "required": [
+            "review_id"
+          ],
+          "example": {
+            "review_id": 8168
+          }
+        },
+        "official_sources": [
+          "wechat_parse_reviews",
+          "wechat_messages",
+          "business_agent_decisions",
+          "business_agent_source_clusters",
+          "resident_ai_action_logs",
+          "source_trace_service"
+        ],
+        "forbidden_sources": [
+          "review_media_bytes",
+          "latest_pending_review_as_default"
+        ],
+        "page": "/messages/review",
+        "example_questions": [
+          "审核8168的完整上下文",
+          "REV-8168 是什么情况",
+          "审核 8168 要我判断什么"
+        ],
+        "notes": "一次返回值班台判一条审核需要的全部正式上下文：消息文本与附件引用（不返回媒体内容）、审核载荷 suggested/final 与 record_type/minimum_edit_fields/risks、所属簇与状态、同源其它审核、business_agent_decisions 历史裁决、已存在的正式记录关联、以及 REV-N 巡查问答状态。必须给出 review_id，不会退回“最近一条待审”；问句列多个审核号（审核8172和8168）时按号各查一次。"
+      },
+      {
+        "fact_id": "wechat_group_message_search",
+        "title": "微信群消息检索（按群/月份/关键词）",
+        "tool": "wechat_group_message_search",
+        "entrypoint": "backend.modules.platform.source_ingress.public:wechat_group_message_search",
+        "requires_modules": [
+          "platform.source_ingress"
+        ],
+        "params": {
+          "allowed": [
+            "group",
+            "month",
+            "keyword",
+            "page",
+            "page_size"
+          ],
+          "required": [
+            "group"
+          ],
+          "example": {
+            "group": "加工",
+            "month": "2026-08"
+          }
+        },
+        "official_sources": [
+          "wechat_messages"
+        ],
+        "page": "/messages",
+        "example_questions": [
+          "8月加工群的原始消息",
+          "销售群里提到 30042786 的消息"
+        ],
+        "notes": "过滤条件下推到 SQL WHERE 后再分页，不先截最新 N 条再匹配；content 只返回有界摘要；group 是群名子串，未命中任何真实群名时报范围错误并列出可用群名；问句里的群名怎么说由各企业自己的问法登记映射；page_size 读取前统一限制到 20。"
+      },
+      {
+        "fact_id": "wechat_message_detail",
+        "title": "指定编号微信消息的详情",
+        "tool": "wechat_message_detail",
+        "entrypoint": "backend.modules.platform.source_ingress.public:wechat_message_detail",
+        "requires_modules": [
+          "platform.source_ingress"
+        ],
+        "params": {
+          "allowed": [
+            "message_id",
+            "group",
+            "month"
+          ],
+          "required": [
+            "message_id"
+          ],
+          "example": {
+            "message_id": 19193
+          }
+        },
+        "official_sources": [
+          "wechat_messages"
+        ],
+        "page": "/messages",
+        "example_questions": [
+          "消息19193",
+          "消息 19193 说了什么"
+        ],
+        "notes": "按消息编号精确定位；编号取自“消息/微信”字样后的数字，与邮件编号互不串用。问句带群名或月份时一并传入并在读取时核对，ID 与群/月份矛盾会显式报错而不是换一条消息回答。"
+      }
+    ],
+    "anomalies": [
+      {
+        "anomaly_id": "message_review_backlog",
+        "business_impact": "May affect module-level attention, dashboard warning, or manual follow-up until formal readback closes it.",
+        "close_rule": "任务状态 projection 回读闭合",
+        "current_lookup": {
+          "live_fetch_required": false,
+          "mode": "reuse_existing_source",
+          "read_api": "/api/message-platform/summary",
+          "source": "message_platform_tasks"
+        },
+        "evidence_refs": [
+          "message_platform:task",
+          "message_platform:business_record"
+        ],
+        "handling_entrypoint": "/api/message-platform/summary",
+        "label": "消息待处理堆积",
+        "read_api": "/api/message-platform/summary",
+        "severity": "watch",
+        "source": "message_platform_tasks"
+      }
+    ],
+    "anomaly_sources": [
+      {
+        "anomaly_id": "message_review_backlog",
+        "attention_sources": [
+          "resident_ai_action_logs",
+          "message_platform_tasks",
+          "ERPNext ToDo"
+        ],
+        "business_impact": "May affect module-level attention, dashboard warning, or manual follow-up until formal readback closes it.",
+        "evidence_refs": [
+          "message_platform:task",
+          "message_platform:business_record"
+        ],
+        "handling_entrypoint": "/api/message-platform/summary",
+        "read_api": "/api/message-platform/summary",
+        "rule_origin": "existing_module_source",
+        "severity": "watch",
+        "source": "message_platform_tasks"
+      }
+    ],
+    "attention_sources": [
+      "resident_ai_action_logs",
+      "message_platform_tasks",
+      "ERPNext ToDo"
+    ],
+    "brainmaps": [
+      "公司数据库脑图/maps/70-wechat.md"
+    ],
+    "category": "platform",
+    "contracts": [
+      "docs/current-contracts/message-platform.md"
+    ],
+    "custom_rules": [
+      "GET 只能读取当前数据库快照，不能触发邮件渠道 report import。",
+      "消息渠道和邮件渠道邮件详情优先读取 canonical projection。"
+    ],
+    "data_sources": [
+      "resident_ai_action_logs",
+      "resident_ai_feedback",
+      "wechat_messages",
+      "mail_workbench_messages",
+      "agent_consumer_status_projection.v1"
+    ],
+    "display_name": "AI 巡查与消息审核",
+    "entities": [
+      "message_task",
+      "wechat_message",
+      "mail_message",
+      "canonical_projection"
+    ],
+    "evidence_refs": [
+      {
+        "access_method": "formal read API or ERPNext readonly read tools (erpnext MCP)",
+        "description": "统一消息任务 projection。",
+        "evidence_type": "business_record",
+        "fields": [
+          "id",
+          "business_date",
+          "status",
+          "source_message_id"
+        ],
+        "legacy_type": "canonical_record",
+        "locator": {
+          "kind": "api",
+          "value": "/api/message-platform/summary"
+        },
+        "not_found": {
+          "next_steps": [
+            "Confirm the module_id and evidence ref/type.",
+            "Use the listed formal API with auth, or the erpnext MCP read tools (list_documents/get_document) for the current ERPNext record.",
+            "Check the module contract before treating missing evidence as a business fact."
+          ],
+          "reason": "No live evidence was fetched by this tool; use the listed owner/API/table to read current evidence."
+        },
+        "owner": "module owner / existing backend read API",
+        "read_api": "module read_api",
+        "ref": "message_platform:task",
+        "schema_version": "module_evidence_ref.v1",
+        "source": "/api/message-platform/summary",
+        "tables": [],
+        "type": "business_record"
+      },
+      {
+        "access_method": "read-only health API/script output",
+        "description": "AI 巡查与消息审核 health / attention source pointer.",
+        "evidence_type": "health_snapshot",
+        "fields": [
+          "overall_status",
+          "alerts_json",
+          "checks_json",
+          "module_digest_json",
+          "generated_at"
+        ],
+        "legacy_type": null,
+        "locator": {
+          "kind": "table_or_artifact",
+          "value": "message_platform.summary"
+        },
+        "not_found": {
+          "next_steps": [
+            "Confirm the module_id and evidence ref/type.",
+            "Use the listed formal API with auth, or the erpnext MCP read tools (list_documents/get_document) for the current ERPNext record.",
+            "Check the module contract before treating missing evidence as a business fact."
+          ],
+          "reason": "No live evidence was fetched by this tool; use the listed owner/API/table to read current evidence."
+        },
+        "owner": "backend/modules/platform/operations/ops_health_contract.py",
+        "read_api": "/api/ops/external-sync/status or scripts/check_tencent_live_runtime_health.py --json",
+        "ref": "message_platform:health_snapshot",
+        "schema_version": "module_evidence_ref.v1",
+        "source": "message_platform.summary",
+        "tables": [],
+        "type": "health_snapshot"
+      }
+    ],
+    "evidence_types": [
+      "business_record",
+      "health_snapshot",
+      "mail_message",
+      "runner_artifact",
+      "wechat_message"
+    ],
+    "health_sources": [
+      "message_platform.summary",
+      "supervisor.wechat_health_coverage"
+    ],
+    "metrics": [
+      {
+        "calculation": "Count unified WeChat/mail pending and notice tasks from canonical message-platform projection.",
+        "description": "消息渠道 / 邮件统一待处理数量。",
+        "fields": [
+          "parse_status",
+          "review_status",
+          "status",
+          "channel"
+        ],
+        "label": "待处理消息",
+        "metric_id": "message_pending_count",
+        "read_apis": [
+          "/api/message-platform/summary"
+        ],
+        "service": "backend/modules/platform/message_operations/message_platform_service.py:get_message_platform_summary",
+        "source_refs": {
+          "code_owner": "backend/modules/platform/message_operations/message_platform_service.py:get_message_platform_summary",
+          "module_manifest": true
+        },
+        "sources": [
+          "/api/message-platform/summary"
+        ],
+        "tables": [
+          "wechat_messages",
+          "wechat_parse_reviews",
+          "mail_messages",
+          "mail_review_decisions"
+        ],
+        "unit": "条"
+      },
+      {
+        "calculation": "Summarize channel health from existing message-platform status and sync health blocks.",
+        "description": "消息渠道和邮件入口健康摘要。",
+        "fields": [
+          "failed_count",
+          "latest_message_at",
+          "raw_mail_sync",
+          "fact_report_sync"
+        ],
+        "label": "渠道健康",
+        "metric_id": "message_channel_health",
+        "read_apis": [
+          "/api/message-platform/summary"
+        ],
+        "service": "backend/modules/platform/message_operations/message_platform_service.py:get_message_platform_summary",
+        "source_refs": {
+          "code_owner": "backend/modules/platform/message_operations/message_platform_service.py:get_message_platform_summary",
+          "module_manifest": true
+        },
+        "sources": [
+          "/api/message-platform/summary"
+        ],
+        "tables": [
+          "wechat_messages",
+          "wechat_ui_failures",
+          "mail_messages"
+        ],
+        "unit": "status"
+      },
+      {
+        "calculation": "工作台列表 total = 指定群内、可见（非隐藏、非确认回执、且为事件包代表消息）并满足所选工作台状态谓词（默认 pending）的微信消息条数；状态谓词与群级汇总共用 workbench_status_condition，口径一致。",
+        "description": "微信消息工作台数量。",
+        "fields": [
+          "total",
+          "group_name",
+          "parse_status",
+          "review_status",
+          "payload_json.workbench_visibility.state",
+          "payload_json.event_package.canonical_source_id"
+        ],
+        "label": "消息数量",
+        "metric_id": "message_count",
+        "read_apis": [
+          "/api/v2/document/Communication",
+          "/api/wechat/messages/{message_id}/image",
+          "/api/wechat/growth-image-agent/run-date",
+          "/api/wechat/growth-image-agent/sources/requeue",
+          "/api/wechat/processing-chain-agent/run-date",
+          "/api/wechat/processing-chain-agent/sources/requeue",
+          "/api/wechat/trade-ledger-agent/run-date",
+          "/api/wechat/trade-ledger-agent/sources/requeue",
+          "/api/v2/document/ToDo",
+          "/api/message-platform/summary",
+          "/api/wechat/source-corrections/preview",
+          "/api/wechat/source-corrections/apply"
+        ],
+        "service": "backend/modules/platform/source_ingress/wechat_workbench_service.py:count_workbench_messages_by_group",
+        "source_refs": {
+          "code_owner": "backend/modules/platform/source_ingress/wechat_workbench_service.py:count_workbench_messages_by_group",
+          "module_manifest": true
+        },
+        "sources": [
+          "/api/v2/document/Communication",
+          "/api/wechat/messages/{message_id}/image",
+          "/api/wechat/growth-image-agent/run-date",
+          "/api/wechat/growth-image-agent/sources/requeue",
+          "/api/wechat/processing-chain-agent/run-date",
+          "/api/wechat/processing-chain-agent/sources/requeue",
+          "/api/wechat/trade-ledger-agent/run-date",
+          "/api/wechat/trade-ledger-agent/sources/requeue",
+          "/api/v2/document/ToDo",
+          "/api/message-platform/summary",
+          "/api/wechat/source-corrections/preview",
+          "/api/wechat/source-corrections/apply"
+        ],
+        "tables": [
+          "wechat_messages",
+          "wechat_parse_reviews",
+          "business_message_presentations"
+        ],
+        "unit": "条"
+      },
+      {
+        "calculation": "wechat_parse_reviews 表中 review_status=pending 的行数，直接计数；按 suggested_type 分桶的 buckets 只是同一批行的分布。",
+        "description": "微信解析 Review 里状态仍为待审的条数。",
+        "fields": [
+          "pending_total",
+          "review_status",
+          "buckets.count"
+        ],
+        "label": "待审数量",
+        "metric_id": "pending_review_count",
+        "read_apis": [
+          "/api/message-platform/summary"
+        ],
+        "service": "backend/routers/wechat.py:review_summary",
+        "source_refs": {
+          "code_owner": "backend/routers/wechat.py:review_summary",
+          "module_manifest": true
+        },
+        "sources": [
+          "/api/message-platform/summary"
+        ],
+        "tables": [
+          "wechat_parse_reviews"
+        ],
+        "unit": "条"
+      }
+    ],
+    "productization": {
+      "bizhub_specific_rules": [],
+      "foundation_capabilities": [
+        "AI 巡查",
+        "精确案件回答",
+        "受保护的手动结案",
+        "多渠道任务统一入口",
+        "状态投影",
+        "证据入口"
+      ],
+      "plugin_shape": "消息工作台模块"
+    },
+    "read_api_effects": [
+      {
+        "api": "/api/message-platform/summary",
+        "method": "GET",
+        "effect": "pure_read",
+        "reason": "Shares the existing message attention projection without workspace health details.",
+        "strict_live_readonly_allowed": true,
+        "writes": []
+      },
+      {
+        "api": "/api/message-platform/summary",
+        "method": "GET",
+        "effect": "pure_read",
+        "reason": "Audited 2026-10-31 against the route code: the GET path reaches no commit, report import or snapshot rebuild.",
+        "strict_live_readonly_allowed": true,
+        "writes": []
+      },
+      {
+        "api": "/api/message-platform/summary",
+        "method": "GET",
+        "effect": "pure_read",
+        "reason": "Audited 2026-10-31 against the route code: the GET path reaches no commit, report import or snapshot rebuild.",
+        "strict_live_readonly_allowed": true,
+        "writes": []
+      }
+    ],
+    "schema_version": "bizhub.agent-module-context.v1",
+    "summary": "AI 巡查案件首页、精确回答、受保护的手动结案，以及消息渠道和邮件审核二级工作台。"
+  },
+  "capabilities": {
+    "provides": [
+      "platform.message_operations.read",
+      "platform.message_operations.composition",
+      "attention.ai_patrol.platform.message_operations",
+      "notification.push_switch.platform.message_operations",
+      "business.edit_datasets.platform.message_operations",
+      "attention.policy.platform.message_operations"
+    ],
+    "requires": [
+      "kernel.profile-registry"
+    ]
+  },
+  "dependencies": [
+    "kernel.runtime",
+    "platform.agent_attention",
+    "platform.agent_runtime",
+    "platform.evidence",
+    "platform.notification",
+    "platform.source_ingress",
+    "platform.workflow"
+  ],
+  "implementation_dependencies": [],
+  "module_id": "platform.message_operations",
+  "module_version": "0.1.0-rg2",
+  "ownership": {
+    "models": [],
+    "record_types": [],
+    "tables": [
+      {
+        "mode": "delegated_writer",
+        "owner_ref": "platform.message_operations:existing-platform-owner",
+        "table": "business_message_presentations"
+      }
+    ]
+  },
+  "package": {
+    "backend": "backend.modules.platform.message_operations",
+    "frontend_entry": "frontend/src/views/CompanyOperationsView.vue",
+    "public_api": "backend.modules.platform.message_operations.public:module_is_enabled"
+  },
+  "schema_version": "bizhub.runtime-module-manifest.v1",
+  "source": {
+    "commit": "d4588ce03b88f689dcf3d7f3027613616230414d",
+    "kind": "generic"
+  },
+  "surfaces": {
+    "actions": [
+      {
+        "action_id": "message_platform:collect_evidence",
+        "business_fact_write_enabled": false,
+        "execution_enabled": false,
+        "owner_ref": "platform.message_operations:existing-platform-owner",
+        "record_types": []
+      },
+      {
+        "action_id": "message_platform:read_context",
+        "business_fact_write_enabled": false,
+        "execution_enabled": false,
+        "owner_ref": "platform.message_operations:existing-platform-owner",
+        "record_types": []
+      },
+      {
+        "action_id": "message_platform:record_attention",
+        "business_fact_write_enabled": false,
+        "execution_enabled": false,
+        "owner_ref": "platform.message_operations:existing-platform-owner",
+        "record_types": []
+      }
+    ],
+    "execution_entrypoints": [
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/views/CompanyOperationsView.vue:CompanyOperationsView",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/components/company-activity/ActivityDetail.vue:ActivityDetail",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/erpnext/companyActivity.ts:useDayActivity",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/erpnext/messages.ts:useMessagePage",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/components/intake/FileDrop.vue:FileDrop",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/components/opening/BatchFiles.vue:BatchFiles",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/components/opening/ExpenseClaim.vue:ExpenseClaim",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/components/opening/OpeningImport.vue:OpeningImport",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/components/opening/StatementImport.vue:StatementImport",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/components/opening/TaxIntake.vue:TaxIntake",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/components/opening/TaxMatch.vue:TaxMatch",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/components/opening/review.ts:useReview",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/erpnext/opening.ts:useOpeningProgress",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/erpnext/directIntake.ts:useDirectIntake",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/components/intake/DirectIntakePanel.vue:DirectIntakePanel",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/erpnext/bossFigures.ts:useBossFigures",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/views/BossHomeView.vue:BossHomeView",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/components/boss/BossFigures.vue:BossFigures",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/components/boss/FundsActionPanel.vue:FundsActionPanel",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/components/mobile/MobileBossFigures.vue:MobileBossFigures",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/components/intake/MovementConfirm.vue:MovementConfirm",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/erpnext/sayings.ts:toEvent",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/components/company-operations/NotificationSwitchPanel.vue:NotificationSwitchPanel",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/composables/messages/mailFormat.ts:mailStatusText",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "backend/modules/platform/source_ingress/wechat_workbench_service.py:workbench_evidence_messages_for_review",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "external_scheduler_script",
+        "ref": "scripts/rebuild_business_message_presentations.py:main",
+        "access": "mutating",
+        "gate_required": true
+      },
+      {
+        "kind": "external_scheduler_script",
+        "ref": "scripts/ops/restate_message_status.sh:main",
+        "access": "mutating",
+        "gate_required": true
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/components/wechat-workbench/workbenchUtils.ts:REVIEW_TYPE_LABELS",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "typed_owner_adapter",
+        "ref": "backend/schemas/message_platform.py:WorkItemActionIn",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "access": "read_only",
+        "gate_required": false,
+        "kind": "read_only_projection",
+        "ref": "frontend/src/components/wechat-workbench/reviewCaseExplanation.ts:reviewCaseExplanation"
+      },
+      {
+        "access": "read_only",
+        "gate_required": false,
+        "kind": "read_only_projection",
+        "ref": "frontend/src/components/wechat-workbench/reviewCaseExplanation.ts:reviewCaseRisks"
+      },
+      {
+        "access": "read_only",
+        "gate_required": false,
+        "kind": "read_only_projection",
+        "ref": "frontend/src/components/wechat-workbench/reviewCaseExplanation.ts:reviewCaseAuditNotes"
+      }
+    ],
+    "jobs": [],
+    "mcp_tools": [
+      {
+        "tool_id": "duty_board",
+        "entrypoint": "backend.modules.platform.message_operations.public:registered_tool_ids",
+        "read_only": false,
+        "agent_surfaces": [
+          "data"
+        ],
+        "duty_desk": {}
+      }
+    ],
+    "migrations": [],
+    "routes": [
+      {
+        "method": "POST",
+        "path": "/api/message-platform/submissions",
+        "surface_id": "management_api"
+      },
+      {
+        "method": "POST",
+        "path": "/api/message-platform/submissions/{request_id}/recall",
+        "surface_id": "management_api"
+      },
+      {
+        "method": "GET",
+        "path": "/api/message-platform/submissions/{receipt}",
+        "surface_id": "management_api"
+      },
+      {
+        "method": "POST",
+        "path": "/api/message-platform/fulfillment/preview",
+        "surface_id": "management_api"
+      },
+      {
+        "method": "POST",
+        "path": "/api/message-platform/fulfillment/apply",
+        "surface_id": "management_api"
+      },
+      {
+        "method": "GET",
+        "path": "/api/message-platform/stock/{report}",
+        "surface_id": "management_api"
+      },
+      {
+        "method": "GET",
+        "path": "/api/message-platform/figures",
+        "surface_id": "management_api"
+      },
+      {
+        "method": "GET",
+        "path": "/api/message-platform/figures/documents",
+        "surface_id": "management_api"
+      },
+      {
+        "method": "GET",
+        "path": "/api/message-platform/figures/{figure}/lines",
+        "surface_id": "management_api"
+      },
+      {
+        "method": "POST",
+        "path": "/api/message-platform/funds/fee/preview",
+        "surface_id": "management_api"
+      },
+      {
+        "method": "POST",
+        "path": "/api/message-platform/funds/fee/apply",
+        "surface_id": "management_api"
+      },
+      {
+        "method": "POST",
+        "path": "/api/message-platform/funds/transfer/preview",
+        "surface_id": "management_api"
+      },
+      {
+        "method": "POST",
+        "path": "/api/message-platform/funds/transfer/apply",
+        "surface_id": "management_api"
+      },
+      {
+        "method": "POST",
+        "path": "/api/message-platform/einvoice/preview",
+        "surface_id": "management_api"
+      },
+      {
+        "method": "POST",
+        "path": "/api/message-platform/einvoice/attach/preview",
+        "surface_id": "management_api"
+      },
+      {
+        "method": "POST",
+        "path": "/api/message-platform/einvoice/attach/apply",
+        "surface_id": "management_api"
+      },
+      {
+        "method": "GET",
+        "path": "/api/message-platform/einvoice/match",
+        "surface_id": "management_api"
+      },
+      {
+        "method": "POST",
+        "path": "/api/message-platform/funds/statement/preview",
+        "surface_id": "management_api"
+      },
+      {
+        "method": "POST",
+        "path": "/api/message-platform/funds/statement/apply",
+        "surface_id": "management_api"
+      },
+      {
+        "method": "POST",
+        "path": "/api/message-platform/funds/receipt-claim",
+        "surface_id": "management_api"
+      },
+      {
+        "method": "GET",
+        "path": "/api/message-platform/opening/progress",
+        "surface_id": "management_api"
+      },
+      {
+        "method": "GET",
+        "path": "/api/message-platform/opening/{kind}/template",
+        "surface_id": "management_api"
+      },
+      {
+        "method": "POST",
+        "path": "/api/message-platform/opening/{kind}/preview",
+        "surface_id": "management_api"
+      },
+      {
+        "method": "POST",
+        "path": "/api/message-platform/opening/{kind}/apply",
+        "surface_id": "management_api"
+      },
+      {
+        "method": "POST",
+        "path": "/api/message-platform/expense/preview",
+        "surface_id": "management_api"
+      },
+      {
+        "method": "POST",
+        "path": "/api/message-platform/expense/apply",
+        "surface_id": "management_api"
+      },
+      {
+        "method": "GET",
+        "path": "/api/message-platform/notification-switches",
+        "surface_id": "management_api"
+      },
+      {
+        "method": "GET",
+        "stability": "stable",
+        "path": "/api/message-platform/summary",
+        "surface_id": "management_api"
+      },
+      {
+        "method": "POST",
+        "path": "/api/message-platform/work-items/actions/preview",
+        "surface_id": "management_api"
+      },
+      {
+        "method": "POST",
+        "path": "/api/message-platform/work-items/actions/apply",
+        "surface_id": "management_api"
+      },
+      {
+        "method": "POST",
+        "path": "/api/message-platform/notification-switches",
+        "surface_id": "management_api"
+      }
+    ],
+    "startup_hooks": [],
+    "ui_routes": [
+      {
+        "frontend_entry": "frontend/src/views/BossHomeView.vue",
+        "navigation_key": null,
+        "path": "/home",
+        "surface_id": "management_web"
+      },
+      {
+        "frontend_entry": "frontend/src/views/OpeningView.vue",
+        "navigation_key": null,
+        "path": "/opening",
+        "surface_id": "management_web"
+      },
+      {
+        "frontend_entry": "frontend/src/views/CompanyOperationsView.vue",
+        "navigation_key": null,
+        "path": "/messages",
+        "surface_id": "management_web"
+      },
+      {
+        "frontend_entry": "frontend/src/views/MessagesView.vue",
+        "navigation_key": null,
+        "path": "/messages/inbox",
+        "surface_id": "management_web"
+      },
+      {
+        "frontend_entry": "frontend/src/views/CompanyOperationsView.vue",
+        "navigation_key": null,
+        "path": "/messages/review",
+        "surface_id": "management_web"
+      },
+      {
+        "frontend_entry": "frontend/src/views/CompanyOperationsView.vue",
+        "navigation_key": null,
+        "path": "/ops/master-data",
+        "surface_id": "management_web"
+      }
+    ]
+  }
+}

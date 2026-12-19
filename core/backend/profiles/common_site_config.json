@@ -1,0 +1,19 @@
+{
+  "_comment": "Shared deployment values for every site (Frappe common_site_config.json); a site's <profile>.site_config.json overrides them and environment variables override both. Keys are backend.config.Settings field names. See backend/kernel/runtime/site_config.py.",
+  "live_target_label": "正式后台",
+  "systemd_runtime_profile_id": "generic",
+  "deepseek_base_url": "https://api.deepseek.com/v1",
+  "dashscope_base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+  "kimi_code_base_url": "https://api.kimi.com/coding/v1",
+  "growth_image_agent_cliproxy_base_url": "http://127.0.0.1:8317/v1",
+  "processing_chain_agent_cliproxy_base_url": "http://127.0.0.1:8317/v1",
+  "supervisor_cliproxy_base_url": "http://127.0.0.1:8317/v1",
+  "supervisor_cliproxy_release_url": "https://github.com/router-for-me/CLIProxyAPI/releases/download/v6.9.30/CLIProxyAPI_6.9.30_windows_amd64.zip",
+  "trade_ledger_agent_cliproxy_base_url": "http://127.0.0.1:8317/v1",
+  "clawbot_ilink_base_url": "https://ilinkai.weixin.qq.com",
+  "clawbot_ilink_cdn_base_url": "https://novac2c.cdn.weixin.qq.com/c2c",
+  "worktool_bridge_url": "http://127.0.0.1:9317",
+  "tavily_search_url": "https://api.tavily.com/search",
+  "tavily_extract_url": "https://api.tavily.com/extract",
+  "open_meteo_forecast_url": "https://api.open-meteo.com/v1/forecast"
+}
