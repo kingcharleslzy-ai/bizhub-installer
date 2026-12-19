@@ -1340,7 +1340,7 @@ def smoke_test_custom_pack(spec: dict[str, object]) -> dict[str, object]:
                     "company_name": company, "company_abbr": "STC",
                     "chart_of_accounts": "Standard" if "Standard" in charts else charts[0],
                     "fy_start_date": "2026-01-01", "fy_end_date": "2026-12-31",
-                    "full_name": "Smoke Admin", "email": "smoke-admin@example.invalid",
+                    "full_name": "Smoke Admin", "email": "smoke-admin@example.com",
                     "password": admin_password, "setup_demo": 0,
                 }))
             for role_name, desk_access in (("BizHub 所有者", 1), ("BizHub 只读查询", 1), ("BizHub 只读查看", 0)):
@@ -1418,7 +1418,8 @@ def smoke_test_custom_pack(spec: dict[str, object]) -> dict[str, object]:
         report_names: set[str] = set()
         routes: set[str] = set()
         if require_pack:
-            smoke_user = "smoke-manager@example.invalid"
+            # Frappe 16.67 起普通账号不许用保留的 .invalid 邮箱，改用文档专用的 example.com（只在一次性烟测站里）。
+            smoke_user = "smoke-manager@example.com"
             wanted_roles = [r for r in ("Purchase Manager", "Purchase User", "Stock Manager", "Stock User",
                                         "Sales Manager", "Accounts Manager", "BizHub 只读查询", "BizHub 所有者")
                             if frappe.db.exists("Role", r)]
