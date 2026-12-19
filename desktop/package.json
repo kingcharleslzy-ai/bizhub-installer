@@ -5,7 +5,7 @@
   "description": "Customer-neutral BizHub desktop shell",
   "main": "electron/main.cjs",
   "author": "kingcharleslzy-ai",
-  "license": "SEE LICENSE IN ../LICENSE",
+  "license": "AGPL-3.0-or-later",
   "private": true,
   "scripts": {
     "audit:runtime": "npm audit --omit=dev --audit-level=high",

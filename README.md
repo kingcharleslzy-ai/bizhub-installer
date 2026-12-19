@@ -137,19 +137,19 @@ immutable public container images; the target never builds frontend code.
 
 ## 许可 / Licensing
 
-**现在**：本仓按目录分别授权，如实以 [LICENSE](LICENSE) 为准——
-引导、AI 助手集成、插件和安装清单路径（`plugins/bizhub-core`、`install`、`AGENTS.md` 等）用
-[MIT](LICENSES/MIT.txt)；`deploy`、`bizhubctl` 用源码可见的
-[BizHub Core 私有部署许可](LICENSES/BIZHUB-CORE-PRIVATE-DEPLOYMENT.txt)（允许企业内部部署和修改，
-不允许再分发、转售或提供托管服务）；`docs/generic-bos-kit/bos-design` 保留其自带的 MIT 许可。
+本仓已正式开源，按目录分别授权，以 [LICENSE](LICENSE) 为准：
 
-**已定的开源方向（尚未生效）**：所有者已拍板走真开源路线，随“第五期 干净源码导出”正式切换——
-自写的后端、前端、桌面壳和手机壳改用 AGPL-3.0，并另行提供商业授权；在同一进程内调用 ERPNext 的账本扩展包按
-GPL-3.0（ERPNext 本身是 GPL-3.0）。切换前以上方现行许可为准，本说明不改变任何现有文件的授权。
+- **主体与文档**（`bizhubctl`、`deploy`、`desktop`、`mobile`、`scripts`、`tests`、`.github`、`docs` 等）：
+  [AGPL-3.0-or-later](LICENSES/AGPL-3.0-or-later.txt)，另可向维护者取得[商业授权](COMMERCIAL.md)。
+- **安装清单、插件说明与样例**（`install`、`plugins/bizhub-core`、`examples`、`AGENTS.md` 等）：
+  [MIT](LICENSES/MIT.txt)，方便直接参考、集成和修改。
+- **账本扩展包**（后续导出）：[GPL-3.0-or-later](LICENSES/GPL-3.0-or-later.txt)，与 ERPNext 一致。
+- **第三方组件**保留原许可，清单见 [NOTICE](NOTICE)。
 
-**Now**: file- and directory-scoped licenses as stated in [LICENSE](LICENSE) — MIT for the
-bootstrap, Agent integration, plugin and install paths; the source-available BizHub Core
-Private Deployment License for `deploy` and `bizhubctl`. **Planned (not yet in effect)**:
-with the phase-5 clean source export, self-written backend, frontend, desktop and mobile
-shells move to AGPL-3.0 plus a commercial license, and the in-process ERPNext extension
-package to GPL-3.0. Until then the current licenses above apply.
+想参与贡献，先读 [CONTRIBUTING.md](CONTRIBUTING.md)：提交合并请求即同意其中写明的授权条款（含允许维护者另行商业授权）。
+
+**English**: per-directory licenses as stated in [LICENSE](LICENSE) — AGPL-3.0-or-later for the
+main body and documentation, with an optional [commercial license](COMMERCIAL.md); MIT for the
+install manifests, plugin guidance and samples; GPL-3.0-or-later for the ERPNext ledger extension
+package (exported later); third-party components keep their original licenses (see [NOTICE](NOTICE)).
+Contributions are accepted under the terms in [CONTRIBUTING.md](CONTRIBUTING.md).

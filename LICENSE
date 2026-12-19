@@ -1,10 +1,56 @@
-BizHub uses file- and directory-scoped licenses.
+必知 · BizHub BOS — 许可说明 / License map
 
-- `plugins/bizhub-core`, `install`, `AGENTS.md`, and
-  `docs/customer-skill-extension.md` are licensed under `LICENSES/MIT.txt`.
-- `app`, `deploy`, and `bizhubctl` are licensed under
-  `LICENSES/BIZHUB-CORE-PRIVATE-DEPLOYMENT.txt`.
-- Tests and documentation that exclusively describe one of those components
-  follow that component's license.
+Copyright (C) 2026 kingcharleslzy-ai and BizHub BOS contributors
 
+本仓按目录分别授权。下表没有单独列出的文件，一律按第 1 条授权。
+This repository is licensed per directory. Any file not listed under
+items 2-4 below is covered by item 1.
+
+1. 主体与文档 / Main body and documentation — AGPL-3.0-or-later
+   (full text: LICENSES/AGPL-3.0-or-later.txt), with an optional
+   commercial license (see COMMERCIAL.md).
+
+   Covers, among others: `bizhubctl`, `deploy/`, `app/`, `desktop/`,
+   `mobile/`, `scripts/`, `tests/`, `.github/`, `docs/`, and the
+   repository-root documents (`README.md`, `CHANGELOG.md`, `SECURITY.md`,
+   `CONTRIBUTING.md`, `COMMERCIAL.md`, `llms.txt`).
+
+   This program is free software: you can redistribute it and/or modify it
+   under the terms of the GNU Affero General Public License as published by
+   the Free Software Foundation, either version 3 of the License, or (at
+   your option) any later version.
+
+   This program is distributed in the hope that it will be useful, but
+   WITHOUT ANY WARRANTY; without even the implied warranty of
+   MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU Affero
+   General Public License for more details.
+
+2. 安装清单、插件说明与样例 / Install manifests, plugin guidance and
+   samples — MIT (full text: LICENSES/MIT.txt)
+
+   - `install/`
+   - `plugins/bizhub-core/`
+   - `examples/`
+   - `AGENTS.md`, `CLAUDE.md`, `docs/customer-skill-extension.md`
+
+3. 账本扩展包 / ERPNext ledger extension package (`bizhub_erp`, exported
+   in a later phase) — GPL-3.0-or-later (full text:
+   LICENSES/GPL-3.0-or-later.txt), matching ERPNext itself. When that
+   package is added to this repository it will live in its own directory
+   and carry its own license file.
+
+4. 第三方组件 / Third-party components — keep their original licenses and
+   copyright notices; nothing in this file changes them. See NOTICE for the
+   list, including:
+
+   - `desktop/vendor/extract-zip-safe/` — BSD-2-Clause
+     (desktop/vendor/extract-zip-safe/LICENSE)
+   - `docs/generic-bos-kit/bos-design/` — MIT
+     (docs/generic-bos-kit/bos-design/LICENSE)
+   - `mobile/www/vendor/jsqr.js` — Apache-2.0 (LICENSES/Apache-2.0.txt)
+   - `mobile/www/vendor/noble-ed25519.js` — MIT
+   - Gradle wrapper files under `mobile/android/` — Apache-2.0
+     (LICENSES/Apache-2.0.txt)
+
+Contributions are accepted under the terms in CONTRIBUTING.md.
 No license is implied for software outside this repository.
