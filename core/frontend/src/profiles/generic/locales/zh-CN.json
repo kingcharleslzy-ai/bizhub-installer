@@ -1,0 +1,11 @@
+{
+  "app": {
+    "title": "必知 · BizHub BOS",
+    "bootText": "必知 · BizHub BOS · 生产业务工作台",
+    "description": "必知 · BizHub BOS 生产业务工作台",
+    "shell": {
+      "brandName": "必知 BOS",
+      "mobileTitle": "必知 · BizHub BOS"
+    }
+  }
+}

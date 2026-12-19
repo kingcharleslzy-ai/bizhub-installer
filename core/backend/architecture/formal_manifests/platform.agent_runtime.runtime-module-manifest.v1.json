@@ -1,0 +1,512 @@
+{
+  "activation": {
+    "disabled_error_code": "platform_module_disabled",
+    "mode": "build-time",
+    "retains_existing_data_when_disabled": true
+  },
+  "capabilities": {
+    "provides": [
+      "platform.agent_runtime.read",
+      "platform.agent_runtime.composition",
+      "business.edit_datasets.platform.agent_runtime",
+      "attention.policy.platform.agent_runtime",
+      "agent.contracts.platform.agent_runtime",
+      "agent.runtime.platform.agent_runtime",
+      "agent.compiler_policy.platform.agent_runtime"
+    ],
+    "requires": [
+      "kernel.profile-registry"
+    ]
+  },
+  "dependencies": [
+    "kernel.profile_registry",
+    "kernel.runtime",
+    "kernel.rule_governance",
+    "platform.agent_attention",
+    "platform.evidence",
+    "platform.workflow",
+    "trade_core"
+  ],
+  "implementation_dependencies": [],
+  "metrics": [
+    {
+      "calculation": "对已登记的每个群 agent（生长、加工、贸易），只数它自己群（group_names）里解析状态为待 agent 处理、类型为该 agent 队列类型且有消息时间的微信消息；各 agent 的 pending_count 相加得 total_pending_count。不在这些群里的消息不计。",
+      "description": "三个业务群 agent 待消费消息数。",
+      "fields": [
+        "snapshot.module_digests.group_agents.total_pending_count",
+        "group_name",
+        "parse_status",
+        "parsed_type"
+      ],
+      "label": "agent待消费",
+      "metric_id": "agent_pending_count",
+      "read_apis": [
+        "/api/supervisor/wechat"
+      ],
+      "service": "backend/modules/platform/agent_runtime/group_agent_runtime_service.py:build_group_agent_runtime_snapshot",
+      "source_refs": {
+        "code_owner": "backend/modules/platform/agent_runtime/group_agent_runtime_service.py:build_group_agent_runtime_snapshot",
+        "module_manifest": true
+      },
+      "sources": [
+        "/api/supervisor/wechat"
+      ],
+      "tables": [
+        "wechat_messages"
+      ],
+      "unit": "条"
+    }
+  ],
+  "module_id": "platform.agent_runtime",
+  "module_version": "0.1.5-rg2",
+  "ownership": {
+    "models": [],
+    "record_types": [],
+    "tables": [
+      {
+        "mode": "delegated_writer",
+        "owner_ref": "platform.agent_runtime:existing-platform-owner",
+        "table": "business_agent_decisions"
+      },
+      {
+        "mode": "delegated_writer",
+        "owner_ref": "platform.agent_runtime:existing-platform-owner",
+        "table": "business_agent_review_experience_events"
+      },
+      {
+        "mode": "delegated_writer",
+        "owner_ref": "platform.agent_runtime:existing-platform-owner",
+        "table": "business_agent_source_cluster_members"
+      },
+      {
+        "mode": "delegated_writer",
+        "owner_ref": "platform.agent_runtime:existing-platform-owner",
+        "table": "business_agent_source_clusters"
+      },
+      {
+        "mode": "delegated_writer",
+        "owner_ref": "platform.agent_runtime:existing-platform-owner",
+        "table": "group_agent_run_claims"
+      },
+      {
+        "mode": "delegated_writer",
+        "owner_ref": "platform.agent_runtime:existing-platform-owner",
+        "table": "group_agent_runtime_states"
+      },
+      {
+        "mode": "read_only",
+        "owner_ref": "platform.agent_runtime:existing-platform-owner",
+        "table": "owner_thresholds"
+      }
+    ]
+  },
+  "package": {
+    "backend": "backend.modules.platform.agent_runtime",
+    "frontend_entry": null,
+    "public_api": "backend.modules.platform.agent_runtime.public:module_is_enabled"
+  },
+  "schema_version": "bizhub.runtime-module-manifest.v1",
+  "source": {
+    "commit": "4543ad8ddbdef8d6e6b09ca071b484d577008c05",
+    "kind": "generic"
+  },
+  "surfaces": {
+    "actions": [],
+    "execution_entrypoints": [
+      {
+        "access": "mutating",
+        "gate_required": true,
+        "kind": "canonical_service_writer",
+        "ref": "backend/modules/platform/agent_runtime/business_agent_owner_execution.py:_execute_candidate"
+      },
+      {
+        "access": "mutating",
+        "gate_required": true,
+        "kind": "canonical_service_writer",
+        "ref": "backend/modules/platform/agent_runtime/business_agent_decision_v2_service.py:invalidate_decision_v2"
+      },
+      {
+        "access": "mutating",
+        "gate_required": true,
+        "kind": "typed_owner_adapter",
+        "ref": "backend/modules/platform/agent_runtime/review_retraction_service.py:retract_review_business_effects_for_all_types"
+      },
+      {
+        "access": "read_only",
+        "gate_required": false,
+        "kind": "read_only_projection",
+        "ref": "scripts/run_business_agent_semantic_shadow_replay.py:main"
+      },
+      {
+        "access": "read_only",
+        "gate_required": false,
+        "kind": "agent_queue_entrypoint",
+        "ref": "backend/modules/platform/agent_runtime/heavy_agent_admission_service.py:acquire_model_request_slot"
+      },
+      {
+        "access": "read_only",
+        "gate_required": false,
+        "kind": "agent_entrypoint",
+        "ref": "backend/modules/platform/agent_runtime/cliproxy_agent_client.py:call_cliproxy_responses"
+      },
+      {
+        "access": "mutating",
+        "gate_required": true,
+        "kind": "worker_job",
+        "ref": "backend/modules/platform/agent_runtime/business_agent_semantic_group_runtime.py:run_group_business_agent_semantic_for_date"
+      },
+      {
+        "access": "mutating",
+        "gate_required": true,
+        "kind": "cross_module_delegated_effect",
+        "ref": "backend/modules/platform/agent_runtime/business_agent_semantic_group_runtime.py:_promote_source_cluster_owner_effects_with_rollback_refresh"
+      },
+      {
+        "access": "mutating",
+        "gate_required": true,
+        "kind": "canonical_service_writer",
+        "ref": "backend/modules/platform/agent_runtime/business_agent_owner_execution.py:promote_source_cluster_owner_effects"
+      },
+      {
+        "access": "read_only",
+        "gate_required": true,
+        "kind": "read_only_projection",
+        "ref": "backend/modules/platform/agent_runtime/business_agent_owner_execution.py:_latest_owner_promotion_decision"
+      },
+      {
+        "access": "read_only",
+        "gate_required": false,
+        "kind": "agent_entrypoint",
+        "ref": "backend/modules/platform/agent_runtime/simple_reader.py:run_simple_reader"
+      },
+      {
+        "access": "read_only",
+        "gate_required": false,
+        "kind": "read_only_projection",
+        "ref": "backend/modules/platform/agent_runtime/business_agent_stage_reuse.py:reused_inference_result"
+      },
+      {
+        "access": "read_only",
+        "gate_required": false,
+        "kind": "read_only_projection",
+        "ref": "backend/modules/platform/agent_runtime/business_agent_stage_reuse.py:reused_visual_result"
+      },
+      {
+        "access": "read_only",
+        "gate_required": false,
+        "kind": "agent_entrypoint",
+        "ref": "backend/modules/platform/agent_runtime/kimi_agent_client.py:call_kimi_chat_completions"
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "backend/modules/platform/agent_runtime/answered_review_execution_service.py:_verify_answer_authority",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "typed_owner_adapter",
+        "ref": "backend/modules/platform/agent_runtime/answered_review_execution_service.py:execute_answered_wechat_review",
+        "access": "mutating",
+        "gate_required": true
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "backend/modules/platform/agent_runtime/business_agent_registry.py:get_runtime_record_spec",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "access": "read_only",
+        "gate_required": false,
+        "kind": "read_only_projection",
+        "ref": "backend.modules.platform.agent_runtime.business_agent_semantic_visual:_missing_required_visual_targets"
+      },
+      {
+        "access": "read_only",
+        "gate_required": false,
+        "kind": "read_only_projection",
+        "ref": "backend/modules/platform/agent_runtime/business_agent_source_image_recheck_service.py:recheck_source_image_fact"
+      },
+      {
+        "access": "read_only",
+        "gate_required": false,
+        "kind": "read_only_projection",
+        "ref": "backend/modules/platform/agent_runtime/business_agent_source_image_recheck_service.py:read_source_metadata"
+      },
+      {
+        "access": "read_only",
+        "gate_required": false,
+        "kind": "agent_entrypoint",
+        "ref": "backend/modules/platform/agent_runtime/sdk_runner.py:run_agents_tool_loop"
+      },
+      {
+        "access": "mutating",
+        "gate_required": true,
+        "kind": "agent_queue_entrypoint",
+        "ref": "backend/modules/platform/agent_runtime/group_agent_runtime_service.py:list_pending_group_agent_business_dates"
+      },
+      {
+        "access": "read_only",
+        "gate_required": false,
+        "kind": "read_only_projection",
+        "ref": "backend/modules/platform/agent_runtime/business_agent_semantic_gate.py:inspect_business_agent_semantic_fingerprints"
+      },
+      {
+        "kind": "canonical_service_writer",
+        "ref": "backend/modules/platform/agent_runtime/business_agent_semantic_coordinator.py:execute_semantic_business_agent_batch",
+        "access": "mutating",
+        "gate_required": true
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "backend/modules/platform/agent_runtime/semantic_fact_helpers.py:semantic_fact",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "backend/modules/platform/agent_runtime/trade_ledger_apply_shared.py:_to_date",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "backend/config.py:business_agent_wechat_visual_provider",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "scripts/build_business_agent_replay_manifest.py:main",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "scripts/compare_business_agent_replay_outputs.py:main",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "scripts/run_replay_acceptance.py:main",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "scripts/replay_golden.py:main",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "scripts/replay_snapshot_compare.py:compare_erpnext_documents",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "access": "read_only",
+        "gate_required": false,
+        "kind": "read_only_projection",
+        "ref": "backend/modules/platform/agent_runtime/business_agent_review_experience.py:classify_review_experience"
+      },
+      {
+        "access": "mutating",
+        "gate_required": true,
+        "kind": "canonical_service_writer",
+        "ref": "backend/modules/platform/agent_runtime/trade_ledger_apply_service.py:apply_trade_ledger_result"
+      },
+      {
+        "kind": "typed_owner_adapter",
+        "ref": "backend/modules/platform/agent_runtime/business_agent_registry.py:deterministic_fingerprint",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "access": "read_only",
+        "gate_required": false,
+        "kind": "read_only_projection",
+        "ref": "scripts/check_cliproxy_agent_isolation.py:main"
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "scripts/export_business_agent_review_experience.py:main",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "canonical_service_writer",
+        "ref": "scripts/reconcile_business_agent_decisions.py:main",
+        "access": "mutating",
+        "gate_required": true
+      },
+      {
+        "access": "read_only",
+        "gate_required": true,
+        "kind": "external_scheduler_script",
+        "ref": "scripts/reconcile_terminal_mail_review_history.py:main"
+      },
+      {
+        "access": "mutating",
+        "gate_required": true,
+        "kind": "canonical_service_writer",
+        "ref": "backend/modules/platform/agent_runtime/prepared_owner_execution.py:execute_prepared_owner"
+      },
+      {
+        "access": "mutating",
+        "gate_required": true,
+        "kind": "canonical_service_writer",
+        "ref": "backend/modules/platform/agent_runtime/source_journal.py:SourceJournal"
+      },
+      {
+        "access": "mutating",
+        "gate_required": true,
+        "kind": "canonical_service_writer",
+        "ref": "backend/modules/platform/agent_runtime/source_lifecycle.py:run_source_lifecycle"
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "backend/modules/platform/agent_runtime/answered_review_execution_service.py:confirmed_distinct_occurrence",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "canonical_service_writer",
+        "ref": "backend/modules/platform/agent_runtime/owner_threshold_pack.py:apply_owner_threshold_pack",
+        "access": "mutating",
+        "gate_required": true
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "backend/modules/platform/agent_runtime/owner_threshold_pack.py:preview_owner_threshold_pack",
+        "access": "read_only",
+        "gate_required": true
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "backend/modules/platform/agent_runtime/owner_threshold_pack.py:readback_owner_thresholds",
+        "access": "read_only",
+        "gate_required": true
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "scripts/reader_eval.py:main",
+        "access": "read_only",
+        "gate_required": false
+      }
+    ],
+    "jobs": [
+      {
+        "entrypoint": "backend.modules.platform.agent_runtime.public:job_factory",
+        "job_id": "sdk_stream_consumer",
+        "runtime_ref": "create_task|backend/modules/platform/agent_runtime/heavy_agent_admission_service.py|self._delegate.get_response(**kwargs, on_event=on_event)"
+      },
+      {
+        "entrypoint": "backend.modules.platform.agent_runtime.public:job_factory",
+        "job_id": "sdk_tool_call",
+        "runtime_ref": "create_task|backend/modules/platform/agent_runtime/sdk_runner.py|invoke(call)"
+      },
+      {
+        "entrypoint": "backend.modules.platform.agent_runtime.public:job_factory",
+        "job_id": "sdk_stream_close",
+        "runtime_ref": "create_task|backend/modules/platform/agent_runtime/sdk_runner.py|close_stream()"
+      },
+      {
+        "entrypoint": "backend.modules.platform.agent_runtime.public:job_factory",
+        "job_id": "review_case_explanation_backfill",
+        "runtime_ref": "create_task|backend/modules/platform/agent_runtime/review_case_explanation.py|backfill_review_case_explanations(agent_name=agent_name)"
+      },
+      {
+        "entrypoint": "backend.modules.platform.agent_runtime.cloud_duty_worker:cloud_duty_desk_worker_loop",
+        "job_id": "cloud_duty_desk",
+        "runtime_ref": "worker-role|backend/worker_main.py|cloud_duty_desk"
+      },
+      {
+        "entrypoint": "backend.modules.platform.agent_runtime.agent_runtime_bindings:generic_reader_loop",
+        "job_id": "generic_reader",
+        "runtime_ref": "worker-role|backend/worker_main.py|generic_reader|profile_scope=generic"
+      }
+    ],
+    "mcp_tools": [
+      {
+        "tool_id": "agent_continue_answered_review",
+        "entrypoint": "backend.modules.platform.agent_runtime.public:registered_tool_ids",
+        "read_only": false,
+        "agent_surfaces": [
+          "data"
+        ],
+        "duty_desk": {
+          "answers": [
+            {
+              "event_kind": "wechat_review",
+              "case_fact": "wechat_review_case_context"
+            },
+            {
+              "event_kind": "mail_review",
+              "case_fact": "mail_message_detail"
+            }
+          ]
+        }
+      },
+      {
+        "tool_id": "agent_recheck_source_image_fact",
+        "entrypoint": "backend.modules.platform.agent_runtime.public:registered_tool_ids",
+        "read_only": true,
+        "agent_surfaces": [
+          "data"
+        ],
+        "live_readonly": true,
+        "duty_desk": {}
+      },
+      {
+        "tool_id": "agent_relay_owner_correction",
+        "entrypoint": "backend.modules.platform.agent_runtime.public:registered_tool_ids",
+        "read_only": false,
+        "agent_surfaces": [
+          "data"
+        ],
+        "duty_desk": {}
+      },
+      {
+        "tool_id": "agent_relay_owner_work_item_action",
+        "entrypoint": "backend.modules.platform.agent_runtime.public:registered_tool_ids",
+        "read_only": false,
+        "agent_surfaces": [
+          "data"
+        ]
+      },
+      {
+        "tool_id": "agent_relay_owner_workbench_entry",
+        "entrypoint": "backend.modules.platform.agent_runtime.public:registered_tool_ids",
+        "read_only": false,
+        "agent_surfaces": [
+          "data"
+        ],
+        "duty_desk": {}
+      },
+      {
+        "tool_id": "agent_run_company_tool",
+        "entrypoint": "backend.modules.platform.agent_runtime.public:registered_tool_ids",
+        "read_only": false,
+        "agent_surfaces": [
+          "data"
+        ],
+        "duty_desk": {}
+      },
+      {
+        "tool_id": "agent_view_source_images",
+        "entrypoint": "backend.modules.platform.agent_runtime.public:registered_tool_ids",
+        "read_only": true,
+        "agent_surfaces": [
+          "data"
+        ],
+        "duty_desk": {}
+      }
+    ],
+    "migrations": [],
+    "routes": [],
+    "startup_hooks": [],
+    "ui_routes": []
+  }
+}

@@ -1,0 +1,204 @@
+{
+ "doctype": "DocType",
+ "name": "BizHub Read Decision",
+ "module": "BizHub ERP",
+ "engine": "InnoDB",
+ "field_order": [
+  "decision_id",
+  "state",
+  "active_source_key",
+  "source_key",
+  "source_kind",
+  "source_id",
+  "agent_name",
+  "record_type",
+  "action",
+  "input_hash",
+  "observed_facts_hash",
+  "evidence_snapshot_hash",
+  "formal_state_version",
+  "policy_version",
+  "model",
+  "decision_json",
+  "supersedes_decision_id",
+  "authorized_by",
+  "consumed_by",
+  "expires_at",
+  "apply_started_at",
+  "consumed_at",
+  "invalidated_at",
+  "source_communication"
+ ],
+ "fields": [
+  {
+   "fieldname": "decision_id",
+   "label": "决定号",
+   "fieldtype": "Data",
+   "reqd": 1,
+   "unique": 1,
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "state",
+   "label": "状态",
+   "fieldtype": "Select",
+   "options": "current\nreview_pending\napplying\nconsumed\nsuperseded\nhuman_overridden\ninvalidated",
+   "reqd": 1,
+   "search_index": 1,
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "active_source_key",
+   "label": "有效来源键",
+   "fieldtype": "Data",
+   "length": 300,
+   "unique": 1,
+   "no_copy": 1,
+   "description": "状态还有效（current、review_pending、applying）时等于来源键，其余为空：同一来源同一时间只能有一张有效决定"
+  },
+  {
+   "fieldname": "source_key",
+   "label": "来源键",
+   "fieldtype": "Data",
+   "length": 300,
+   "reqd": 1,
+   "search_index": 1
+  },
+  {
+   "fieldname": "source_kind",
+   "label": "来源种类",
+   "fieldtype": "Data",
+   "reqd": 1
+  },
+  {
+   "fieldname": "source_id",
+   "label": "来源号",
+   "fieldtype": "Data",
+   "search_index": 1
+  },
+  {
+   "fieldname": "agent_name",
+   "label": "读单助手",
+   "fieldtype": "Data",
+   "reqd": 1,
+   "search_index": 1,
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "record_type",
+   "label": "单据种类",
+   "fieldtype": "Data",
+   "reqd": 1,
+   "search_index": 1,
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "action",
+   "label": "动作",
+   "fieldtype": "Select",
+   "options": "write\ncontext\nignore\nreview",
+   "reqd": 1
+  },
+  {
+   "fieldname": "input_hash",
+   "label": "输入指纹",
+   "fieldtype": "Data"
+  },
+  {
+   "fieldname": "observed_facts_hash",
+   "label": "读出事实指纹",
+   "fieldtype": "Data",
+   "search_index": 1
+  },
+  {
+   "fieldname": "evidence_snapshot_hash",
+   "label": "证据快照指纹",
+   "fieldtype": "Data"
+  },
+  {
+   "fieldname": "formal_state_version",
+   "label": "正式状态版本",
+   "fieldtype": "Data"
+  },
+  {
+   "fieldname": "policy_version",
+   "label": "规则版本",
+   "fieldtype": "Data"
+  },
+  {
+   "fieldname": "model",
+   "label": "模型",
+   "fieldtype": "Data"
+  },
+  {
+   "fieldname": "decision_json",
+   "label": "决定内容",
+   "fieldtype": "Long Text"
+  },
+  {
+   "fieldname": "supersedes_decision_id",
+   "label": "替代的决定号",
+   "fieldtype": "Data",
+   "search_index": 1
+  },
+  {
+   "fieldname": "authorized_by",
+   "label": "授权",
+   "fieldtype": "Long Text"
+  },
+  {
+   "fieldname": "consumed_by",
+   "label": "执行结果",
+   "fieldtype": "Long Text"
+  },
+  {
+   "fieldname": "expires_at",
+   "label": "过期时刻",
+   "fieldtype": "Datetime"
+  },
+  {
+   "fieldname": "apply_started_at",
+   "label": "开始执行时刻",
+   "fieldtype": "Datetime"
+  },
+  {
+   "fieldname": "consumed_at",
+   "label": "执行完时刻",
+   "fieldtype": "Datetime"
+  },
+  {
+   "fieldname": "invalidated_at",
+   "label": "作废时刻",
+   "fieldtype": "Datetime"
+  },
+  {
+   "fieldname": "source_communication",
+   "label": "来源往来记录",
+   "fieldtype": "Link",
+   "options": "Communication"
+  }
+ ],
+ "permissions": [
+  {
+   "role": "System Manager",
+   "read": 1,
+   "report": 1,
+   "write": 1,
+   "create": 1,
+   "delete": 1
+  },
+  {
+   "role": "BizHub Ledger Writer",
+   "read": 1,
+   "report": 1,
+   "write": 1,
+   "create": 1,
+   "delete": 1
+  }
+ ],
+ "track_changes": 1,
+ "autoname": "field:decision_id",
+ "sort_field": "creation",
+ "sort_order": "DESC",
+ "description": "读单程序给自己记的决定账（原后台小库 business_agent_decisions）。自带组件做不到的一点：同一来源同一时间只能有一张有效决定、改状态先比对原状态，评论和附件没有状态、按指纹这些栏查不了；待办有状态但不该装机器决定。给人看的“怎么认、怎么判”写在来源往来记录的评论里。"
+}

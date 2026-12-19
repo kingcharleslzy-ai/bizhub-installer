@@ -1,0 +1,173 @@
+{
+  "activation": {
+    "disabled_error_code": "finance_evidence_module_disabled",
+    "mode": "build-time",
+    "retains_existing_data_when_disabled": true
+  },
+  "capabilities": {
+    "provides": [
+      "finance_evidence.read",
+      "finance_evidence.owner-delegation",
+      "business.cards.finance_evidence",
+      "attention.policy.finance_evidence",
+      "document.catalog.finance_evidence"
+    ],
+    "requires": [
+      "kernel.profile-registry"
+    ]
+  },
+  "dependencies": [
+    "kernel.profile_registry",
+    "kernel.runtime",
+    "platform.agent_attention",
+    "platform.evidence",
+    "platform.operations",
+    "platform.source_ingress",
+    "platform.agent_runtime",
+    "master_data",
+    "sales",
+    "procurement_settlement",
+    "sales_settlement",
+    "trade_core"
+  ],
+  "implementation_dependencies": [
+    {
+      "formal_module_dependency": false,
+      "relationship": "delegated_existing_writer",
+      "source_ref": "backend/modules/finance_evidence/tax_invoice_service.py:apply_tax_invoice_archive"
+    },
+    {
+      "formal_module_dependency": false,
+      "relationship": "delegated_existing_writer",
+      "source_ref": "backend/modules/finance_evidence/tax_invoice_service.py:apply_tax_invoice_date_correction"
+    }
+  ],
+  "metrics": [],
+  "module_id": "finance_evidence",
+  "module_version": "0.1.0",
+  "ownership": {
+    "models": [],
+    "record_types": [
+      {
+        "canonical_writer": "backend/modules/finance_evidence/tax_invoice_service.py:apply_tax_invoice_archive",
+        "owner_ref": "finance_evidence:existing-owner-set",
+        "record_type": "tax_invoice_archive",
+        "business_write": {
+          "domain": "sales",
+          "auto_write_enabled": false,
+          "allowed_auto_entrypoints": [],
+          "allowed_review_entrypoint": "backend/modules/platform/agent_runtime/business_agent_manual_review.py:apply_business_agent_review_edit",
+          "business_fact_tables": [
+            "tax_invoices",
+            "tax_invoice_evidence_links",
+            "business_evidence_documents",
+            "business_evidence_assets"
+          ],
+          "notes": "Management-reviewed official tax-office export only; never creates or guesses sales, procurement, payment or bank-flow facts.",
+          "order": 7
+        }
+      },
+      {
+        "canonical_writer": "backend/modules/finance_evidence/tax_invoice_service.py:apply_tax_invoice_date_correction",
+        "owner_ref": "finance_evidence:existing-owner-set",
+        "record_type": "tax_invoice_date_correction",
+        "business_write": {
+          "domain": "sales",
+          "auto_write_enabled": false,
+          "allowed_auto_entrypoints": [],
+          "allowed_review_entrypoint": "backend/modules/platform/agent_runtime/business_agent_manual_review.py:apply_business_agent_review_edit",
+          "business_fact_tables": [
+            "tax_invoices",
+            "workflow_runs",
+            "workflow_artifacts",
+            "workflow_business_links"
+          ],
+          "notes": "Operator-only exact date correction for Chanjet source rows. Requires source metadata hash, before/after predicates, live backup, atomic workflow audit and formal readback.",
+          "order": 8
+        }
+      }
+    ],
+    "tables": [
+      {
+        "mode": "delegated_writer",
+        "owner_ref": "finance_evidence:existing-owner-set",
+        "table": "bank_transactions"
+      },
+      {
+        "mode": "delegated_writer",
+        "owner_ref": "finance_evidence:existing-owner-set",
+        "table": "bank_transaction_invoice_allocations"
+      },
+      {
+        "mode": "delegated_writer",
+        "owner_ref": "finance_evidence:existing-owner-set",
+        "table": "bank_transaction_settlement_links"
+      },
+      {
+        "mode": "delegated_writer",
+        "owner_ref": "finance_evidence:existing-owner-set",
+        "table": "tax_invoices"
+      },
+      {
+        "mode": "delegated_writer",
+        "owner_ref": "finance_evidence:existing-owner-set",
+        "table": "tax_invoice_evidence_links"
+      }
+    ]
+  },
+  "package": {
+    "backend": "backend.modules.finance_evidence",
+    "frontend_entry": null,
+    "public_api": "backend.modules.finance_evidence.public:module_is_enabled",
+    "source_paths": [
+      "erpnext_apps/bizhub_erp/bizhub_erp/bizhub_erp/doctype/vat_invoice",
+      "erpnext_apps/bizhub_erp/bizhub_erp/bizhub_erp/doctype/vat_invoice_allocation"
+    ]
+  },
+  "schema_version": "bizhub.runtime-module-manifest.v1",
+  "source": {
+    "commit": "d4588ce03b88f689dcf3d7f3027613616230414d",
+    "kind": "generic"
+  },
+  "surfaces": {
+    "actions": [],
+    "execution_entrypoints": [
+      {
+        "access": "mutating",
+        "gate_required": true,
+        "kind": "external_scheduler_script",
+        "ref": "scripts/import_tax_invoice_sync_bundle.py:main"
+      },
+      {
+        "access": "mutating",
+        "gate_required": true,
+        "kind": "typed_owner_adapter",
+        "ref": "frontend/src/components/TaxInvoiceLedger.vue:TaxInvoiceLedger"
+      },
+      {
+        "access": "mutating",
+        "gate_required": true,
+        "kind": "canonical_service_writer",
+        "ref": "backend/modules/finance_evidence/tax_invoice_service.py:apply_tax_invoice_archive"
+      },
+      {
+        "access": "mutating",
+        "gate_required": true,
+        "kind": "canonical_service_writer",
+        "ref": "backend/modules/finance_evidence/tax_invoice_service.py:apply_tax_invoice_date_correction"
+      },
+      {
+        "access": "read_only",
+        "gate_required": false,
+        "kind": "external_scheduler_script",
+        "ref": "scripts/build_tax_invoice_sync_bundle.py:main"
+      }
+    ],
+    "jobs": [],
+    "mcp_tools": [],
+    "migrations": [],
+    "routes": [],
+    "startup_hooks": [],
+    "ui_routes": []
+  }
+}

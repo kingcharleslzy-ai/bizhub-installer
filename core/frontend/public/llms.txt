@@ -1,0 +1,5 @@
+# BizHub BOS (Frappe/ERPNext v16.61.0)
+> 面向中小企业的数字化与智能业务操作系统开放接入索引
+- 站点状态与备份租约（公开只读）：/backup-status.json
+- 建站与定制完整技能手册：plugins/bizhub-core/skills/bizhub-bootstrap/SKILL.md
+- 账本原生工具接入端点（需获授权的账本账号钥匙）：/api/v2/mcp

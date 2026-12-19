@@ -1,0 +1,734 @@
+{
+  "activation": {
+    "disabled_error_code": "electricity_module_disabled",
+    "mode": "build-time",
+    "retains_existing_data_when_disabled": true
+  },
+  "agent_context": {
+    "anomalies": [
+      {
+        "anomaly_id": "sgcc_daily_sync_stale",
+        "business_impact": "May affect module-level attention, dashboard warning, or manual follow-up until formal readback closes it.",
+        "close_rule": "当天成功快照和正式电力表回读闭合",
+        "current_lookup": {
+          "live_fetch_required": false,
+          "mode": "reuse_existing_source",
+          "read_api": "/api/ops/external-sync/status",
+          "source": "external_sync.sgcc_electricity"
+        },
+        "evidence_refs": [
+          "electricity:sync_snapshot",
+          "electricity:business_record",
+          "electricity:health_snapshot"
+        ],
+        "handling_entrypoint": "/api/ops/external-sync/status",
+        "label": "国网日采集滞后",
+        "read_api": "/api/ops/external-sync/status",
+        "severity": "warning",
+        "source": "external_sync.sgcc_electricity"
+      }
+    ],
+    "anomaly_sources": [
+      {
+        "anomaly_id": "sgcc_daily_sync_stale",
+        "attention_sources": [
+          "external_sync_status",
+          "ERPNext ToDo"
+        ],
+        "business_impact": "May affect module-level attention, dashboard warning, or manual follow-up until formal readback closes it.",
+        "evidence_refs": [
+          "electricity:sync_snapshot",
+          "electricity:business_record",
+          "electricity:health_snapshot"
+        ],
+        "handling_entrypoint": "/api/ops/external-sync/status",
+        "read_api": "/api/ops/external-sync/status",
+        "rule_origin": "existing_module_source",
+        "severity": "warning",
+        "source": "external_sync.sgcc_electricity"
+      }
+    ],
+    "attention_sources": [
+      "external_sync_status",
+      "ERPNext ToDo"
+    ],
+    "brainmaps": [
+      "公司数据库脑图/maps/80-ops.md"
+    ],
+    "category": "operations",
+    "contracts": [
+      "docs/current-contracts/external-sync-center.md",
+      "docs/current-contracts/ops-health-contract.md"
+    ],
+    "custom_rules": [
+      "余额 / 应交金额必须从国网 /userAcc 账户余额页读取。",
+      "08:05 后宽限 90 分钟仍无当天成功快照时显示 daily_sync_stale。"
+    ],
+    "data_sources": [
+      "sgcc_electricity_sync.json",
+      "electricity_accounts",
+      "electricity_daily_usages",
+      "electricity_sync_batches"
+    ],
+    "display_name": "电力 / 国网",
+    "entities": [
+      "electricity_account",
+      "daily_usage",
+      "monthly_summary",
+      "balance_snapshot",
+      "sync_batch"
+    ],
+    "evidence_refs": [
+      {
+        "access_method": "read-only health API/script output",
+        "description": "脱敏国网采集状态快照。",
+        "evidence_type": "health_snapshot",
+        "fields": [
+          "overall_status",
+          "alerts_json",
+          "checks_json",
+          "module_digest_json",
+          "generated_at"
+        ],
+        "legacy_type": "sgcc_snapshot",
+        "locator": {
+          "kind": "table_or_artifact",
+          "value": "sgcc_electricity_sync.json"
+        },
+        "not_found": {
+          "next_steps": [
+            "Confirm the module_id and evidence ref/type.",
+            "Use the listed formal API with auth, or the erpnext MCP read tools (list_documents/get_document) for the current ERPNext record.",
+            "Check the module contract before treating missing evidence as a business fact."
+          ],
+          "reason": "No live evidence was fetched by this tool; use the listed owner/API/table to read current evidence."
+        },
+        "owner": "backend/modules/platform/operations/ops_health_contract.py",
+        "read_api": "/api/ops/external-sync/status or scripts/check_tencent_live_runtime_health.py --json",
+        "ref": "electricity:sync_snapshot",
+        "schema_version": "module_evidence_ref.v1",
+        "source": "sgcc_electricity_sync.json",
+        "tables": [],
+        "type": "health_snapshot"
+      },
+      {
+        "access_method": "formal read API or ERPNext readonly read tools (erpnext MCP)",
+        "description": "电力 / 国网 formal read API record pointer.",
+        "evidence_type": "business_record",
+        "fields": [
+          "id",
+          "business_date",
+          "status",
+          "source_message_id"
+        ],
+        "legacy_type": null,
+        "locator": {
+          "kind": "api",
+          "value": "/api/v2/method/frappe.desk.query_report.run?report_name=Office%20Electricity"
+        },
+        "not_found": {
+          "next_steps": [
+            "Confirm the module_id and evidence ref/type.",
+            "Use the listed formal API with auth, or the erpnext MCP read tools (list_documents/get_document) for the current ERPNext record.",
+            "Check the module contract before treating missing evidence as a business fact."
+          ],
+          "reason": "No live evidence was fetched by this tool; use the listed owner/API/table to read current evidence."
+        },
+        "owner": "module owner / existing backend read API",
+        "read_api": "module read_api",
+        "ref": "electricity:business_record",
+        "schema_version": "module_evidence_ref.v1",
+        "source": "/api/v2/method/frappe.desk.query_report.run?report_name=Office%20Electricity",
+        "tables": [],
+        "type": "business_record"
+      },
+      {
+        "access_method": "read-only health API/script output",
+        "description": "电力 / 国网 health / attention source pointer.",
+        "evidence_type": "health_snapshot",
+        "fields": [
+          "overall_status",
+          "alerts_json",
+          "checks_json",
+          "module_digest_json",
+          "generated_at"
+        ],
+        "legacy_type": null,
+        "locator": {
+          "kind": "table_or_artifact",
+          "value": "external_sync.sgcc_electricity"
+        },
+        "not_found": {
+          "next_steps": [
+            "Confirm the module_id and evidence ref/type.",
+            "Use the listed formal API with auth, or the erpnext MCP read tools (list_documents/get_document) for the current ERPNext record.",
+            "Check the module contract before treating missing evidence as a business fact."
+          ],
+          "reason": "No live evidence was fetched by this tool; use the listed owner/API/table to read current evidence."
+        },
+        "owner": "backend/modules/platform/operations/ops_health_contract.py",
+        "read_api": "/api/ops/external-sync/status or scripts/check_tencent_live_runtime_health.py --json",
+        "ref": "electricity:health_snapshot",
+        "schema_version": "module_evidence_ref.v1",
+        "source": "external_sync.sgcc_electricity",
+        "tables": [],
+        "type": "health_snapshot"
+      },
+      {
+        "access_method": "read-only artifact pointer; do not execute runner",
+        "description": "电力 / 国网 existing runner or script output artifact pointer.",
+        "evidence_type": "runner_artifact",
+        "fields": [
+          "artifact_ref",
+          "summary_json",
+          "status",
+          "error",
+          "created_at"
+        ],
+        "legacy_type": null,
+        "locator": {
+          "kind": "table_or_artifact",
+          "value": "backend/modules/electricity/electricity_service.py + scripts/run_sgcc_electricity_sync.py"
+        },
+        "not_found": {
+          "next_steps": [
+            "Confirm the module_id and evidence ref/type.",
+            "Use the listed formal API with auth, or the erpnext MCP read tools (list_documents/get_document) for the current ERPNext record.",
+            "Check the module contract before treating missing evidence as a business fact."
+          ],
+          "reason": "No live evidence was fetched by this tool; use the listed owner/API/table to read current evidence."
+        },
+        "owner": "existing agent/script runner owner",
+        "read_api": "runner output summary or registered artifact path",
+        "ref": "electricity:runner_artifact",
+        "schema_version": "module_evidence_ref.v1",
+        "source": "backend/modules/electricity/electricity_service.py + scripts/run_sgcc_electricity_sync.py",
+        "tables": [
+          "workflow_artifacts",
+          "mail_agent_runs",
+          "resident_ai_action_logs"
+        ],
+        "type": "runner_artifact"
+      }
+    ],
+    "evidence_types": [
+      "business_record",
+      "health_snapshot",
+      "runner_artifact"
+    ],
+    "health_sources": [
+      "external_sync.sgcc_electricity",
+      "sgcc_electricity_sync.json"
+    ],
+    "metrics": [
+      {
+        "calculation": "Read formal daily usage rows grouped by company and usage_date from the electricity read API.",
+        "description": "各公司日用电。",
+        "fields": [
+          "company_key",
+          "usage_date",
+          "usage_kwh",
+          "source_batch_id"
+        ],
+        "label": "日用电量",
+        "metric_id": "electricity_daily_usage_kwh",
+        "read_apis": [],
+        "service": "erpnext_apps/bizhub_erp/bizhub_erp/bizhub_erp/report/office_electricity/office_electricity.py:execute",
+        "source_refs": {
+          "code_owner": "backend/modules/electricity/electricity_service.py",
+          "module_manifest": true
+        },
+        "sources": [
+          "/api/v2/method/frappe.desk.query_report.run?report_name=Office%20Electricity"
+        ],
+        "tables": [
+          "electricity_daily_usages",
+          "electricity_sync_batches"
+        ],
+        "unit": "kWh"
+      },
+      {
+        "calculation": "Use the latest imported account balance snapshot; do not infer balance from bills alone.",
+        "description": "国网账户余额页读取的余额 / 应交。",
+        "fields": [
+          "company_key",
+          "snapshot_date",
+          "balance_yuan",
+          "amount_due_yuan"
+        ],
+        "label": "电费余额",
+        "metric_id": "electricity_balance",
+        "read_apis": [],
+        "service": "erpnext_apps/bizhub_erp/bizhub_erp/bizhub_erp/report/office_electricity/office_electricity.py:execute",
+        "source_refs": {
+          "code_owner": "backend/modules/electricity/electricity_service.py",
+          "module_manifest": true
+        },
+        "sources": [
+          "/api/v2/method/frappe.desk.query_report.run?report_name=Office%20Electricity"
+        ],
+        "tables": [
+          "electricity_balance_snapshots",
+          "electricity_accounts"
+        ],
+        "unit": "元"
+      },
+      {
+        "calculation": "每个公司取 usage_date 最新的一行作为当日用电；总览合计只把 usage_date 等于全局最新日期的公司 total_usage_kwh 相加（缺失不计，全缺为空，保留3位），曲线返回最新日期往前 days 天（默认30）逐公司逐日原值；明细接口按日期区间和公司过滤后分页返回原行。",
+        "description": "按 company_key + usage_date 入库的国家电网日度总用电量。",
+        "fields": [
+          "company_key",
+          "usage_date",
+          "total_usage_kwh"
+        ],
+        "label": "日用电量",
+        "metric_id": "daily_usage_kwh",
+        "read_apis": [],
+        "service": "erpnext_apps/bizhub_erp/bizhub_erp/bizhub_erp/report/office_electricity/office_electricity.py:execute",
+        "source_refs": {
+          "code_owner": "backend/modules/electricity/electricity_service.py:build_electricity_overview",
+          "module_manifest": true
+        },
+        "sources": [
+          "/api/v2/method/frappe.desk.query_report.run?report_name=Office%20Electricity"
+        ],
+        "tables": [
+          "electricity_daily_usages",
+          "electricity_accounts"
+        ],
+        "unit": "kWh"
+      },
+      {
+        "calculation": "每个公司取 period_month 最新的月度摘要行；总览 latest_month_usage_kwh 只把 period_month 等于全局最新月份的公司 total_usage_kwh 相加（缺失不计，保留3位），monthly_series 返回全部月度行。明细接口 daily-usages 不返回月度数。",
+        "description": "按 company_key + period_month 入库的国家电网月度用电量。",
+        "fields": [
+          "company_key",
+          "period_month",
+          "total_usage_kwh"
+        ],
+        "label": "月度用电量",
+        "metric_id": "monthly_usage_kwh",
+        "read_apis": [],
+        "service": "erpnext_apps/bizhub_erp/bizhub_erp/bizhub_erp/report/office_electricity/office_electricity.py:execute",
+        "source_refs": {
+          "code_owner": "backend/modules/electricity/electricity_service.py:build_electricity_overview",
+          "module_manifest": true
+        },
+        "sources": [
+          "/api/v2/method/frappe.desk.query_report.run?report_name=Office%20Electricity"
+        ],
+        "tables": [
+          "electricity_monthly_summaries"
+        ],
+        "unit": "kWh"
+      },
+      {
+        "calculation": "与月度用电同一取行规则：每公司最新月份行的 charge_yuan，总览只合计全局最新月份各公司的值（缺失不计，全缺为空，保留2位）。",
+        "description": "国家电网月度摘要中的电费金额，缺失时为空。",
+        "fields": [
+          "company_key",
+          "period_month",
+          "charge_yuan"
+        ],
+        "label": "月度电费",
+        "metric_id": "monthly_charge_yuan",
+        "read_apis": [],
+        "service": "erpnext_apps/bizhub_erp/bizhub_erp/bizhub_erp/report/office_electricity/office_electricity.py:execute",
+        "source_refs": {
+          "code_owner": "backend/modules/electricity/electricity_service.py:build_electricity_overview",
+          "module_manifest": true
+        },
+        "sources": [
+          "/api/v2/method/frappe.desk.query_report.run?report_name=Office%20Electricity"
+        ],
+        "tables": [
+          "electricity_monthly_summaries"
+        ],
+        "unit": "元"
+      },
+      {
+        "calculation": "每公司取 period_month 最新的账单明细行，总览 latest_bill_charge_yuan 只合计账期等于全局最新账单月的各公司 total_charge_yuan（缺失不计，保留2位）；bill_series 返回全部账单行原值。",
+        "description": "国家电网账单明细中的月度账单总额。",
+        "fields": [
+          "company_key",
+          "period_month",
+          "total_charge_yuan"
+        ],
+        "label": "账单电费",
+        "metric_id": "electricity_bill_charge_yuan",
+        "read_apis": [],
+        "service": "erpnext_apps/bizhub_erp/bizhub_erp/bizhub_erp/report/office_electricity/office_electricity.py:execute",
+        "source_refs": {
+          "code_owner": "backend/modules/electricity/electricity_service.py:build_electricity_overview",
+          "module_manifest": true
+        },
+        "sources": [
+          "/api/v2/method/frappe.desk.query_report.run?report_name=Office%20Electricity"
+        ],
+        "tables": [
+          "electricity_bill_details"
+        ],
+        "unit": "元"
+      },
+      {
+        "calculation": "后端只原样读取账单明细表 power_factor_adjustment_yuan 列，按公司最新账单（latest_bill）和全部账单序列（bill_series）返回，不做合计；按项目名提取发生在导入脚本，本次未核对导入逻辑。",
+        "description": "账单明细中按项目名提取的力调或功率因数调整金额。",
+        "fields": [
+          "company_key",
+          "period_month",
+          "power_factor_adjustment_yuan"
+        ],
+        "label": "力调电费",
+        "metric_id": "power_factor_adjustment_yuan",
+        "read_apis": [],
+        "service": "erpnext_apps/bizhub_erp/bizhub_erp/bizhub_erp/report/office_electricity/office_electricity.py:execute",
+        "source_refs": {
+          "code_owner": "backend/modules/electricity/electricity_service.py:build_electricity_overview",
+          "module_manifest": true
+        },
+        "sources": [
+          "/api/v2/method/frappe.desk.query_report.run?report_name=Office%20Electricity"
+        ],
+        "tables": [
+          "electricity_bill_details"
+        ],
+        "unit": "元"
+      },
+      {
+        "calculation": "后端只原样读取账单明细表 transformer_loss_usage_kwh 列，按公司最新账单和全部账单序列返回，为空则输出空；按项目名提取发生在导入脚本，本次未核对。",
+        "description": "账单明细中按项目名提取的变损或损耗电量；国网未提供稳定结构字段时为空。",
+        "fields": [
+          "company_key",
+          "period_month",
+          "transformer_loss_usage_kwh"
+        ],
+        "label": "变损电量",
+        "metric_id": "transformer_loss_usage_kwh",
+        "read_apis": [],
+        "service": "erpnext_apps/bizhub_erp/bizhub_erp/bizhub_erp/report/office_electricity/office_electricity.py:execute",
+        "source_refs": {
+          "code_owner": "backend/modules/electricity/electricity_service.py:build_electricity_overview",
+          "module_manifest": true
+        },
+        "sources": [
+          "/api/v2/method/frappe.desk.query_report.run?report_name=Office%20Electricity"
+        ],
+        "tables": [
+          "electricity_bill_details"
+        ],
+        "unit": "kWh"
+      },
+      {
+        "calculation": "每公司取 snapshot_date 最新的余额快照返回 account_balance_yuan；总览 latest_balance_total_yuan 把各公司最新快照的展示金额（有余额用余额，否则用应交金额）相加，不要求各公司快照同一天。",
+        "description": "每日一次国网页面采集时可读的公司账户余额，按 company_key + snapshot_date 幂等保存。",
+        "fields": [
+          "company_key",
+          "snapshot_date",
+          "account_balance_yuan",
+          "amount_due_yuan"
+        ],
+        "label": "账户余额",
+        "metric_id": "account_balance_yuan",
+        "read_apis": [],
+        "service": "erpnext_apps/bizhub_erp/bizhub_erp/bizhub_erp/report/office_electricity/office_electricity.py:execute",
+        "source_refs": {
+          "code_owner": "backend/modules/electricity/electricity_service.py:build_electricity_overview",
+          "module_manifest": true
+        },
+        "sources": [
+          "/api/v2/method/frappe.desk.query_report.run?report_name=Office%20Electricity"
+        ],
+        "tables": [
+          "electricity_balance_snapshots"
+        ],
+        "unit": "元"
+      },
+      {
+        "calculation": "余额快照表的 amount_due_yuan 原值按公司最新快照返回；当 account_balance_yuan 为空时它成为展示金额（display_amount_kind=amount_due），此时余额状态判为未知。账单明细表另有同名 amount_due_yuan 字段一并在账单里原样返回。",
+        "description": "每日一次国网页面采集时可读的公司应交金额；没有账户余额字段时作为余额快照展示金额。",
+        "fields": [
+          "company_key",
+          "snapshot_date",
+          "amount_due_yuan",
+          "account_balance_yuan"
+        ],
+        "label": "应交金额",
+        "metric_id": "amount_due_yuan",
+        "read_apis": [],
+        "service": "erpnext_apps/bizhub_erp/bizhub_erp/bizhub_erp/report/office_electricity/office_electricity.py:execute",
+        "source_refs": {
+          "code_owner": "backend/modules/electricity/electricity_service.py:build_electricity_overview",
+          "module_manifest": true
+        },
+        "sources": [
+          "/api/v2/method/frappe.desk.query_report.run?report_name=Office%20Electricity"
+        ],
+        "tables": [
+          "electricity_balance_snapshots",
+          "electricity_bill_details"
+        ],
+        "unit": "元"
+      },
+      {
+        "calculation": "同一公司按 snapshot_date 排序，本快照展示金额（余额优先，否则应交金额）减上一条快照展示金额，保留2位；任一边为空则为空。",
+        "description": "同一公司相邻余额快照展示金额之差，只反映每天一次采集时点变化。",
+        "fields": [
+          "company_key",
+          "snapshot_date",
+          "account_balance_yuan",
+          "amount_due_yuan"
+        ],
+        "label": "余额变化",
+        "metric_id": "balance_change_yuan",
+        "read_apis": [],
+        "service": "erpnext_apps/bizhub_erp/bizhub_erp/bizhub_erp/report/office_electricity/office_electricity.py:execute",
+        "source_refs": {
+          "code_owner": "backend/modules/electricity/electricity_service.py:build_electricity_overview",
+          "module_manifest": true
+        },
+        "sources": [
+          "/api/v2/method/frappe.desk.query_report.run?report_name=Office%20Electricity"
+        ],
+        "tables": [
+          "electricity_balance_snapshots"
+        ],
+        "unit": "元"
+      },
+      {
+        "calculation": "各公司最近一条日用电记录的日期取最晚的一天，用今天（北京时间）减去它得到天数，负数按 0；超过 2 天标为需要关注。",
+        "description": "最近入库的日用电日期距今天的天数。",
+        "fields": [
+          "summary.usage_lag_days",
+          "summary.latest_usage_date",
+          "summary.max_allowed_lag_days",
+          "usage_date"
+        ],
+        "label": "入库新鲜度",
+        "metric_id": "electricity_freshness_age",
+        "read_apis": [],
+        "service": "erpnext_apps/bizhub_erp/bizhub_erp/bizhub_erp/report/office_electricity/office_electricity.py:execute",
+        "source_refs": {
+          "code_owner": "backend/modules/electricity/electricity_service.py:build_electricity_overview",
+          "module_manifest": true
+        },
+        "sources": [
+          "/api/v2/method/frappe.desk.query_report.run?report_name=Office%20Electricity"
+        ],
+        "tables": [
+          "electricity_daily_usages",
+          "electricity_accounts"
+        ],
+        "unit": "天"
+      }
+    ],
+    "productization": {
+      "bizhub_specific_rules": [
+        "企业用电账户、国网页面风控"
+      ],
+      "foundation_capabilities": [
+        "能源采集",
+        "日用电",
+        "账单",
+        "余额"
+      ],
+      "plugin_shape": "能源管理模块"
+    },
+    "read_api_effects": [
+      {
+        "api": "/api/v2/method/frappe.desk.query_report.run?report_name=Office%20Electricity",
+        "method": "GET",
+        "effect": "pure_read",
+        "reason": "Audited 2026-10-31 against the route code: the GET path reaches no commit, report import or snapshot rebuild.",
+        "strict_live_readonly_allowed": true,
+        "writes": []
+      },
+      {
+        "api": "/api/v2/method/frappe.desk.query_report.run?report_name=Office%20Electricity",
+        "method": "GET",
+        "effect": "pure_read",
+        "reason": "Audited 2026-10-31 against the route code: the GET path reaches no commit, report import or snapshot rebuild.",
+        "strict_live_readonly_allowed": true,
+        "writes": []
+      }
+    ],
+    "schema_version": "bizhub.agent-module-context.v1",
+    "summary": "国网日用电、账单、余额、能效和采集健康。"
+  },
+  "capabilities": {
+    "provides": [
+      "electricity.read",
+      "electricity.owner-delegation",
+      "operations.external_sync.electricity"
+    ],
+    "requires": [
+      "kernel.profile-registry"
+    ]
+  },
+  "dependencies": [
+    "kernel.profile_registry",
+    "kernel.rule_governance",
+    "master_data",
+    "platform.agent_runtime",
+    "platform.operations"
+  ],
+  "implementation_dependencies": [
+    {
+      "formal_module_dependency": false,
+      "relationship": "delegated_existing_writer",
+      "source_ref": "scripts/import_sgcc_electricity_snapshot.py:main"
+    },
+    {
+      "formal_module_dependency": false,
+      "relationship": "delegated_existing_writer",
+      "source_ref": "scripts/run_sgcc_electricity_sync.py:main"
+    },
+    {
+      "formal_module_dependency": false,
+      "relationship": "delegated_existing_writer",
+      "source_ref": "scripts/sgcc_bizhub_dry_run.py:main"
+    }
+  ],
+  "module_id": "electricity",
+  "module_version": "0.1.0-mcl3",
+  "ownership": {
+    "models": [],
+    "record_types": [
+      {
+        "canonical_writer": "scripts/import_sgcc_electricity_snapshot.py:import_plan",
+        "owner_ref": "electricity:snapshot-import-owner",
+        "record_type": "electricity_snapshot_import"
+      }
+    ],
+    "tables": [
+      {
+        "mode": "delegated_writer",
+        "owner_ref": "electricity:snapshot-import-owner",
+        "table": "electricity_accounts"
+      },
+      {
+        "mode": "delegated_writer",
+        "owner_ref": "electricity:snapshot-import-owner",
+        "table": "electricity_daily_usages"
+      },
+      {
+        "mode": "delegated_writer",
+        "owner_ref": "electricity:snapshot-import-owner",
+        "table": "electricity_monthly_summaries"
+      },
+      {
+        "mode": "delegated_writer",
+        "owner_ref": "electricity:snapshot-import-owner",
+        "table": "electricity_bill_details"
+      },
+      {
+        "mode": "delegated_writer",
+        "owner_ref": "electricity:snapshot-import-owner",
+        "table": "electricity_balance_snapshots"
+      },
+      {
+        "mode": "delegated_writer",
+        "owner_ref": "electricity:snapshot-import-owner",
+        "table": "electricity_sync_batches"
+      }
+    ]
+  },
+  "package": {
+    "backend": "backend.modules.electricity",
+    "frontend_entry": null,
+    "public_api": "backend.modules.electricity.public:module_is_enabled",
+    "source_paths": [
+      "backend/schemas/electricity.py"
+    ]
+  },
+  "schema_version": "bizhub.runtime-module-manifest.v1",
+  "source": {
+    "commit": "d4588ce03b88f689dcf3d7f3027613616230414d",
+    "kind": "generic"
+  },
+  "surfaces": {
+    "actions": [
+      {
+        "action_id": "electricity:read_context",
+        "business_fact_write_enabled": false,
+        "execution_enabled": false,
+        "owner_ref": "electricity:action-provider",
+        "record_types": []
+      },
+      {
+        "action_id": "electricity:collect_evidence",
+        "business_fact_write_enabled": false,
+        "execution_enabled": false,
+        "owner_ref": "electricity:action-provider",
+        "record_types": []
+      },
+      {
+        "action_id": "electricity:preview_business_apply",
+        "business_fact_write_enabled": false,
+        "execution_enabled": false,
+        "owner_ref": "electricity:action-provider",
+        "record_types": [
+          "electricity_snapshot_import"
+        ]
+      },
+      {
+        "action_id": "electricity:record_attention",
+        "business_fact_write_enabled": false,
+        "execution_enabled": false,
+        "owner_ref": "electricity:action-provider",
+        "record_types": []
+      }
+    ],
+    "execution_entrypoints": [
+      {
+        "access": "mutating",
+        "gate_required": true,
+        "kind": "external_scheduler_script",
+        "ref": "scripts/run_sgcc_electricity_sync.py:main"
+      },
+      {
+        "access": "mutating",
+        "gate_required": true,
+        "kind": "external_scheduler_script",
+        "ref": "scripts/import_sgcc_electricity_snapshot.py:main"
+      },
+      {
+        "access": "mutating",
+        "gate_required": true,
+        "kind": "canonical_service_writer",
+        "ref": "scripts/import_sgcc_electricity_snapshot.py:import_plan"
+      },
+      {
+        "access": "read_only",
+        "gate_required": true,
+        "kind": "external_scheduler_script",
+        "ref": "scripts/sgcc_bizhub_dry_run.py:main"
+      },
+      {
+        "access": "read_only",
+        "gate_required": false,
+        "kind": "read_only_projection",
+        "ref": "frontend/src/erpnext/electricity.ts:useElectricityPage"
+      },
+      {
+        "access": "read_only",
+        "gate_required": false,
+        "kind": "read_only_projection",
+        "ref": "frontend/src/erpnext/electricity.ts:useElectricityMonthDetail"
+      }
+    ],
+    "jobs": [],
+    "mcp_tools": [],
+    "migrations": [],
+    "routes": [],
+    "startup_hooks": [],
+    "ui_routes": [
+      {
+        "frontend_entry": "frontend/src/views/OpsElectricityView.vue",
+        "navigation_catalog_id": "section.office",
+        "navigation_key": "用电",
+        "path": "/ops/electricity",
+        "surface_id": "management_web"
+      }
+    ]
+  }
+}

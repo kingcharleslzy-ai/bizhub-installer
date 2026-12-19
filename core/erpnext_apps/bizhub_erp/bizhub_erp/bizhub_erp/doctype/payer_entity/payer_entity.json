@@ -1,0 +1,70 @@
+{
+ "doctype": "DocType",
+ "name": "Payer Entity",
+ "module": "BizHub ERP",
+ "custom": 0,
+ "autoname": "field:entity_name",
+ "naming_rule": "",
+ "istable": 0,
+ "track_changes": 1,
+ "fields": [
+  {
+   "fieldname": "entity_name",
+   "label": "主体名称",
+   "fieldtype": "Data",
+   "reqd": 1,
+   "unique": 1,
+   "idx": 1,
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "tax_id",
+   "label": "税号",
+   "fieldtype": "Data",
+   "reqd": 0,
+   "unique": 0,
+   "idx": 2,
+   "in_list_view": 0
+  },
+  {
+   "fieldname": "disabled",
+   "label": "停用",
+   "fieldtype": "Check",
+   "default": "0",
+   "idx": 3
+  }
+ ],
+ "permissions": [
+  {
+   "role": "Accounts User",
+   "read": 1,
+   "write": 1,
+   "create": 1,
+   "delete": 1
+  },
+  {
+   "role": "Purchase User",
+   "read": 1,
+   "write": 1,
+   "create": 1,
+   "delete": 1
+  },
+  {
+   "role": "System Manager",
+   "read": 1,
+   "write": 1,
+   "create": 1,
+   "delete": 1
+  },
+  {
+   "role": "Sales User",
+   "read": 1,
+   "write": 1,
+   "create": 1,
+   "delete": 1
+  }
+ ],
+ "engine": "InnoDB",
+ "sort_field": "modified",
+ "sort_order": "DESC"
+}

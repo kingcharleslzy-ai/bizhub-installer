@@ -1,0 +1,52 @@
+{
+  "schema_version": "bizhub.agent-handshake.v1",
+  "protocol": {
+    "name": "bizhub-agent-protocol",
+    "version": "1.0.0-draft.1",
+    "minimum_compatible_version": "1.0.0-draft.1"
+  },
+  "system": {
+    "system_id": "bizhub",
+    "context_kind": "source_workspace",
+    "repository": "example/bizhub",
+    "branch": "agent/example-inventory-docs",
+    "head_commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "working_tree_dirty": true,
+    "profile_target": "generic"
+  },
+  "session": {
+    "session_id": "session.demo.001",
+    "role": "observer",
+    "granted_scopes": [
+      "docs.read",
+      "module.read",
+      "system.read"
+    ],
+    "expires_at": null,
+    "default_mode": "read_only"
+  },
+  "discovery": {
+    "transports": ["cli", "mcp"],
+    "operation_registry": "bizhub://platform/operations",
+    "system_map": "bizhub://platform/system-map",
+    "module_registry": "bizhub://platform/modules",
+    "documentation_index": "bizhub://docs/current-contracts"
+  },
+  "safety": {
+    "default_mutation_allowed": false,
+    "runtime_direct_sql_allowed": false,
+    "runtime_arbitrary_command_allowed": false,
+    "production_self_modify_allowed": false,
+    "owner_delegation_required": true,
+    "scope_elevation": "explicit"
+  },
+  "handoff": {
+    "supported": false,
+    "schema_version": null
+  },
+  "diagnostics": {
+    "freshness_at": "2026-08-30T09:00:00+08:00",
+    "missing_context": [],
+    "drift_flags": []
+  }
+}

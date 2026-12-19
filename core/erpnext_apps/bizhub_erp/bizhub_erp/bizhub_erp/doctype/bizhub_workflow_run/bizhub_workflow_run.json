@@ -1,0 +1,156 @@
+{
+ "doctype": "DocType",
+ "name": "BizHub Workflow Run",
+ "module": "BizHub ERP",
+ "engine": "InnoDB",
+ "field_order": [
+  "workflow_id",
+  "status",
+  "environment",
+  "actor_kind",
+  "actor_ref",
+  "trigger_ref",
+  "dedupe_key",
+  "commit_short",
+  "input_summary_json",
+  "output_summary_json",
+  "error_category",
+  "error_detail",
+  "backup_refs_json",
+  "definition_json",
+  "started_at",
+  "finished_at",
+  "steps",
+  "artifacts"
+ ],
+ "fields": [
+  {
+   "fieldname": "workflow_id",
+   "label": "流程",
+   "fieldtype": "Data",
+   "reqd": 1,
+   "search_index": 1,
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "status",
+   "label": "状态",
+   "fieldtype": "Select",
+   "options": "queued\nrunning\nsuccess\nwarning\nfailed\nblocked\nskipped\ndry_run\nabandoned",
+   "reqd": 1,
+   "search_index": 1,
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "environment",
+   "label": "环境",
+   "fieldtype": "Data",
+   "search_index": 1
+  },
+  {
+   "fieldname": "actor_kind",
+   "label": "发起方种类",
+   "fieldtype": "Data"
+  },
+  {
+   "fieldname": "actor_ref",
+   "label": "发起方",
+   "fieldtype": "Data",
+   "length": 160,
+   "search_index": 1
+  },
+  {
+   "fieldname": "trigger_ref",
+   "label": "触发",
+   "fieldtype": "Long Text"
+  },
+  {
+   "fieldname": "dedupe_key",
+   "label": "防重键",
+   "fieldtype": "Data",
+   "unique": 1,
+   "no_copy": 1,
+   "description": "流程＋发起方＋环境＋触发的指纹；同一件只领一次"
+  },
+  {
+   "fieldname": "commit_short",
+   "label": "代码版本",
+   "fieldtype": "Data"
+  },
+  {
+   "fieldname": "input_summary_json",
+   "label": "输入摘要",
+   "fieldtype": "Long Text"
+  },
+  {
+   "fieldname": "output_summary_json",
+   "label": "输出摘要",
+   "fieldtype": "Long Text"
+  },
+  {
+   "fieldname": "error_category",
+   "label": "出错种类",
+   "fieldtype": "Data"
+  },
+  {
+   "fieldname": "error_detail",
+   "label": "出错",
+   "fieldtype": "Long Text"
+  },
+  {
+   "fieldname": "backup_refs_json",
+   "label": "备份",
+   "fieldtype": "Long Text"
+  },
+  {
+   "fieldname": "definition_json",
+   "label": "流程定义",
+   "fieldtype": "Long Text"
+  },
+  {
+   "fieldname": "started_at",
+   "label": "开始",
+   "fieldtype": "Datetime"
+  },
+  {
+   "fieldname": "finished_at",
+   "label": "结束",
+   "fieldtype": "Datetime"
+  },
+  {
+   "fieldname": "steps",
+   "label": "步骤",
+   "fieldtype": "Table",
+   "options": "BizHub Workflow Step"
+  },
+  {
+   "fieldname": "artifacts",
+   "label": "产物",
+   "fieldtype": "Table",
+   "options": "BizHub Workflow Artifact"
+  }
+ ],
+ "permissions": [
+  {
+   "role": "System Manager",
+   "read": 1,
+   "report": 1,
+   "write": 1,
+   "create": 1,
+   "delete": 1
+  },
+  {
+   "role": "BizHub Ledger Writer",
+   "read": 1,
+   "report": 1,
+   "write": 1,
+   "create": 1,
+   "delete": 1
+  }
+ ],
+ "track_changes": 0,
+ "autoname": "autoincrement",
+ "sort_field": "creation",
+ "sort_order": "DESC",
+ "description": "流程账本里当任务队列用的那部分（原后台小库 workflow_runs、steps、artifacts）。自带组件做不到的一点：同一流程、同一发起方、同一触发只领一次，领到时比对状态再改；自带的待办、评论没有这种防重领活。"
+}

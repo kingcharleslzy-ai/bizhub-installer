@@ -1,0 +1,343 @@
+{
+  "activation": {
+    "mode": "build-time",
+    "retains_existing_data_when_disabled": true
+  },
+  "capabilities": {
+    "provides": [
+      "material_inventory.events",
+      "material_inventory.balances",
+      "material_inventory.reads",
+      "document.catalog.material_inventory",
+      "attention.policy.material_inventory",
+      "business.edit_datasets.material_inventory"
+    ],
+    "requires": [
+      "kernel.profile-registry"
+    ]
+  },
+  "dependencies": [
+    "inventory",
+    "kernel.profile_registry",
+    "kernel.runtime",
+    "platform.agent_runtime",
+    "platform.evidence",
+    "procurement_settlement",
+    "platform.operations",
+    "sales",
+    "platform.agent_attention",
+    "platform.source_ingress",
+    "sales_settlement",
+    "master_data"
+  ],
+  "module_id": "material_inventory",
+  "module_version": "0.1.0",
+  "ownership": {
+    "record_types": [],
+    "tables": []
+  },
+  "package": {
+    "backend": "backend.modules.material_inventory",
+    "frontend_entry": null,
+    "public_api": "backend.modules.material_inventory.public:submit_material_move"
+  },
+  "schema_version": "bizhub.runtime-module-manifest.v1",
+  "source": {
+    "commit": "843c09d635a04b4f7936e5e16679a3b75c3f2679",
+    "kind": "generic"
+  },
+  "surfaces": {
+    "actions": [],
+    "jobs": [],
+    "mcp_tools": [],
+    "migrations": [],
+    "routes": [],
+    "ui_routes": [
+      {
+        "frontend_entry": "frontend/src/views/InventoryAnomalyDetailView.vue",
+        "navigation_key": null,
+        "path": "/inventory/anomalies",
+        "surface_id": "management_web"
+      },
+      {
+        "frontend_entry": "frontend/src/views/InventoryMiscView.vue",
+        "navigation_key": null,
+        "path": "/inventory/misc",
+        "surface_id": "management_web"
+      },
+      {
+        "frontend_entry": "frontend/src/views/CrystalProfileView.vue",
+        "navigation_key": null,
+        "path": "/inventory/crystal/:crystal",
+        "surface_id": "management_web"
+      }
+    ],
+    "duty_desk_sources": [
+      {
+        "provider": "backend.modules.material_inventory.public:inventory_review_source",
+        "event_kinds": [
+          {
+            "event_kind": "inventory_stocktake_review",
+            "native_todo": {
+              "scope": "inventory-review",
+              "module": "inventory",
+              "status": "Open",
+              "roles": [
+                "Stock Manager"
+              ]
+            },
+            "incident_scope": "inventory-stocktake",
+            "incident_id": "object_id",
+            "case_priority": 9
+          },
+          {
+            "event_kind": "inventory_unit_conversion_review",
+            "native_todo": {
+              "scope": "inventory-review",
+              "module": "inventory",
+              "status": "Open",
+              "roles": [
+                "Stock Manager"
+              ]
+            },
+            "incident_scope": "inventory-unit-conversion",
+            "incident_id": "object_id",
+            "case_priority": 9
+          },
+          {
+            "event_kind": "delivery_order_line_review",
+            "native_todo": {
+              "scope": "inventory-review",
+              "module": "sales",
+              "status": "Open",
+              "roles": [
+                "Sales Manager"
+              ]
+            },
+            "incident_scope": "delivery-order-line",
+            "incident_id": "object_id",
+            "case_priority": 9
+          },
+          {
+            "event_kind": "delivery_price_review",
+            "native_todo": {
+              "scope": "inventory-review",
+              "module": "sales",
+              "status": "Open",
+              "roles": [
+                "Sales Manager"
+              ]
+            },
+            "incident_scope": "delivery-price",
+            "incident_id": "object_id",
+            "case_priority": 9
+          },
+          {
+            "event_kind": "return_receivable_review",
+            "native_todo": {
+              "scope": "inventory-review",
+              "module": "sales",
+              "status": "Open",
+              "roles": [
+                "Sales Manager"
+              ]
+            },
+            "incident_scope": "return-receivable",
+            "incident_id": "object_id",
+            "case_priority": 9
+          },
+          {
+            "event_kind": "sales_price_return_review",
+            "native_todo": {
+              "scope": "inventory-review",
+              "module": "sales",
+              "status": "Open",
+              "roles": [
+                "Sales Manager"
+              ]
+            },
+            "incident_scope": "sales-price-return",
+            "incident_id": "object_id",
+            "case_priority": 9
+          }
+        ]
+      }
+    ],
+    "execution_entrypoints": [
+      {
+        "kind": "typed_owner_adapter",
+        "ref": "frontend/src/components/CrystalProfileContent.vue:registerOutput",
+        "access": "mutating",
+        "gate_required": true
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/components/CrystalMovementList.vue:CrystalMovementList",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/components/CrystalProfileContent.vue:CrystalProfileContent",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/components/CrystalProfileLookup.vue:CrystalProfileLookup",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/components/InventoryAsOfPicker.vue:InventoryAsOfPicker",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/components/InventoryLedgerFrame.vue:InventoryLedgerFrame",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/components/inventory/BatchDetail.vue:BatchDetail",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/components/inventory/BatchFlow.vue:BatchFlow",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/components/inventory/BatchLifecycle.vue:BatchLifecycle",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/components/inventory/ConsumablesBalances.vue:ConsumablesBalances",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/components/inventory/ConsumablesInventoryLedger.vue:ConsumablesInventoryLedger",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/components/inventory/ConsumablesMovementDetail.vue:ConsumablesMovementDetail",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/components/inventory/ConsumablesMovements.vue:ConsumablesMovements",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/components/inventory/ConsumablesRegistration.vue:ConsumablesRegistration",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/components/inventory/RoughInventoryLedger.vue:RoughInventoryLedger",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/components/inventory/SubcontractingBatches.vue:SubcontractingBatches",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/components/inventory/WaferInventoryLedger.vue:WaferInventoryLedger",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/erpnext/consumables.ts:archiveName",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/erpnext/crystalProfile.ts:useCrystalBatches",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/erpnext/inventory.ts:useGroupItems",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/erpnext/inventoryLifecycle.ts:lifecycleOptions",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/erpnext/inventoryProfile.ts:inventoryPages",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/erpnext/inventoryRoute.ts:inventorySiteDay",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/erpnext/inventoryWarehouseFlow.ts:hasFlow",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/erpnext/itemHotness.ts:useItemHotness",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/erpnext/platinumCategories.ts:usePlatinumCategories",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "canonical_service_writer",
+        "ref": "backend/modules/material_inventory/trade_ledger_apply.py:apply_sales_batch_payload",
+        "access": "mutating",
+        "gate_required": true
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "backend/modules/material_inventory/trade_ledger_apply.py:preview_sales_batch_payload",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "canonical_service_writer",
+        "ref": "backend/modules/material_inventory/trade_ledger_apply.py:apply_material_inventory_event_payload",
+        "access": "mutating",
+        "gate_required": true
+      }
+    ]
+  }
+}

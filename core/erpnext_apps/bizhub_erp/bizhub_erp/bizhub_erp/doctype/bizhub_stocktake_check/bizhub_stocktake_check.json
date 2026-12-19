@@ -1,0 +1,118 @@
+{
+ "doctype": "DocType",
+ "name": "BizHub Stocktake Check",
+ "module": "BizHub ERP",
+ "engine": "InnoDB",
+ "autoname": "hash",
+ "sort_field": "stocktake_date",
+ "sort_order": "DESC",
+ "permissions": [
+  {
+   "role": "System Manager",
+   "read": 1,
+   "report": 1,
+   "write": 1,
+   "create": 1
+  },
+  {
+   "role": "Accounts Manager",
+   "read": 1,
+   "report": 1,
+   "write": 1,
+   "create": 1
+  },
+  {
+   "role": "Accounts User",
+   "read": 1,
+   "report": 1
+  },
+  {
+   "role": "BizHub Ledger Writer",
+   "read": 1,
+   "report": 1,
+   "write": 1,
+   "create": 1
+  },
+  {
+   "role": "Stock Manager",
+   "read": 1,
+   "report": 1,
+   "write": 1,
+   "create": 1
+  },
+  {
+   "role": "BizHub 页面写账",
+   "read": 1,
+   "report": 1,
+   "write": 1,
+   "create": 1
+  },
+  {
+   "role": "BizHub 盘点员",
+   "read": 1,
+   "report": 1,
+   "write": 1,
+   "create": 1
+  }
+ ],
+ "field_order": [
+  "stocktake_date",
+  "effective_date",
+  "section",
+  "source_kind",
+  "notes",
+  "bizhub_source_key",
+  "items",
+  "codes"
+ ],
+ "fields": [
+  {
+   "fieldname": "stocktake_date",
+   "label": "盘点日期",
+   "fieldtype": "Date",
+   "reqd": 1
+  },
+  {
+   "fieldname": "effective_date",
+   "label": "生效日期",
+   "fieldtype": "Date"
+  },
+  {
+   "fieldname": "section",
+   "label": "盘点范围",
+   "fieldtype": "Select",
+   "options": "rough\nplatinum_coded",
+   "reqd": 1
+  },
+  {
+   "fieldname": "source_kind",
+   "label": "来源类型",
+   "fieldtype": "Data"
+  },
+  {
+   "fieldname": "notes",
+   "label": "备注",
+   "fieldtype": "Small Text"
+  },
+  {
+   "fieldname": "bizhub_source_key",
+   "label": "来源键",
+   "fieldtype": "Data",
+   "read_only": 1,
+   "unique": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "items",
+   "label": "核对明细",
+   "fieldtype": "Table",
+   "options": "BizHub Stocktake Check Item"
+  },
+  {
+   "fieldname": "codes",
+   "label": "编号核对",
+   "fieldtype": "Table",
+   "options": "BizHub Stocktake Check Code"
+  }
+ ]
+}

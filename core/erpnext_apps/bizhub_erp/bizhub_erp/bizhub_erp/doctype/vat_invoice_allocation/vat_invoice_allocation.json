@@ -1,0 +1,54 @@
+{
+ "doctype": "DocType",
+ "name": "VAT Invoice Allocation",
+ "module": "BizHub ERP",
+ "custom": 0,
+ "istable": 1,
+ "editable_grid": 1,
+ "fields": [
+  {
+   "fieldname": "reference_doctype",
+   "label": "单据类型",
+   "fieldtype": "Link",
+   "options": "DocType",
+   "reqd": 1,
+   "in_list_view": 1,
+   "columns": 2,
+   "idx": 1,
+   "allow_on_submit": 1
+  },
+  {
+   "fieldname": "reference_name",
+   "label": "单号",
+   "fieldtype": "Data",
+   "reqd": 1,
+   "in_list_view": 1,
+   "search_index": 1,
+   "columns": 3,
+   "idx": 2,
+   "allow_on_submit": 1
+  },
+  {
+   "fieldname": "allocated_amount",
+   "label": "分到多少（价税合计）",
+   "fieldtype": "Currency",
+   "reqd": 1,
+   "in_list_view": 1,
+   "columns": 2,
+   "idx": 3,
+   "allow_on_submit": 1
+  },
+  {
+   "fieldname": "bizhub_line_key",
+   "label": "来源明细键",
+   "fieldtype": "Data",
+   "hidden": 1,
+   "read_only": 1,
+   "no_copy": 1
+  }
+ ],
+ "permissions": [],
+ "engine": "InnoDB",
+ "sort_field": "modified",
+ "sort_order": "DESC"
+}

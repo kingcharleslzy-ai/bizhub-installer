@@ -1,0 +1,246 @@
+{
+  "activation": {
+    "disabled_error_code": "platform_module_disabled",
+    "mode": "build-time",
+    "retains_existing_data_when_disabled": true
+  },
+  "capabilities": {
+    "provides": [
+      "kernel.runtime.read",
+      "kernel.runtime.composition"
+    ],
+    "requires": [
+      "kernel.profile-registry",
+      "kernel.numeric"
+    ]
+  },
+  "dependencies": [
+    "kernel.profile_registry",
+    "kernel.numeric"
+  ],
+  "implementation_dependencies": [],
+  "module_id": "kernel.runtime",
+  "module_version": "0.1.0-rg2",
+  "ownership": {
+    "models": [],
+    "record_types": [],
+    "tables": [
+      {
+        "canonical_writer": "backend/kernel/runtime/documents/lifecycle.py:apply",
+        "classification": "module_owned_table",
+        "mode": "delegated_writer",
+        "owner_ref": "kernel.runtime:document-lifecycle",
+        "table": "business_document_links"
+      },
+      {
+        "canonical_writer": "backend/kernel/runtime/documents/lifecycle.py:apply",
+        "classification": "module_owned_table",
+        "mode": "delegated_writer",
+        "owner_ref": "kernel.runtime:document-lifecycle",
+        "table": "business_document_versions"
+      },
+      {
+        "canonical_writer": "backend/kernel/runtime/documents/lifecycle.py:apply",
+        "classification": "module_owned_table",
+        "mode": "delegated_writer",
+        "owner_ref": "kernel.runtime:document-lifecycle",
+        "table": "business_documents"
+      },
+      {
+        "canonical_writer": "backend/kernel/runtime/stocktake.py:StocktakeSheets.save",
+        "classification": "module_owned_table",
+        "mode": "delegated_writer",
+        "owner_ref": "kernel.runtime:stocktake-sheets",
+        "table": "inventory_stocktake_records"
+      },
+      {
+        "canonical_writer": "backend/kernel/runtime/item_observations.py:ItemObservations.apply",
+        "classification": "module_owned_table",
+        "mode": "delegated_writer",
+        "owner_ref": "kernel.runtime:item-observations",
+        "table": "item_measurements"
+      },
+      {
+        "canonical_writer": "backend/kernel/runtime/item_observations.py:ItemObservations.apply",
+        "classification": "module_owned_table",
+        "mode": "delegated_writer",
+        "owner_ref": "kernel.runtime:item-observations",
+        "table": "item_observation_batches"
+      },
+      {
+        "canonical_writer": "backend/kernel/runtime/item_observations.py:ItemObservations.apply",
+        "classification": "module_owned_table",
+        "mode": "delegated_writer",
+        "owner_ref": "kernel.runtime:item-observations",
+        "table": "item_placements"
+      }
+    ]
+  },
+  "package": {
+    "backend": "backend.kernel.runtime",
+    "frontend_entry": null,
+    "public_api": "backend.kernel.runtime.public:module_is_enabled"
+  },
+  "schema_version": "bizhub.runtime-module-manifest.v1",
+  "source": {
+    "commit": "d4588ce03b88f689dcf3d7f3027613616230414d",
+    "kind": "kernel"
+  },
+  "surfaces": {
+    "actions": [],
+    "execution_entrypoints": [
+      {
+        "kind": "read_only_projection",
+        "ref": "backend/database.py:Base",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "access": "read_only",
+        "gate_required": false,
+        "kind": "read_only_projection",
+        "ref": "backend/kernel/runtime/business_write_ownership_service.py:get_business_write_owner"
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "backend/architecture/core_business_operation_gate.py:require_trade_record_module_enabled",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "ref": "backend/kernel/runtime/documents/lifecycle.py:apply",
+        "kind": "canonical_service_writer",
+        "access": "mutating",
+        "gate_required": true
+      },
+      {
+        "ref": "backend/kernel/runtime/documents/lifecycle.py:cancel",
+        "kind": "canonical_service_writer",
+        "access": "mutating",
+        "gate_required": true
+      },
+      {
+        "ref": "backend/kernel/runtime/documents/lifecycle.py:cancel_by_source",
+        "kind": "canonical_service_writer",
+        "access": "mutating",
+        "gate_required": true
+      },
+      {
+        "ref": "backend/kernel/runtime/documents/lifecycle.py:update_after_submit",
+        "kind": "canonical_service_writer",
+        "access": "mutating",
+        "gate_required": true
+      },
+      {
+        "ref": "backend/kernel/runtime/documents/lifecycle.py:intake",
+        "kind": "read_only_projection",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "ref": "backend/kernel/runtime/documents/lifecycle.py:readback",
+        "kind": "read_only_projection",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "ref": "backend/kernel/runtime/documents/catalog.py:document_catalog",
+        "kind": "read_only_projection",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "ref": "backend/kernel/runtime/documents/invariants.py:check_invariants",
+        "kind": "read_only_projection",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "ref": "backend/kernel/runtime/documents/existing_document.py:decide_existing_document",
+        "kind": "read_only_projection",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "backend/kernel/runtime/process_route.py:ProcessRoute",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "backend/main.py:create_app",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "backend/architecture/enterprise_operations_public.py:module_is_enabled",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "backend/architecture/runtime_startup.py:initialize_runtime",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "backend/architecture/profile_registry.py:get_runtime_registry",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "canonical_service_writer",
+        "ref": "backend/runtime_lifecycle.py:ensure_live_database_ready",
+        "access": "mutating",
+        "gate_required": true
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "backend/runtime_lifecycle.py:stop_live_background_tasks",
+        "access": "read_only",
+        "gate_required": false
+      }
+    ],
+    "jobs": [
+      {
+        "entrypoint": "backend.kernel.runtime.public:job_factory",
+        "job_id": "runtime_compute",
+        "runtime_ref": "create_task|backend/kernel/runtime/read_model_cache.py|compute()"
+      },
+      {
+        "entrypoint": "backend.kernel.runtime.public:job_factory",
+        "job_id": "runtime_refresh",
+        "runtime_ref": "create_task|backend/kernel/runtime/read_model_cache.py|refresh()"
+      },
+      {
+        "entrypoint": "backend.kernel.runtime.public:job_factory",
+        "job_id": "runtime_run_supervised_loop_name_factory",
+        "runtime_ref": "create_task|backend/worker_main.py|run_supervised_loop(name, factory)"
+      },
+      {
+        "entrypoint": "backend.kernel.runtime.public:job_factory",
+        "job_id": "runtime_shutdown_requested_wait",
+        "runtime_ref": "create_task|backend/worker_main.py|shutdown_requested.wait()"
+      }
+    ],
+    "mcp_tools": [],
+    "migrations": [],
+    "routes": [
+      {
+        "method": "GET",
+        "path": "/api/health",
+        "surface_id": "management_api"
+      },
+      {
+        "method": "GET",
+        "path": "/health",
+        "surface_id": "management_api"
+      }
+    ],
+    "startup_hooks": [],
+    "ui_routes": []
+  }
+}

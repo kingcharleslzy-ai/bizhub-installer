@@ -1,0 +1,337 @@
+{
+ "doctype": "DocType",
+ "name": "VAT Invoice",
+ "module": "BizHub ERP",
+ "custom": 0,
+ "istable": 0,
+ "is_submittable": 1,
+ "track_changes": 1,
+ "autoname": "naming_series:",
+ "naming_rule": "By \"Naming Series\" field",
+ "title_field": "invoice_no",
+ "show_title_field_in_link": 1,
+ "search_fields": "invoice_no,party_name,payer_entity",
+ "fields": [
+  {
+   "fieldname": "naming_series",
+   "label": "编号规则",
+   "fieldtype": "Select",
+   "options": "VAT-.YYYY.-",
+   "default": "VAT-.YYYY.-",
+   "reqd": 1,
+   "hidden": 1,
+   "no_copy": 1,
+   "print_hide": 1,
+   "idx": 1
+  },
+  {
+   "fieldname": "invoice_no",
+   "label": "票号",
+   "fieldtype": "Data",
+   "reqd": 1,
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "in_global_search": 1,
+   "search_index": 1,
+   "bold": 1,
+   "idx": 2
+  },
+  {
+   "fieldname": "direction",
+   "label": "方向",
+   "fieldtype": "Select",
+   "options": "销项\n进项",
+   "reqd": 1,
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "idx": 3
+  },
+  {
+   "fieldname": "payer_entity",
+   "label": "我方主体",
+   "fieldtype": "Link",
+   "options": "Payer Entity",
+   "reqd": 1,
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "search_index": 1,
+   "idx": 4
+  },
+  {
+   "fieldname": "company",
+   "label": "公司（账本）",
+   "fieldtype": "Link",
+   "options": "Company",
+   "reqd": 1,
+   "remember_last_selected_value": 1,
+   "idx": 5
+  },
+  {
+   "fieldname": "posting_date",
+   "label": "开票日期",
+   "fieldtype": "Date",
+   "reqd": 1,
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "search_index": 1,
+   "idx": 6
+  },
+  {
+   "fieldname": "column_break_head",
+   "label": "",
+   "fieldtype": "Column Break",
+   "idx": 7
+  },
+  {
+   "fieldname": "party_type",
+   "label": "对方类型",
+   "fieldtype": "Link",
+   "options": "DocType",
+   "read_only": 1,
+   "description": "销项是客户，进项是供应方，按方向自动定",
+   "idx": 8
+  },
+  {
+   "fieldname": "party",
+   "label": "对方（ERPNext 里的客户或供应方）",
+   "fieldtype": "Dynamic Link",
+   "options": "party_type",
+   "in_standard_filter": 1,
+   "search_index": 1,
+   "idx": 9
+  },
+  {
+   "fieldname": "party_name",
+   "label": "对方名称（票面）",
+   "fieldtype": "Data",
+   "reqd": 1,
+   "in_list_view": 1,
+   "in_global_search": 1,
+   "idx": 10
+  },
+  {
+   "fieldname": "party_tax_id",
+   "label": "对方税号",
+   "fieldtype": "Data",
+   "idx": 11
+  },
+  {
+   "fieldname": "invoice_type",
+   "label": "票种",
+   "fieldtype": "Select",
+   "idx": 12,
+   "options": "\n数电发票（增值税专用发票）\n数电发票（普通发票）\n数电发票（航空运输电子客票行程单）\n数电发票（铁路电子客票）\n数电发票（机动车销售统一发票）\n数电发票（二手车销售统一发票）\n数电纸质发票（增值税专用发票）\n数电纸质发票（普通发票）\n数电纸质发票（机动车销售统一发票）\n数电纸质发票（二手车销售统一发票）\n增值税专用发票\n增值税普通发票\n增值税电子专用发票\n增值税电子普通发票\n增值税普通发票（卷票）\n增值税电子普通发票（通行费）\n机动车销售统一发票\n二手车销售统一发票",
+   "allow_on_submit": 1
+  },
+  {
+   "fieldname": "invoice_status",
+   "label": "票的状态",
+   "fieldtype": "Select",
+   "idx": 13,
+   "options": "\n正常\n已作废\n已红冲-全额\n已红冲-部分",
+   "allow_on_submit": 1
+  },
+  {
+   "fieldname": "bizhub_business_classification",
+   "label": "业务标签",
+   "fieldtype": "Data",
+   "in_standard_filter": 1,
+   "allow_on_submit": 1
+  },
+  {
+   "fieldname": "is_return",
+   "label": "红字票",
+   "fieldtype": "Check",
+   "default": "0",
+   "idx": 14
+  },
+  {
+   "fieldname": "return_against",
+   "label": "原票",
+   "fieldtype": "Link",
+   "options": "VAT Invoice",
+   "depends_on": "eval:doc.is_return",
+   "search_index": 1,
+   "idx": 15
+  },
+  {
+   "fieldname": "section_amounts",
+   "label": "金额",
+   "fieldtype": "Section Break",
+   "idx": 16
+  },
+  {
+   "fieldname": "net_total",
+   "label": "不含税金额",
+   "fieldtype": "Currency",
+   "idx": 17
+  },
+  {
+   "fieldname": "tax_amount",
+   "label": "税额",
+   "fieldtype": "Currency",
+   "idx": 18
+  },
+  {
+   "fieldname": "column_break_amounts",
+   "label": "",
+   "fieldtype": "Column Break",
+   "idx": 19
+  },
+  {
+   "fieldname": "grand_total",
+   "label": "价税合计",
+   "fieldtype": "Currency",
+   "reqd": 1,
+   "in_list_view": 1,
+   "idx": 20
+  },
+  {
+   "fieldname": "allocated_total",
+   "label": "已分配",
+   "fieldtype": "Currency",
+   "read_only": 1,
+   "no_copy": 1,
+   "idx": 21,
+   "allow_on_submit": 1
+  },
+  {
+   "fieldname": "allocated_before_cutover",
+   "label": "起算日前已分（销售不在 ERPNext）",
+   "fieldtype": "Currency",
+   "read_only": 1,
+   "description": "本地挂在起算日（2025-12-31）及以前老出货上的部分，那些出货在 ERPNext 里没有销售单。已分配＝分配行合计＋这一栏。"
+  },
+  {
+   "fieldname": "unallocated_amount",
+   "label": "未分配",
+   "fieldtype": "Currency",
+   "read_only": 1,
+   "no_copy": 1,
+   "idx": 23,
+   "allow_on_submit": 1
+  },
+  {
+   "fieldname": "section_allocations",
+   "label": "分配",
+   "fieldtype": "Section Break",
+   "description": "这张票分到哪几张销售单（销项）或采购应付单（进项），各分多少",
+   "idx": 24
+  },
+  {
+   "fieldname": "allocations",
+   "label": "分配",
+   "fieldtype": "Table",
+   "options": "VAT Invoice Allocation",
+   "allow_on_submit": 1,
+   "idx": 25
+  },
+  {
+   "fieldname": "section_face_lines",
+   "label": "票面",
+   "fieldtype": "Section Break",
+   "idx": 26
+  },
+  {
+   "fieldname": "face_lines",
+   "label": "逐品种票面明细",
+   "fieldtype": "Table",
+   "options": "VAT Invoice Face Line",
+   "allow_on_submit": 1,
+   "idx": 27
+  },
+  {
+   "fieldname": "section_source",
+   "label": "来源",
+   "fieldtype": "Section Break",
+   "collapsible": 1,
+   "idx": 28
+  },
+  {
+   "fieldname": "bizhub_source_key",
+   "label": "来源键",
+   "fieldtype": "Data",
+   "read_only": 1,
+   "no_copy": 1,
+   "search_index": 1,
+   "idx": 29
+  },
+  {
+   "fieldname": "amended_from",
+   "label": "修订自",
+   "fieldtype": "Link",
+   "options": "VAT Invoice",
+   "read_only": 1,
+   "no_copy": 1,
+   "print_hide": 1,
+   "idx": 30
+  }
+ ],
+ "permissions": [
+  {
+   "role": "BizHub Ledger Writer",
+   "read": 1,
+   "write": 1,
+   "create": 1,
+   "submit": 1,
+   "cancel": 1,
+   "amend": 1,
+   "report": 1,
+   "export": 1,
+   "print": 1
+  },
+  {
+   "role": "Accounts Manager",
+   "read": 1,
+   "write": 1,
+   "create": 1,
+   "submit": 1,
+   "cancel": 1,
+   "amend": 1,
+   "report": 1,
+   "export": 1,
+   "print": 1,
+   "delete": 1
+  },
+  {
+   "role": "Accounts User",
+   "read": 1,
+   "write": 1,
+   "create": 1,
+   "submit": 1,
+   "cancel": 1,
+   "amend": 1,
+   "report": 1,
+   "export": 1,
+   "print": 1
+  },
+  {
+   "role": "System Manager",
+   "read": 1,
+   "write": 1,
+   "create": 1,
+   "submit": 1,
+   "cancel": 1,
+   "amend": 1,
+   "report": 1,
+   "export": 1,
+   "print": 1,
+   "delete": 1
+  },
+  {
+   "role": "Sales User",
+   "read": 1,
+   "report": 1,
+   "print": 1
+  },
+  {
+   "role": "Purchase User",
+   "read": 1,
+   "report": 1,
+   "print": 1
+  }
+ ],
+ "engine": "InnoDB",
+ "sort_field": "posting_date",
+ "sort_order": "DESC"
+}

@@ -1,0 +1,303 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://bizhub.local/contracts/bizhub_module_candidate.v1.schema.json",
+  "title": "BizHub Agent-generated module candidate v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "module_manifest",
+    "package",
+    "ownership",
+    "action_contracts",
+    "agent_generation",
+    "tests",
+    "lifecycle"
+  ],
+  "properties": {
+    "schema_version": {"const": "bizhub.module-candidate.v1"},
+    "module_manifest": {"$ref": "#/$defs/moduleManifest"},
+    "package": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "package_id",
+        "backend_package",
+        "public_api",
+        "frontend_entry",
+        "migration_paths",
+        "job_entrypoints",
+        "secret_refs"
+      ],
+      "properties": {
+        "package_id": {"type": "string", "pattern": "^[a-z][a-z0-9_]*$", "maxLength": 100},
+        "backend_package": {"type": "string", "pattern": "^backend\\.modules(?:\\.[a-z][a-z0-9_]*)+$"},
+        "public_api": {"type": "string", "pattern": "^backend\\.modules(?:\\.[a-z][a-z0-9_]*)+\\.public$"},
+        "frontend_entry": {
+          "type": ["string", "null"],
+          "pattern": "^frontend/src/modules/[A-Za-z0-9_./-]+$"
+        },
+        "migration_paths": {"$ref": "#/$defs/relativePathSet"},
+        "job_entrypoints": {"$ref": "#/$defs/pythonEntrypointSet"},
+        "secret_refs": {"$ref": "#/$defs/secretRefSet"}
+      }
+    },
+    "ownership": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["tables", "record_types", "events"],
+      "properties": {
+        "tables": {"$ref": "#/$defs/identifierSet"},
+        "record_types": {"$ref": "#/$defs/identifierSet"},
+        "events": {"$ref": "#/$defs/identifierSet"}
+      }
+    },
+    "action_contracts": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "action_id",
+          "input_schema",
+          "preview_entrypoint",
+          "apply_entrypoint",
+          "readback_entrypoint",
+          "idempotency_key",
+          "correction_policy"
+        ],
+        "properties": {
+          "action_id": {"type": "string", "pattern": "^[a-z][a-z0-9_]*$"},
+          "input_schema": {"$ref": "#/$defs/relativePath"},
+          "preview_entrypoint": {"$ref": "#/$defs/pythonEntrypoint"},
+          "apply_entrypoint": {"$ref": "#/$defs/pythonEntrypoint"},
+          "readback_entrypoint": {"$ref": "#/$defs/pythonEntrypoint"},
+          "idempotency_key": {"type": "string", "minLength": 1, "maxLength": 160},
+          "correction_policy": {"type": "string", "minLength": 1, "maxLength": 500}
+        }
+      }
+    },
+    "agent_generation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "change_level",
+        "generated_in_isolated_worktree",
+        "production_self_modify",
+        "direct_sql_enabled",
+        "exact_plan_approval_required",
+        "customer_payload_committed"
+      ],
+      "properties": {
+        "change_level": {"const": "server_business_module"},
+        "generated_in_isolated_worktree": {"const": true},
+        "production_self_modify": {"const": false},
+        "direct_sql_enabled": {"const": false},
+        "exact_plan_approval_required": {"const": true},
+        "customer_payload_committed": {"const": false}
+      }
+    },
+    "tests": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["categories", "synthetic_fixture_paths"],
+      "properties": {
+        "categories": {"$ref": "#/$defs/testCategorySet"},
+        "synthetic_fixture_paths": {"$ref": "#/$defs/relativePathSet"}
+      }
+    },
+    "lifecycle": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "activation",
+        "backup_before_update",
+        "uninstall_data_policy",
+        "rollback_strategy"
+      ],
+      "properties": {
+        "activation": {"const": "build_time"},
+        "backup_before_update": {"const": true},
+        "uninstall_data_policy": {"const": "retain"},
+        "rollback_strategy": {"type": "string", "minLength": 1, "maxLength": 500}
+      }
+    }
+  },
+  "$defs": {
+    "moduleManifest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema_version",
+        "module_id",
+        "display_name",
+        "module_version",
+        "source",
+        "kind",
+        "api_prefix",
+        "dependencies",
+        "provides_capabilities",
+        "requires_capabilities",
+        "owns_entities",
+        "ui_sections",
+        "read_apis",
+        "actions",
+        "import_resources",
+        "governance"
+      ],
+      "properties": {
+        "schema_version": {"const": "bizhub.module-manifest.v1"},
+        "module_id": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9]*(?:[._-][a-z0-9]+)*$",
+          "maxLength": 100
+        },
+        "display_name": {"type": "string", "minLength": 1, "maxLength": 80},
+        "module_version": {
+          "type": "string",
+          "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+(?:[-+][A-Za-z0-9.-]+)?$"
+        },
+        "source": {"enum": ["builtin", "customer_private"]},
+        "kind": {"enum": ["business", "integration", "experience"]},
+        "api_prefix": {"type": "string", "maxLength": 160},
+        "dependencies": {"$ref": "#/$defs/stringSet"},
+        "provides_capabilities": {"$ref": "#/$defs/stringSet"},
+        "requires_capabilities": {"$ref": "#/$defs/stringSet"},
+        "owns_entities": {"$ref": "#/$defs/identifierSet"},
+        "ui_sections": {"$ref": "#/$defs/stringSet"},
+        "read_apis": {"$ref": "#/$defs/stringSet"},
+        "import_resources": {"$ref": "#/$defs/stringSet"},
+        "actions": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["action_id", "scope", "mode"],
+            "properties": {
+              "action_id": {"type": "string", "pattern": "^[a-z][a-z0-9_]*$"},
+              "scope": {"type": "string", "minLength": 1, "maxLength": 80},
+              "mode": {"const": "owner_write"}
+            }
+          }
+        },
+        "governance": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "formal_writer",
+            "preview_required",
+            "readback_required",
+            "direct_sql_via_mcp",
+            "cross_module_table_writes",
+            "runtime_activation"
+          ],
+          "properties": {
+            "formal_writer": {"enum": ["none", "module_owner", "delegated_owner"]},
+            "preview_required": {"type": "boolean"},
+            "readback_required": {"const": true},
+            "direct_sql_via_mcp": {"const": false},
+            "cross_module_table_writes": {"const": false},
+            "runtime_activation": {"const": "build_time"}
+          },
+          "allOf": [
+            {
+              "if": {"properties": {"formal_writer": {"const": "none"}}},
+              "then": {"properties": {"preview_required": {"const": false}}},
+              "else": {"properties": {"preview_required": {"const": true}}}
+            }
+          ]
+        }
+      },
+      "allOf": [
+        {
+          "if": {"properties": {"source": {"const": "customer_private"}}},
+          "then": {
+            "properties": {
+              "module_id": {"pattern": "^customer\\.[a-z0-9]+(?:[._-][a-z0-9]+)+$"},
+              "api_prefix": {"pattern": "^/api/extensions/[a-z][a-z0-9-]*(?:/[a-z0-9-]+)*$"}
+            }
+          },
+          "else": {"properties": {"api_prefix": {"const": ""}}}
+        },
+        {
+          "if": {
+            "properties": {
+              "governance": {
+                "properties": {"formal_writer": {"const": "none"}},
+                "required": ["formal_writer"]
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "owns_entities": {"maxItems": 0},
+              "actions": {"maxItems": 0},
+              "import_resources": {"maxItems": 0}
+            }
+          }
+        }
+      ]
+    },
+    "stringSet": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {"type": "string", "minLength": 1, "maxLength": 160}
+    },
+    "identifierSet": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {"type": "string", "pattern": "^[a-z][a-z0-9_]*$", "maxLength": 100}
+    },
+    "relativePath": {
+      "type": "string",
+      "pattern": "^(?!/)(?!.*(?:^|/)\\.\\.(?:/|$))[A-Za-z0-9_./-]+$",
+      "maxLength": 240
+    },
+    "relativePathSet": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {"$ref": "#/$defs/relativePath"}
+    },
+    "pythonEntrypoint": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_.]*:[a-z][a-z0-9_]*$",
+      "maxLength": 240
+    },
+    "pythonEntrypointSet": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {"$ref": "#/$defs/pythonEntrypoint"}
+    },
+    "secretRefSet": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "pattern": "^(env|keychain|secret_file):[A-Za-z0-9_./-]+$",
+        "maxLength": 240
+      }
+    },
+    "testCategorySet": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "enum": [
+          "manifest",
+          "dependency",
+          "synthetic_success",
+          "replay",
+          "tamper",
+          "concurrency",
+          "authorization",
+          "migration",
+          "backup_restore",
+          "rollback",
+          "readback",
+          "disabled_boot"
+        ]
+      }
+    }
+  }
+}

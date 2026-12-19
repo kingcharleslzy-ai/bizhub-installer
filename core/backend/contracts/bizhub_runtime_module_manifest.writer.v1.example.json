@@ -1,0 +1,58 @@
+{
+  "schema_version": "bizhub.runtime-module-manifest.v1",
+  "module_id": "master-data",
+  "module_version": "0.1.0-design",
+  "source": {"kind": "generic", "commit": "2115984ef40a1c687bd261f6c1d34f2d0568b34f"},
+  "package": {
+    "backend": "backend.modules.master_data",
+    "public_api": "backend.modules.master_data.public",
+    "frontend_entry": "frontend/src/modules/master-data/index.ts"
+  },
+  "dependencies": ["kernel.profile_registry"],
+  "capabilities": {"provides": ["master_data.party"], "requires": ["kernel.profile-registry"]},
+  "surfaces": {
+    "routes": [
+      {"surface_id": "management_api", "method": "GET", "path": "/api/master-data/parties"},
+      {"surface_id": "management_api", "method": "POST", "path": "/api/master-data/parties"}
+    ],
+    "ui_routes": [
+      {
+        "surface_id": "management_web",
+        "path": "/master-data",
+        "navigation_key": "master-data",
+        "frontend_entry": "frontend/src/modules/master-data/index.ts"
+      }
+    ],
+    "jobs": [],
+    "mcp_tools": [],
+    "actions": [
+      {
+        "action_id": "master_data.party.apply",
+        "record_types": ["business_party"],
+        "owner_ref": "backend.modules.master_data.public:party_owner"
+      }
+    ],
+    "migrations": [
+      {
+        "migration_id": "generic-kernel:master-data-001",
+        "lineage_id": "generic-kernel",
+        "owner_ref": "backend.modules.master_data.public:migrations",
+        "dependencies": ["generic-kernel:baseline-001"],
+        "checksum": "0000000000000000000000000000000000000000000000000000000000000000"
+      }
+    ]
+  },
+  "ownership": {
+    "record_types": [
+      {"record_type": "business_party", "owner_ref": "backend.modules.master_data.public:party_owner"}
+    ],
+    "tables": [
+      {
+        "table": "business_parties",
+        "mode": "formal_writer",
+        "owner_ref": "backend.modules.master_data.public:party_owner"
+      }
+    ]
+  },
+  "activation": {"mode": "build-time", "retains_existing_data_when_disabled": true}
+}

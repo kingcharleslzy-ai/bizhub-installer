@@ -1,0 +1,25 @@
+/* 采购各页（台账形态，照销售流水标准页）。不套框，一块和一块之间靠留白和细线分开；颜色、字号全部来自 tokens.css。 */
+.purchase-ledger { display: flex; flex-direction: column; gap: var(--ds-space-4); min-width: 0; }
+.purchase-filters { display: flex; flex-wrap: wrap; align-items: center; gap: var(--ds-space-2) var(--ds-space-3); }
+.purchase-filters a, .purchase-card a, .purchase-detail a { color: var(--ds-link); }
+.purchase-strip { margin: var(--ds-space-2) 0; }
+.purchase-meta { margin: 0; color: var(--ds-secondary); font-size: var(--ds-fs-caption); }
+.purchase-muted { color: var(--ds-muted); }
+.purchase-error { color: var(--ds-danger); }
+.purchase-card { min-width: 0; border-top: 1px solid var(--ds-line); }
+.purchase-words { display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--ds-space-1) var(--ds-space-2); min-width: 0; overflow-wrap: anywhere; }
+.purchase-words small { color: var(--ds-muted); font-size: var(--ds-fs-tag); }
+.purchase-card td .ui-tag + .ui-tag { margin-left: var(--ds-space-1); }
+
+/* 右侧抽屉里的详情：栏位表、小节、明细表，照销售详情 */
+.purchase-detail { display: grid; gap: var(--ds-space-4); min-width: 0; overflow-wrap: anywhere; font-size: var(--ds-fs-caption); }
+.purchase-detail h3, .purchase-detail p, .purchase-detail ul { margin: 0; }
+.purchase-detail h3 { color: var(--ds-muted); font-size: var(--ds-fs-caption); font-weight: var(--ds-weight-medium); }
+.purchase-detail dl { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: var(--ds-space-2) var(--ds-space-4); margin: 0; }
+.purchase-detail dt { color: var(--ds-muted); }
+.purchase-detail dd { margin: 0; font-variant-numeric: tabular-nums; }
+.purchase-detail-section { display: grid; gap: var(--ds-space-2); }
+.purchase-detail-section ul { display: grid; gap: var(--ds-space-1); padding: 0; list-style: none; }
+.purchase-detail-section li { padding: var(--ds-space-1) 0; border-bottom: 1px solid var(--ds-line); font-variant-numeric: tabular-nums; }
+.purchase-detail-tags { display: flex; flex-wrap: wrap; gap: var(--ds-space-1); }
+.purchase-detail .purchase-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--ds-space-2); padding-top: var(--ds-space-3); border-top: 1px solid var(--ds-line); }

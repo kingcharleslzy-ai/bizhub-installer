@@ -1,0 +1,72 @@
+{
+  "schema_version": "bizhub.agent-operation.v1",
+  "operation_id": "agent_runtime.relay_owner_work_item_action",
+  "operation_version": "1.0.0",
+  "title": "Relay the owner's verbatim words for one work item",
+  "summary": "Hand the owner's own words for one work item to the unified work-item action entry and read it back.",
+  "kind": "runtime_action",
+  "risk_level": "business_write",
+  "owner": {
+    "module_id": "platform.agent_runtime",
+    "authority": "platform.agent_runtime.agent_relay_owner_work_item_action",
+    "delegation": "required"
+  },
+  "interface": {
+    "input_data_schema_ref": "bizhub://contracts/agent_runtime.relay_owner_work_item_action.input.v1",
+    "result_data_schema_ref": "bizhub://contracts/agent_runtime.relay_owner_work_item_action.result-data.v1",
+    "bindings": [
+      {
+        "transport": "cli",
+        "status": "active",
+        "executable": ".venv/bin/python",
+        "arguments": [
+          "scripts/bizhub_mcp.py",
+          "--profile",
+          "production-agent",
+          "call-tool",
+          "agent_relay_owner_work_item_action",
+          "--args-json"
+        ],
+        "input_mode": "argument-json"
+      },
+      {
+        "transport": "mcp",
+        "status": "active",
+        "server_id": "bizhub-mcp-production-agent",
+        "tool_name": "agent_relay_owner_work_item_action"
+      }
+    ]
+  },
+  "authorization": {
+    "allowed_roles": [
+      "runtime",
+      "operator"
+    ],
+    "required_scopes": [
+      "business.duty_desk.answer"
+    ],
+    "approval_mode": "policy"
+  },
+  "safety": {
+    "destructive": false,
+    "idempotent": true,
+    "required_controls": [
+      "preview",
+      "readback"
+    ],
+    "direct_sql_allowed": false,
+    "arbitrary_runtime_command_allowed": false,
+    "production_self_modify_allowed": false,
+    "execution_mode": "owner_delegation"
+  },
+  "plan_binding": {
+    "required": false,
+    "digest_algorithm": "not_applicable",
+    "expires": false
+  },
+  "evidence": {
+    "trace_id_required": true,
+    "source_refs_required": true,
+    "audit_record_required": true
+  }
+}

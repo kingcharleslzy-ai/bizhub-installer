@@ -1,0 +1,49 @@
+{
+  "schema_version": "wechat_confirmed_context_relations.v1",
+  "relations": [
+    {
+      "cluster_id": "bac_4b41534b0927c78553740911",
+      "authority": "business_owner_confirmed",
+      "logic_summary": "8月6日加工日报的工序、上盘损耗和成品汇总属于同一业务事件。",
+      "steps": [
+        {
+          "source_ref": "wechat:18269",
+          "role": "primary_fact",
+          "reason": "当日工序、上盘和未上盘损耗。"
+        },
+        {
+          "source_ref": "wechat:18270",
+          "role": "related_fact",
+          "reason": "同日成品和成品阶段废品汇总。"
+        },
+        {
+          "source_ref": "wechat:18271",
+          "role": "related_fact",
+          "reason": "同日其余加工工序明细。"
+        }
+      ]
+    },
+    {
+      "cluster_id": "bac_234877d42e21046cb1daff67",
+      "authority": "business_owner_confirmed",
+      "logic_summary": "济南张乐退回大晶体的原图、改正后文字和已撤回前文属于同一业务事件。",
+      "steps": [
+        {
+          "source_ref": "wechat:18277",
+          "role": "primary_fact",
+          "reason": "改正后重新发送的有效退回说明。"
+        },
+        {
+          "source_ref": "wechat:18275",
+          "role": "supporting_evidence",
+          "reason": "退回晶体的原图、编号和重量证据。"
+        },
+        {
+          "source_ref": "wechat:18276",
+          "role": "superseded_source",
+          "reason": "已撤回的上一版文字，仅保留上下文，不参与正式写库。"
+        }
+      ]
+    }
+  ]
+}

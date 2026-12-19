@@ -1,0 +1,9 @@
+[
+ {
+  "doctype": "Accounting Dimension",
+  "name": "Payer Entity",
+  "document_type": "Payer Entity",
+  "label": "Payer Entity",
+  "disabled": 0
+ }
+]

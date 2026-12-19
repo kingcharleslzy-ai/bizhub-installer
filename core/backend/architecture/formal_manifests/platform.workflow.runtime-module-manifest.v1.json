@@ -1,0 +1,216 @@
+{
+  "activation": {
+    "disabled_error_code": "platform_module_disabled",
+    "mode": "build-time",
+    "retains_existing_data_when_disabled": true
+  },
+  "capabilities": {
+    "provides": [
+      "platform.workflow.read",
+      "platform.workflow.composition"
+    ],
+    "requires": [
+      "kernel.profile-registry"
+    ]
+  },
+  "dependencies": [
+    "kernel.runtime",
+    "kernel.identity",
+    "kernel.rule_governance"
+  ],
+  "implementation_dependencies": [],
+  "metrics": [
+    {
+      "calculation": "workflow_runs 全部行数（各状态之和）；status_counts 给出每个状态的条数。",
+      "description": "只表示流程执行记录数量，不表示业务数量。",
+      "fields": [
+        "run_count",
+        "status_counts",
+        "status"
+      ],
+      "label": "workflow 运行次数",
+      "metric_id": "workflow_run_count",
+      "read_apis": [
+        "/api/ops/workflow/summary"
+      ],
+      "service": "backend/modules/platform/workflow/workflow_ledger_service.py:summarize_workflow_runs",
+      "source_refs": {
+        "code_owner": "backend/modules/platform/workflow/workflow_ledger_service.py:summarize_workflow_runs",
+        "module_manifest": true
+      },
+      "sources": [
+        "/api/ops/workflow/summary"
+      ],
+      "tables": [
+        "workflow_runs"
+      ],
+      "unit": "次"
+    },
+    {
+      "calculation": "workflow_runs 里 status=success 的行数；带警告完成（warning）不算成功，单列在 status_counts.warning。",
+      "description": "状态为 success 的流程执行记录数量。",
+      "fields": [
+        "success_count",
+        "status_counts.success",
+        "status"
+      ],
+      "label": "workflow 成功次数",
+      "metric_id": "workflow_success_count",
+      "read_apis": [
+        "/api/ops/workflow/summary"
+      ],
+      "service": "backend/modules/platform/workflow/workflow_ledger_service.py:summarize_workflow_runs",
+      "source_refs": {
+        "code_owner": "backend/modules/platform/workflow/workflow_ledger_service.py:summarize_workflow_runs",
+        "module_manifest": true
+      },
+      "sources": [
+        "/api/ops/workflow/summary"
+      ],
+      "tables": [
+        "workflow_runs"
+      ],
+      "unit": "次"
+    },
+    {
+      "calculation": "workflow_artifacts 全部行数；每条是一次执行挂载的一份证据引用（报告、JSON 摘要、备份或日志）。",
+      "description": "流程执行挂载的报告、JSON、备份或日志引用总数。",
+      "fields": [
+        "artifact_count",
+        "run_id",
+        "artifact_type"
+      ],
+      "label": "workflow 证据数量",
+      "metric_id": "workflow_artifact_count",
+      "read_apis": [
+        "/api/ops/workflow/summary"
+      ],
+      "service": "backend/modules/platform/workflow/workflow_ledger_service.py:summarize_workflow_runs",
+      "source_refs": {
+        "code_owner": "backend/modules/platform/workflow/workflow_ledger_service.py:summarize_workflow_runs",
+        "module_manifest": true
+      },
+      "sources": [
+        "/api/ops/workflow/summary"
+      ],
+      "tables": [
+        "workflow_artifacts"
+      ],
+      "unit": "个"
+    }
+  ],
+  "module_id": "platform.workflow",
+  "module_version": "0.1.0-rg2",
+  "ownership": {
+    "models": [],
+    "record_types": [],
+    "tables": [
+      {
+        "mode": "delegated_writer",
+        "owner_ref": "platform.workflow:existing-platform-owner",
+        "table": "workflow_artifacts"
+      },
+      {
+        "mode": "delegated_writer",
+        "owner_ref": "platform.workflow:existing-platform-owner",
+        "table": "workflow_business_links"
+      },
+      {
+        "mode": "delegated_writer",
+        "owner_ref": "platform.workflow:existing-platform-owner",
+        "table": "workflow_definitions"
+      },
+      {
+        "mode": "delegated_writer",
+        "owner_ref": "platform.workflow:existing-platform-owner",
+        "table": "workflow_runs"
+      },
+      {
+        "mode": "delegated_writer",
+        "owner_ref": "platform.workflow:existing-platform-owner",
+        "table": "workflow_steps"
+      }
+    ]
+  },
+  "package": {
+    "backend": "backend.modules.platform.workflow",
+    "frontend_entry": null,
+    "public_api": "backend.modules.platform.workflow.public:module_is_enabled"
+  },
+  "schema_version": "bizhub.runtime-module-manifest.v1",
+  "source": {
+    "commit": "d4588ce03b88f689dcf3d7f3027613616230414d",
+    "kind": "generic"
+  },
+  "surfaces": {
+    "actions": [],
+    "execution_entrypoints": [
+      {
+        "kind": "canonical_service_writer",
+        "ref": "backend/modules/platform/workflow/workflow_ledger_service.py:ensure_workflow_definition",
+        "access": "mutating",
+        "gate_required": true
+      },
+      {
+        "kind": "canonical_service_writer",
+        "ref": "backend/modules/platform/workflow/workflow_ledger_service.py:start_workflow_run",
+        "access": "mutating",
+        "gate_required": true
+      },
+      {
+        "kind": "canonical_service_writer",
+        "ref": "backend/modules/platform/workflow/workflow_ledger_service.py:finish_workflow_run",
+        "access": "mutating",
+        "gate_required": true
+      },
+      {
+        "kind": "canonical_service_writer",
+        "ref": "backend/modules/platform/workflow/workflow_ledger_service.py:record_workflow_step",
+        "access": "mutating",
+        "gate_required": true
+      },
+      {
+        "kind": "canonical_service_writer",
+        "ref": "backend/modules/platform/workflow/workflow_ledger_service.py:attach_workflow_artifact",
+        "access": "mutating",
+        "gate_required": true
+      },
+      {
+        "kind": "canonical_service_writer",
+        "ref": "backend/modules/platform/workflow/workflow_ledger_service.py:link_workflow_business_entity",
+        "access": "mutating",
+        "gate_required": true
+      },
+      {
+        "kind": "worker_job",
+        "ref": "backend/modules/platform/workflow/workflow_readonly_runner.py:run_readonly_workflow",
+        "access": "mutating",
+        "gate_required": true
+      },
+      {
+        "kind": "external_scheduler_script",
+        "ref": "scripts/record_live_data_correction.py:main",
+        "access": "mutating",
+        "gate_required": true
+      },
+      {
+        "kind": "external_scheduler_script",
+        "ref": "scripts/run_readonly_workflow.py:main",
+        "access": "mutating",
+        "gate_required": true
+      },
+      {
+        "kind": "canonical_service_writer",
+        "ref": "backend/modules/platform/workflow/workflow_ledger_service.py:abandon_stale_workflow_runs",
+        "access": "mutating",
+        "gate_required": true
+      }
+    ],
+    "jobs": [],
+    "mcp_tools": [],
+    "migrations": [],
+    "routes": [],
+    "startup_hooks": [],
+    "ui_routes": []
+  }
+}

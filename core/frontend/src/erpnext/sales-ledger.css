@@ -1,0 +1,37 @@
+/* 销售各页（台账形态）。不套框，一块和一块之间靠留白和细线分开；颜色、字号全部来自 tokens.css。 */
+.desktop-sales-page { display: flex; flex-direction: column; gap: 22px; min-width: 0; }
+.desktop-sales-card { min-width: 0; border-top: 1px solid var(--ds-line); }
+.desktop-sales-check { display: inline-flex; align-items: center; gap: 6px; color: var(--ds-secondary); font-size: var(--ds-fs-caption); white-space: nowrap; }
+.desktop-sales-empty { padding: var(--ds-space-6); color: var(--ds-muted); font-size: var(--ds-fs-caption); text-align: center; }
+
+.desktop-sales-detail { display: grid; gap: 18px; }
+.desktop-sales-detail section { display: grid; gap: 6px; }
+.desktop-sales-detail h3 { margin: 0; color: var(--ds-muted); font-size: var(--ds-fs-caption); font-weight: var(--ds-weight-medium); }
+.desktop-sales-detail p, .desktop-sales-detail ul, .desktop-sales-detail dl { margin: 0; }
+.desktop-sales-detail dl { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 9px 20px; font-size: var(--ds-fs-caption); }
+.desktop-sales-detail dt { color: var(--ds-muted); }
+.desktop-sales-detail dd { margin: 0; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.desktop-sales-detail table { width: 100%; border-collapse: collapse; font-size: var(--ds-fs-caption); text-align: left; }
+.desktop-sales-detail th { height: 28px; padding: 0 8px 0 0; border-bottom: 1px solid var(--ds-line); color: var(--ds-muted); font-size: var(--ds-fs-tag); font-weight: var(--ds-weight-regular); }
+.desktop-sales-detail td { padding: 7px 8px 7px 0; border-bottom: 1px solid var(--ds-line); vertical-align: top; font-variant-numeric: tabular-nums; }
+.desktop-sales-detail small { display: block; color: var(--ds-muted); }
+
+.desktop-sales-fields { display: grid; gap: 10px; min-width: 0; margin: 0; padding: 0; border: 0; }
+.desktop-sales-fields label { display: grid; gap: 4px; min-width: 0; color: var(--ds-muted); font-size: var(--ds-fs-tag); }
+.desktop-sales-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding-top: 10px; }
+.desktop-sales-note { color: var(--ds-muted); font-size: var(--ds-fs-caption); }
+.desktop-sales-error { color: var(--ds-danger); }
+
+.desktop-sales-ledger { gap: var(--ds-space-4); }
+.desktop-sales-ledger > .ui-stats { margin: var(--ds-space-2) 0; }
+
+/* 近期动态默认收起，展开后按业务日期混排。 */
+.desktop-sales-activity > summary { display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 0 4px; color: var(--ds-text); font-size: var(--ds-fs-body); font-weight: var(--ds-weight-medium); list-style: none; cursor: pointer; }
+.desktop-sales-activity > summary::-webkit-details-marker { display: none; }
+.desktop-sales-activity > summary::before { width: 7px; height: 7px; border-right: 1.5px solid var(--ds-muted); border-bottom: 1.5px solid var(--ds-muted); transform: rotate(-45deg); transition: transform var(--ds-motion-mid) var(--ds-ease-out); content: ''; }
+.desktop-sales-activity[open] > summary::before { transform: rotate(45deg); }
+.desktop-sales-activity__body { padding-bottom: 16px; }
+.desktop-sales-strip { margin-bottom: var(--ds-space-4); }
+.desktop-sales-summary { display: grid; gap: 12px; font-size: var(--ds-fs-body); font-variant-numeric: tabular-nums; }
+.desktop-sales-summary ol, .desktop-sales-summary ul { display: grid; gap: 6px; margin: 0; padding-left: 1.4em; }
+small.desktop-sales-note { display: block; }

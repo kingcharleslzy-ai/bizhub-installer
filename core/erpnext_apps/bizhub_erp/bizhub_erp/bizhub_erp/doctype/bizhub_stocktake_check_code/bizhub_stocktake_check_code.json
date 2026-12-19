@@ -1,0 +1,33 @@
+{
+ "doctype": "DocType",
+ "name": "BizHub Stocktake Check Code",
+ "module": "BizHub ERP",
+ "engine": "InnoDB",
+ "istable": 1,
+ "permissions": [],
+ "field_order": [
+  "line_key",
+  "code",
+  "status"
+ ],
+ "fields": [
+  {
+   "fieldname": "line_key",
+   "label": "行键",
+   "fieldtype": "Data"
+  },
+  {
+   "fieldname": "code",
+   "label": "编号",
+   "fieldtype": "Data",
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "status",
+   "label": "状态",
+   "fieldtype": "Select",
+   "options": "系统有且勾到\n系统有没勾到\n系统没有手工补录",
+   "in_list_view": 1
+  }
+ ]
+}

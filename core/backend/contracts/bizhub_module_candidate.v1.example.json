@@ -1,0 +1,96 @@
+{
+  "schema_version": "bizhub.module-candidate.v1",
+  "module_manifest": {
+    "schema_version": "bizhub.module-manifest.v1",
+    "module_id": "customer.example.equipment_maintenance",
+    "display_name": "Equipment maintenance",
+    "module_version": "0.1.0",
+    "source": "customer_private",
+    "kind": "business",
+    "api_prefix": "/api/extensions/equipment-maintenance",
+    "dependencies": ["master_data", "inventory"],
+    "provides_capabilities": ["equipment_maintenance"],
+    "requires_capabilities": ["party_catalog", "inventory_movement"],
+    "owns_entities": ["equipment", "maintenance_work_order"],
+    "ui_sections": ["equipment_maintenance"],
+    "read_apis": ["/api/extensions/equipment-maintenance/work-orders"],
+    "actions": [
+      {
+        "action_id": "create_maintenance_work_order",
+        "scope": "work_order",
+        "mode": "owner_write"
+      }
+    ],
+    "import_resources": [],
+    "governance": {
+      "formal_writer": "module_owner",
+      "preview_required": true,
+      "readback_required": true,
+      "direct_sql_via_mcp": false,
+      "cross_module_table_writes": false,
+      "runtime_activation": "build_time"
+    }
+  },
+  "package": {
+    "package_id": "equipment_maintenance",
+    "backend_package": "backend.modules.customer.example.equipment_maintenance",
+    "public_api": "backend.modules.customer.example.equipment_maintenance.public",
+    "frontend_entry": "frontend/src/modules/customer/example/equipment-maintenance/index.ts",
+    "migration_paths": [
+      "backend/modules/customer/example/equipment_maintenance/migrations/0001_initial.py"
+    ],
+    "job_entrypoints": [
+      "backend.modules.customer.example.equipment_maintenance.jobs:run_due_maintenance_scan"
+    ],
+    "secret_refs": []
+  },
+  "ownership": {
+    "tables": ["equipment", "maintenance_work_orders"],
+    "record_types": ["maintenance_work_order"],
+    "events": ["maintenance_work_order_created"]
+  },
+  "action_contracts": [
+    {
+      "action_id": "create_maintenance_work_order",
+      "input_schema": "backend/modules/customer/example/equipment_maintenance/contracts/create_work_order.v1.schema.json",
+      "preview_entrypoint": "backend.modules.customer.example.equipment_maintenance.owner:preview_create_work_order",
+      "apply_entrypoint": "backend.modules.customer.example.equipment_maintenance.owner:apply_create_work_order",
+      "readback_entrypoint": "backend.modules.customer.example.equipment_maintenance.owner:readback_work_order",
+      "idempotency_key": "source_id + external_id",
+      "correction_policy": "Correct through the module owner with an explicit replacement or reversal action."
+    }
+  ],
+  "agent_generation": {
+    "change_level": "server_business_module",
+    "generated_in_isolated_worktree": true,
+    "production_self_modify": false,
+    "direct_sql_enabled": false,
+    "exact_plan_approval_required": true,
+    "customer_payload_committed": false
+  },
+  "tests": {
+    "categories": [
+      "manifest",
+      "dependency",
+      "synthetic_success",
+      "replay",
+      "tamper",
+      "concurrency",
+      "authorization",
+      "migration",
+      "backup_restore",
+      "rollback",
+      "readback",
+      "disabled_boot"
+    ],
+    "synthetic_fixture_paths": [
+      "backend/modules/customer/example/equipment_maintenance/tests/fixtures/synthetic_company.json"
+    ]
+  },
+  "lifecycle": {
+    "activation": "build_time",
+    "backup_before_update": true,
+    "uninstall_data_policy": "retain",
+    "rollback_strategy": "Restore the pre-update backup and the previous immutable module bundle."
+  }
+}

@@ -1,0 +1,346 @@
+{
+  "activation": {
+    "disabled_error_code": "platform_module_disabled",
+    "mode": "build-time",
+    "retains_existing_data_when_disabled": true
+  },
+  "capabilities": {
+    "provides": [
+      "platform.agent_interface.read",
+      "platform.agent_interface.composition"
+    ],
+    "requires": [
+      "kernel.profile-registry"
+    ]
+  },
+  "dependencies": [
+    "kernel.runtime",
+    "kernel.identity",
+    "kernel.rule_governance",
+    "platform.agent_attention",
+    "platform.agent_runtime",
+    "platform.evidence",
+    "platform.message_operations",
+    "platform.operations",
+    "platform.source_ingress"
+  ],
+  "implementation_dependencies": [],
+  "module_id": "platform.agent_interface",
+  "module_version": "0.1.0-rg2",
+  "ownership": {
+    "models": [],
+    "record_types": [],
+    "tables": []
+  },
+  "package": {
+    "backend": "backend.modules.platform.agent_interface",
+    "frontend_entry": null,
+    "public_api": "backend.modules.platform.agent_interface.public:module_is_enabled"
+  },
+  "schema_version": "bizhub.runtime-module-manifest.v1",
+  "source": {
+    "commit": "d4588ce03b88f689dcf3d7f3027613616230414d",
+    "kind": "generic"
+  },
+  "surfaces": {
+    "actions": [],
+    "execution_entrypoints": [
+      {
+        "access": "read_only",
+        "gate_required": false,
+        "kind": "read_only_projection",
+        "ref": "backend/modules/platform/evidence/knowledge_authority_service.py:historical_evidence_paths"
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "backend.architecture.agent_handshake_projection:build_source_workspace_handshake",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "backend.architecture.agent_operation_registry:build_readonly_operation_registry",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "backend.architecture.agent_operation_invocation:invoke_readonly_operation",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "external_scheduler_script",
+        "ref": "scripts/bizhub_mcp_server.py:main",
+        "access": "mutating",
+        "gate_required": true
+      },
+      {
+        "kind": "external_scheduler_script",
+        "ref": "scripts/bizhub_mcp.py:main",
+        "access": "mutating",
+        "gate_required": true
+      },
+      {
+        "kind": "external_scheduler_script",
+        "ref": "scripts/run_bizhub_mcp_plugin.py:main",
+        "access": "mutating",
+        "gate_required": true
+      },
+      {
+        "kind": "agent_entrypoint",
+        "ref": "./.mcp.json:mcpServers",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "agent_entrypoint",
+        "ref": "./.codex/config.toml:mcp_servers",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "agent_entrypoint",
+        "ref": "./.claude/settings.json:permissions",
+        "access": "read_only",
+        "gate_required": false
+      }
+    ],
+    "jobs": [
+      {
+        "entrypoint": "backend.modules.platform.agent_interface.tool_service:duty_board_service_job",
+        "job_id": "duty_board_service",
+        "runtime_ref": "worker-role|backend/worker_main.py|duty_board_service"
+      },
+      {
+        "entrypoint": "backend.modules.platform.agent_interface.public:job_factory",
+        "job_id": "loopback_duty_mcp_server",
+        "runtime_ref": "create_task|backend/modules/platform/agent_interface/bot_mcp_http.py|server.serve(sockets=[sock])"
+      }
+    ],
+    "mcp_tools": [
+      {
+        "tool_id": "agent_get_business_write_ownership",
+        "entrypoint": "backend.modules.platform.agent_interface.public:registered_tool_ids",
+        "read_only": true,
+        "agent_surfaces": [
+          "dev"
+        ],
+        "duty_desk": {}
+      },
+      {
+        "tool_id": "agent_get_collaboration_status",
+        "entrypoint": "backend.modules.platform.agent_interface.public:registered_tool_ids",
+        "read_only": true,
+        "agent_surfaces": [
+          "dev",
+          "data"
+        ]
+      },
+      {
+        "tool_id": "agent_list_company_tools",
+        "entrypoint": "backend.modules.platform.agent_interface.public:registered_tool_ids",
+        "read_only": true,
+        "agent_surfaces": [
+          "dev"
+        ],
+        "duty_desk": {}
+      },
+      {
+        "tool_id": "agent_list_correction_datasets",
+        "entrypoint": "backend.modules.platform.agent_interface.public:registered_tool_ids",
+        "read_only": true,
+        "agent_surfaces": [
+          "data"
+        ],
+        "duty_desk": {}
+      },
+      {
+        "tool_id": "context_get_startup_context",
+        "entrypoint": "backend.modules.platform.agent_interface.public:registered_tool_ids",
+        "read_only": true,
+        "agent_surfaces": [
+          "dev",
+          "data"
+        ]
+      },
+      {
+        "tool_id": "context_get_task_boundary",
+        "entrypoint": "backend.modules.platform.agent_interface.public:registered_tool_ids",
+        "read_only": true,
+        "agent_surfaces": [
+          "dev"
+        ]
+      },
+      {
+        "tool_id": "docs_get_brainmap",
+        "entrypoint": "backend.modules.platform.agent_interface.public:registered_tool_ids",
+        "read_only": true,
+        "agent_surfaces": [
+          "dev"
+        ],
+        "live_readonly": true
+      },
+      {
+        "tool_id": "docs_get_contract",
+        "entrypoint": "backend.modules.platform.agent_interface.public:registered_tool_ids",
+        "read_only": true,
+        "agent_surfaces": [
+          "dev"
+        ],
+        "live_readonly": true
+      },
+      {
+        "tool_id": "docs_search_contracts",
+        "entrypoint": "backend.modules.platform.agent_interface.public:registered_tool_ids",
+        "read_only": true,
+        "agent_surfaces": [
+          "dev"
+        ],
+        "live_readonly": true,
+        "duty_desk": {}
+      },
+      {
+        "tool_id": "history_search_project_history",
+        "entrypoint": "backend.modules.platform.agent_interface.public:registered_tool_ids",
+        "read_only": true,
+        "agent_surfaces": [
+          "dev"
+        ],
+        "live_readonly": true
+      },
+      {
+        "tool_id": "module_explain_metric",
+        "entrypoint": "backend.modules.platform.agent_interface.public:registered_tool_ids",
+        "read_only": true,
+        "agent_surfaces": [
+          "dev"
+        ]
+      },
+      {
+        "tool_id": "module_get_evidence",
+        "entrypoint": "backend.modules.platform.agent_interface.public:registered_tool_ids",
+        "read_only": true,
+        "agent_surfaces": [
+          "dev",
+          "data"
+        ],
+        "duty_desk": {}
+      },
+      {
+        "tool_id": "module_list_anomalies",
+        "entrypoint": "backend.modules.platform.agent_interface.public:registered_tool_ids",
+        "read_only": true,
+        "agent_surfaces": [
+          "dev"
+        ]
+      },
+      {
+        "tool_id": "module_preview_action",
+        "entrypoint": "backend.modules.platform.agent_interface.public:registered_tool_ids",
+        "read_only": true,
+        "agent_surfaces": [
+          "data"
+        ]
+      },
+      {
+        "tool_id": "platform_check_manifest_drift",
+        "entrypoint": "backend.modules.platform.agent_interface.public:registered_tool_ids",
+        "read_only": true,
+        "agent_surfaces": [
+          "dev"
+        ]
+      },
+      {
+        "tool_id": "platform_get_module_manifest",
+        "entrypoint": "backend.modules.platform.agent_interface.public:registered_tool_ids",
+        "read_only": true,
+        "agent_surfaces": [
+          "dev"
+        ],
+        "duty_desk": {}
+      },
+      {
+        "tool_id": "platform_get_system_map",
+        "entrypoint": "backend.modules.platform.agent_interface.public:registered_tool_ids",
+        "read_only": true,
+        "agent_surfaces": [
+          "dev"
+        ]
+      },
+      {
+        "tool_id": "platform_list_modules",
+        "entrypoint": "backend.modules.platform.agent_interface.public:registered_tool_ids",
+        "read_only": true,
+        "agent_surfaces": [
+          "dev"
+        ]
+      },
+      {
+        "tool_id": "platform_query_fact",
+        "entrypoint": "backend.modules.platform.agent_interface.public:registered_tool_ids",
+        "read_only": true,
+        "agent_surfaces": [
+          "data"
+        ],
+        "live_readonly": true,
+        "duty_desk": {}
+      }
+    ],
+    "migrations": [],
+    "routes": [
+      {
+        "method": "GET",
+        "path": "/api/bots/catalog",
+        "surface_id": "management_api"
+      },
+      {
+        "method": "POST",
+        "path": "/api/bots/agui",
+        "surface_id": "management_api"
+      },
+      {
+        "method": "POST",
+        "path": "/api/bots/mcp",
+        "surface_id": "management_api"
+      },
+      {
+        "method": "GET",
+        "path": "/api/bots/session",
+        "surface_id": "management_api"
+      },
+      {
+        "method": "POST",
+        "path": "/api/bots/session/reset",
+        "surface_id": "management_api"
+      },
+      {
+        "method": "GET",
+        "path": "/api/bots/runs",
+        "surface_id": "management_api"
+      },
+      {
+        "method": "POST",
+        "path": "/api/bots/todo-lease",
+        "surface_id": "management_api"
+      },
+      {
+        "method": "DELETE",
+        "path": "/api/bots/todo-lease",
+        "surface_id": "management_api"
+      },
+      {
+        "method": "GET",
+        "path": "/api/bots/workbuddy-plugin.zip",
+        "surface_id": "management_api"
+      },
+      {
+        "method": "GET",
+        "path": "/api/bots/support-bundle.json",
+        "surface_id": "management_api"
+      }
+    ],
+    "startup_hooks": [],
+    "ui_routes": []
+  }
+}

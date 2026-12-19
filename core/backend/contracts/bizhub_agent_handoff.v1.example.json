@@ -1,0 +1,84 @@
+{
+  "schema_version": "bizhub.agent-handoff.v1",
+  "handoff_id": "handoff.demo.001",
+  "created_at": "2026-08-30T09:30:00+08:00",
+  "from_client": {
+    "client_name": "example-agent-client",
+    "agent_instance_id": "agent-demo-001"
+  },
+  "task": {
+    "objective": "Add a synthetic inventory movement explanation without changing production behavior.",
+    "included_scope": [
+      "inventory module documentation",
+      "synthetic contract tests"
+    ],
+    "excluded_scope": [
+      "production deployment",
+      "formal database writes"
+    ],
+    "status": "complete",
+    "authority_ref": "work-item://example/task-001",
+    "evidence_refs": [
+      "conversation://example/task-001"
+    ]
+  },
+  "system_state": {
+    "repository": "example/bizhub",
+    "branch": "agent/example-inventory-docs",
+    "head_commit": "dddddddddddddddddddddddddddddddddddddddd",
+    "profile_id": "generic",
+    "release_identity": null
+  },
+  "facts": [
+    {
+      "statement": "The inventory module owns the synthetic movement contract used by this task.",
+      "confidence": "confirmed",
+      "source_refs": ["bizhub://platform/modules/inventory"]
+    }
+  ],
+  "decisions": [
+    "Keep the change in the generic inventory module contract."
+  ],
+  "open_questions": [],
+  "changes": {
+    "working_tree_dirty": false,
+    "changed_files": [
+      "docs/example-inventory-contract.md"
+    ],
+    "commit": "dddddddddddddddddddddddddddddddddddddddd"
+  },
+  "validations": [
+    {
+      "name": "synthetic inventory contract test",
+      "status": "passed",
+      "evidence_ref": "artifact://tests/inventory-contract.xml"
+    }
+  ],
+  "mutations": [],
+  "authority": {
+    "role": "builder",
+    "granted_scopes": ["code.change", "module.inventory.build"],
+    "expires_at": null,
+    "contains_secret_values": false
+  },
+  "data_handling": {
+    "full_production_database_exported": false,
+    "authorization_ref": null,
+    "cleanup_readback_ref": null,
+    "sensitive_payload_committed": false
+  },
+  "next_actions": [
+    {
+      "action": "Read the current handshake and confirm the branch head before continuing.",
+      "risk_level": "read_only",
+      "required_scope": null
+    }
+  ],
+  "resume": {
+    "handshake_required": true,
+    "required_resources": [
+      "bizhub://platform/system-map",
+      "bizhub://platform/modules/inventory"
+    ]
+  }
+}

@@ -1,0 +1,56 @@
+{
+  "activation": {
+    "disabled_error_code": "master_data_entry_module_disabled",
+    "mode": "build-time",
+    "retains_existing_data_when_disabled": true
+  },
+  "capabilities": {
+    "provides": [
+      "master_data_entry.read",
+      "master_data_entry.owner-delegation",
+      "business.edit_datasets.master_data_entry"
+    ],
+    "requires": [
+      "kernel.profile-registry"
+    ]
+  },
+  "dependencies": [
+    "kernel.profile_registry",
+    "kernel.runtime",
+    "master_data",
+    "platform.agent_runtime",
+    "platform.evidence"
+  ],
+  "module_id": "master_data_entry",
+  "module_version": "0.1.0",
+  "ownership": {
+    "record_types": [],
+    "tables": []
+  },
+  "package": {
+    "backend": "backend.modules.master_data_entry",
+    "frontend_entry": null,
+    "public_api": "backend.modules.master_data_entry.public:module_is_enabled"
+  },
+  "schema_version": "bizhub.runtime-module-manifest.v1",
+  "source": {
+    "commit": "9ca06ce3fc64036b70d89781a7e62c83b3b0e224",
+    "kind": "generic"
+  },
+  "surfaces": {
+    "actions": [],
+    "execution_entrypoints": [
+      {
+        "access": "mutating",
+        "gate_required": true,
+        "kind": "canonical_service_writer",
+        "ref": "backend.modules.master_data_entry.governance:apply_business_party_merge"
+      }
+    ],
+    "jobs": [],
+    "mcp_tools": [],
+    "migrations": [],
+    "routes": [],
+    "ui_routes": []
+  }
+}

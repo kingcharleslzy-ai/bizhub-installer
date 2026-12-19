@@ -1,0 +1,41 @@
+{
+ "doctype": "DocType",
+ "name": "BizHub Alias",
+ "module": "BizHub ERP",
+ "istable": 1,
+ "editable_grid": 1,
+ "field_order": [
+  "alias",
+  "normalized_alias",
+  "origin",
+  "confirmed_at"
+ ],
+ "fields": [
+  {
+   "fieldname": "alias",
+   "label": "别名",
+   "fieldtype": "Data",
+   "reqd": 1,
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "normalized_alias",
+   "label": "规范化写法",
+   "fieldtype": "Data",
+   "search_index": 1,
+   "read_only": 1
+  },
+  {
+   "fieldname": "origin",
+   "label": "来源",
+   "fieldtype": "Data"
+  },
+  {
+   "fieldname": "confirmed_at",
+   "label": "确认时间",
+   "fieldtype": "Datetime"
+  }
+ ],
+ "permissions": [],
+ "engine": "InnoDB"
+}

@@ -1,0 +1,11 @@
+[pre_model_sync]
+
+[post_model_sync]
+bizhub_erp.patches.allow_ledger_writer_over_bill
+bizhub_erp.patches.default_payment_terms_180
+bizhub_erp.patches.service_items
+bizhub_erp.patches.file_lookup_indexes #2
+execute:from bizhub_erp.prepared_reports import REPORTS; frappe.db.set_value("Report", {"name": ["in", REPORTS]}, "prepared_report", 1)
+# 客户总数对账现算 0.03 秒（12-13 正式站实测），预先生成反而让隔几天才看的人（只读号、总管）读到几天前那份，关掉回到现算（#4414）。
+# 站点上的开关 Frappe 重导报表文件时保留站点值，所以要在这里关；报表文件里也改成 0，新装站点一致。
+execute:frappe.db.set_value("Report", "Customer Totals Reconciliation", "prepared_report", 0)

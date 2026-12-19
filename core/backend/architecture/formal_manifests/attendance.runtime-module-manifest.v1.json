@@ -1,0 +1,584 @@
+{
+  "activation": {
+    "mode": "build-time",
+    "retains_existing_data_when_disabled": true
+  },
+  "agent_context": {
+    "anomalies": [
+      {
+        "anomaly_id": "attendance_import_stale",
+        "business_impact": "May affect module-level attention, dashboard warning, or manual follow-up until formal readback closes it.",
+        "close_rule": "最新 import batch 回读闭合",
+        "current_lookup": {
+          "live_fetch_required": false,
+          "mode": "reuse_existing_source",
+          "read_api": "/api/ops/external-sync/status",
+          "source": "external_sync.deli_attendance"
+        },
+        "evidence_refs": [
+          "attendance:import_batch",
+          "attendance:business_record",
+          "attendance:health_snapshot"
+        ],
+        "handling_entrypoint": "/api/ops/external-sync/status",
+        "label": "考勤导入滞后",
+        "read_api": "/api/ops/external-sync/status",
+        "severity": "warning",
+        "source": "external_sync.deli_attendance"
+      }
+    ],
+    "anomaly_sources": [
+      {
+        "anomaly_id": "attendance_import_stale",
+        "attention_sources": [
+          "attendance_overview",
+          "ERPNext ToDo"
+        ],
+        "business_impact": "May affect module-level attention, dashboard warning, or manual follow-up until formal readback closes it.",
+        "evidence_refs": [
+          "attendance:import_batch",
+          "attendance:business_record",
+          "attendance:health_snapshot"
+        ],
+        "handling_entrypoint": "/api/ops/external-sync/status",
+        "read_api": "/api/ops/external-sync/status",
+        "rule_origin": "existing_module_source",
+        "severity": "warning",
+        "source": "external_sync.deli_attendance"
+      }
+    ],
+    "attention_sources": [
+      "attendance_overview",
+      "ERPNext ToDo"
+    ],
+    "brainmaps": [],
+    "category": "operations",
+    "contracts": [
+      "docs/current-contracts/attendance.md",
+      "docs/current-contracts/external-sync-center.md"
+    ],
+    "custom_rules": [
+      "有效员工和迟到宽限按考勤合同；原始 Excel 保留为审计证据。"
+    ],
+    "data_sources": [
+      "deli_attendance_excel",
+      "attendance_import_batches",
+      "attendance_daily_records"
+    ],
+    "display_name": "考勤 / 得力",
+    "entities": [
+      "attendance_import_batch",
+      "attendance_daily_record",
+      "attendance_policy"
+    ],
+    "evidence_refs": [
+      {
+        "access_method": "formal read API or ERPNext readonly read tools (erpnext MCP)",
+        "description": "得力导入批次。",
+        "evidence_type": "business_record",
+        "fields": [
+          "id",
+          "business_date",
+          "status",
+          "source_message_id"
+        ],
+        "legacy_type": "import_batch",
+        "locator": {
+          "kind": "api",
+          "value": "/api/v2/document/Note (bizhub_attendance_date is set)"
+        },
+        "not_found": {
+          "next_steps": [
+            "Confirm the module_id and evidence ref/type.",
+            "Use the listed formal API with auth, or the erpnext MCP read tools (list_documents/get_document) for the current ERPNext record.",
+            "Check the module contract before treating missing evidence as a business fact."
+          ],
+          "reason": "No live evidence was fetched by this tool; use the listed owner/API/table to read current evidence."
+        },
+        "owner": "module owner / existing backend read API",
+        "read_api": "module read_api",
+        "ref": "attendance:import_batch",
+        "schema_version": "module_evidence_ref.v1",
+        "source": "/api/v2/document/Note (bizhub_attendance_date is set)",
+        "tables": [],
+        "type": "business_record"
+      },
+      {
+        "access_method": "formal read API or ERPNext readonly read tools (erpnext MCP)",
+        "description": "考勤 / 得力 formal read API record pointer.",
+        "evidence_type": "business_record",
+        "fields": [
+          "id",
+          "business_date",
+          "status",
+          "source_message_id"
+        ],
+        "legacy_type": null,
+        "locator": {
+          "kind": "api",
+          "value": "/api/v2/method/frappe.desk.query_report.run?report_name=Office%20Attendance"
+        },
+        "not_found": {
+          "next_steps": [
+            "Confirm the module_id and evidence ref/type.",
+            "Use the listed formal API with auth, or the erpnext MCP read tools (list_documents/get_document) for the current ERPNext record.",
+            "Check the module contract before treating missing evidence as a business fact."
+          ],
+          "reason": "No live evidence was fetched by this tool; use the listed owner/API/table to read current evidence."
+        },
+        "owner": "module owner / existing backend read API",
+        "read_api": "module read_api",
+        "ref": "attendance:business_record",
+        "schema_version": "module_evidence_ref.v1",
+        "source": "/api/v2/method/frappe.desk.query_report.run?report_name=Office%20Attendance",
+        "tables": [],
+        "type": "business_record"
+      },
+      {
+        "access_method": "read-only health API/script output",
+        "description": "考勤 / 得力 health / attention source pointer.",
+        "evidence_type": "health_snapshot",
+        "fields": [
+          "overall_status",
+          "alerts_json",
+          "checks_json",
+          "module_digest_json",
+          "generated_at"
+        ],
+        "legacy_type": null,
+        "locator": {
+          "kind": "table_or_artifact",
+          "value": "external_sync.deli_attendance"
+        },
+        "not_found": {
+          "next_steps": [
+            "Confirm the module_id and evidence ref/type.",
+            "Use the listed formal API with auth, or the erpnext MCP read tools (list_documents/get_document) for the current ERPNext record.",
+            "Check the module contract before treating missing evidence as a business fact."
+          ],
+          "reason": "No live evidence was fetched by this tool; use the listed owner/API/table to read current evidence."
+        },
+        "owner": "backend/modules/platform/operations/ops_health_contract.py",
+        "read_api": "/api/ops/external-sync/status or scripts/check_tencent_live_runtime_health.py --json",
+        "ref": "attendance:health_snapshot",
+        "schema_version": "module_evidence_ref.v1",
+        "source": "external_sync.deli_attendance",
+        "tables": [],
+        "type": "health_snapshot"
+      }
+    ],
+    "evidence_types": [
+      "attendance_excel",
+      "business_record",
+      "health_snapshot"
+    ],
+    "health_sources": [
+      "external_sync.deli_attendance",
+      "attendance_import_batches"
+    ],
+    "metrics": [
+      {
+        "calculation": "Read latest_day checked_in_count from attendance overview after import-batch freshness rules.",
+        "description": "今日已打卡人数。",
+        "fields": [
+          "attendance_date",
+          "employee_name",
+          "check_in_time",
+          "status"
+        ],
+        "label": "已打卡人数",
+        "metric_id": "attendance_checked_in",
+        "read_apis": [],
+        "service": "erpnext_apps/bizhub_erp/bizhub_erp/bizhub_erp/report/office_attendance/office_attendance.py:execute",
+        "source_refs": {
+          "code_owner": "backend/modules/attendance/attendance_service.py:get_attendance_overview",
+          "module_manifest": true
+        },
+        "sources": [
+          "/api/v2/method/frappe.desk.query_report.run?report_name=Office%20Attendance"
+        ],
+        "tables": [
+          "attendance_daily_records",
+          "attendance_import_batches"
+        ],
+        "unit": "人"
+      },
+      {
+        "calculation": "Read latest_day not_checked_in_count; stale imports must surface through sync_health rather than being hidden.",
+        "description": "今日未打卡或缺导人数。",
+        "fields": [
+          "attendance_date",
+          "employee_name",
+          "not_checked_in_count",
+          "sync_health"
+        ],
+        "label": "未打卡人数",
+        "metric_id": "attendance_missing_count",
+        "read_apis": [],
+        "service": "erpnext_apps/bizhub_erp/bizhub_erp/bizhub_erp/report/office_attendance/office_attendance.py:execute",
+        "source_refs": {
+          "code_owner": "backend/modules/attendance/attendance_service.py:get_attendance_overview",
+          "module_manifest": true
+        },
+        "sources": [
+          "/api/v2/method/frappe.desk.query_report.run?report_name=Office%20Attendance"
+        ],
+        "tables": [
+          "attendance_daily_records",
+          "attendance_import_batches"
+        ],
+        "unit": "人"
+      },
+      {
+        "calculation": "默认取本月1日到今天，每个考勤日只用状态为 imported 且 id 最大的导入批次，并排除名单内员工；check_in_time 非空且不是“-”的记录计 1。summary 是整个区间合计，latest_day 只统计最新考勤日。",
+        "description": "按最新导入批次统计已上班打卡记录。",
+        "fields": [
+          "attendance_date",
+          "import_batch_id",
+          "status",
+          "check_in_time",
+          "employee_name"
+        ],
+        "label": "已上班打卡",
+        "metric_id": "checked_in_count",
+        "read_apis": [],
+        "service": "erpnext_apps/bizhub_erp/bizhub_erp/bizhub_erp/report/office_attendance/office_attendance.py:execute",
+        "source_refs": {
+          "code_owner": "backend/modules/attendance/attendance_service.py:get_attendance_overview",
+          "module_manifest": true
+        },
+        "sources": [
+          "/api/v2/method/frappe.desk.query_report.run?report_name=Office%20Attendance",
+          "/api/v2/document/Note (bizhub_attendance_date is set)"
+        ],
+        "tables": [
+          "attendance_import_batches",
+          "attendance_daily_records"
+        ],
+        "unit": "人次"
+      },
+      {
+        "calculation": "同一取数范围（每日最新导入批次、排除名单员工），check_in_time 为空或为“-”的记录计 1，summary 为区间合计，latest_day 为最新考勤日。",
+        "description": "按最新导入批次统计未上班打卡记录。",
+        "fields": [
+          "attendance_date",
+          "import_batch_id",
+          "status",
+          "check_in_time",
+          "employee_name"
+        ],
+        "label": "未上班打卡",
+        "metric_id": "not_checked_in_count",
+        "read_apis": [],
+        "service": "erpnext_apps/bizhub_erp/bizhub_erp/bizhub_erp/report/office_attendance/office_attendance.py:execute",
+        "source_refs": {
+          "code_owner": "backend/modules/attendance/attendance_service.py:get_attendance_overview",
+          "module_manifest": true
+        },
+        "sources": [
+          "/api/v2/method/frappe.desk.query_report.run?report_name=Office%20Attendance",
+          "/api/v2/document/Note (bizhub_attendance_date is set)"
+        ],
+        "tables": [
+          "attendance_import_batches",
+          "attendance_daily_records"
+        ],
+        "unit": "人次"
+      },
+      {
+        "calculation": "上班打卡时间减排班开始时间（按时:分折成分钟）大于宽限分钟（默认10，可由考勤策略文件覆盖）才算迟到，此时记完整迟到分钟，否则记0；迟到分钟大于0的记录计1，按区间或最新日合计。",
+        "description": "上班时间后 10 分钟内宽限；超过后按完整迟到分钟计入。",
+        "fields": [
+          "check_in_time",
+          "scheduled_start_time",
+          "attendance_date"
+        ],
+        "label": "迟到",
+        "metric_id": "morning_late_count",
+        "read_apis": [],
+        "service": "erpnext_apps/bizhub_erp/bizhub_erp/bizhub_erp/report/office_attendance/office_attendance.py:execute",
+        "source_refs": {
+          "code_owner": "backend/modules/attendance/attendance_service.py:get_attendance_overview",
+          "module_manifest": true
+        },
+        "sources": [
+          "/api/v2/method/frappe.desk.query_report.run?report_name=Office%20Attendance",
+          "/api/v2/document/Note (bizhub_attendance_date is set)"
+        ],
+        "tables": [
+          "attendance_import_batches",
+          "attendance_daily_records"
+        ],
+        "unit": "人次"
+      },
+      {
+        "calculation": "每名员工在查询区间内有上班打卡的日期计为上班日；生长车间员工（部门含“生长”，代码不固定9人）若认定跨日夜班，则夜班当天和次日都计入上班日，最后数不重复的日期。",
+        "description": "员工早上打卡即算上班；生长车间 9 人的跨日夜班按两天上班和一次夜班统计。",
+        "fields": [
+          "employee_key",
+          "attendance_date",
+          "check_in_time",
+          "check_out_time",
+          "scheduled_end_time",
+          "source_file_path",
+          "imported_at"
+        ],
+        "label": "本月上班天数",
+        "metric_id": "work_day_count",
+        "read_apis": [],
+        "service": "erpnext_apps/bizhub_erp/bizhub_erp/bizhub_erp/report/office_attendance/office_attendance.py:execute",
+        "source_refs": {
+          "code_owner": "backend/modules/attendance/attendance_service.py:_build_employee_summary",
+          "module_manifest": true
+        },
+        "sources": [
+          "/api/v2/method/frappe.desk.query_report.run?report_name=Office%20Attendance",
+          "/api/v2/document/Note (bizhub_attendance_date is set)"
+        ],
+        "tables": [
+          "attendance_import_batches",
+          "attendance_daily_records"
+        ],
+        "unit": "天"
+      },
+      {
+        "calculation": "只对生长车间员工：当天有上班卡、缺下班卡、当天报表导出时间（文件名时间戳，否则导入时间）不早于排班下班时间，且次日缺上班卡并且（次日有下班卡或次日就是最新考勤日）时，记一次夜班；比现有说明多要求当天有上班卡和报表已在下班后导出。",
+        "description": "只对生长车间员工：当天有上班卡、缺下班卡、当天报表导出时间（文件名时间戳，否则导入时间）不早于排班下班时间，且次日缺上班卡并且（次日有下班卡或次日就是最新考勤日）时，记一次夜班；比现有说明多要求当天有上班卡和报表已在下班后导出。",
+        "fields": [
+          "check_in_time",
+          "check_out_time",
+          "scheduled_end_time",
+          "source_file_path",
+          "imported_at",
+          "attendance_date"
+        ],
+        "label": "生长夜班",
+        "metric_id": "night_shift_count",
+        "read_apis": [],
+        "service": "erpnext_apps/bizhub_erp/bizhub_erp/bizhub_erp/report/office_attendance/office_attendance.py:execute",
+        "source_refs": {
+          "code_owner": "backend/modules/attendance/attendance_service.py:_build_employee_summary",
+          "module_manifest": true
+        },
+        "sources": [
+          "/api/v2/method/frappe.desk.query_report.run?report_name=Office%20Attendance",
+          "/api/v2/document/Note (bizhub_attendance_date is set)"
+        ],
+        "tables": [
+          "attendance_import_batches",
+          "attendance_daily_records"
+        ],
+        "unit": "次"
+      },
+      {
+        "calculation": "大屏读考勤总览的 latest_day：在本月1日至今范围内找最新考勤日，用该日最新导入批次、排除名单员工后，有上班卡的记录数为已到，无上班卡（空或“-”）的为未到；按记录条数算，没按人去重。",
+        "description": "大屏读考勤总览的 latest_day：在本月1日至今范围内找最新考勤日，用该日最新导入批次、排除名单员工后，有上班卡的记录数为已到，无上班卡（空或“-”）的为未到；按记录条数算，没按人去重。",
+        "fields": [
+          "latest_day",
+          "checked_in_count",
+          "not_checked_in_count",
+          "attendance_date",
+          "imported_at"
+        ],
+        "label": "Marvis今日考勤",
+        "metric_id": "marvis_attendance_today",
+        "read_apis": [
+          "/api/dashboard/control-room",
+          "/api/dashboard/work-queue",
+          "/api/dashboard/retained-anomalies",
+          "/api/supervisor/nav-badges",
+          "/api/attention/stream",
+          "/api/attention/version",
+          "/api/data-versions",
+          "/api/supervisor/wechat",
+          "/api/supervisor/alerts",
+          "/api/message-platform/summary",
+          "/api/dashboard/resident-ai/feedback"
+        ],
+        "service": "erpnext_apps/bizhub_erp/bizhub_erp/bizhub_erp/report/office_attendance/office_attendance.py:execute",
+        "source_refs": {
+          "code_owner": "backend/modules/attendance/attendance_service.py:get_attendance_overview",
+          "module_manifest": true
+        },
+        "sources": [
+          "/api/dashboard/control-room",
+          "/api/dashboard/work-queue",
+          "/api/dashboard/retained-anomalies",
+          "/api/supervisor/nav-badges",
+          "/api/attention/stream",
+          "/api/attention/version",
+          "/api/data-versions",
+          "/api/supervisor/wechat",
+          "/api/supervisor/alerts",
+          "/api/message-platform/summary",
+          "/api/v2/method/frappe.desk.query_report.run?report_name=Office%20Attendance",
+          "/api/dashboard/resident-ai/feedback"
+        ],
+        "tables": [
+          "attendance_import_batches",
+          "attendance_daily_records"
+        ],
+        "unit": "人"
+      }
+    ],
+    "productization": {
+      "bizhub_specific_rules": [
+        "得力页面和本地导出链"
+      ],
+      "foundation_capabilities": [
+        "考勤导入",
+        "迟到规则",
+        "日报摘要"
+      ],
+      "plugin_shape": "考勤模块"
+    },
+    "read_api_effects": [
+      {
+        "api": "/api/v2/method/frappe.desk.query_report.run?report_name=Office%20Attendance",
+        "method": "GET",
+        "effect": "pure_read",
+        "reason": "Audited 2026-10-31 against the route code: the GET path reaches no commit, report import or snapshot rebuild.",
+        "strict_live_readonly_allowed": true,
+        "writes": []
+      },
+      {
+        "api": "/api/v2/method/frappe.desk.query_report.run?report_name=Office%20Attendance",
+        "method": "GET",
+        "effect": "pure_read",
+        "reason": "Audited 2026-10-31 against the route code: the GET path reaches no commit, report import or snapshot rebuild.",
+        "strict_live_readonly_allowed": true,
+        "writes": []
+      },
+      {
+        "api": "/api/v2/document/Note (bizhub_attendance_date is set)",
+        "method": "GET",
+        "effect": "pure_read",
+        "reason": "Audited 2026-10-31 against the route code: the GET path reaches no commit, report import or snapshot rebuild.",
+        "strict_live_readonly_allowed": true,
+        "writes": []
+      }
+    ],
+    "schema_version": "bizhub.agent-module-context.v1",
+    "summary": "得力导出、考勤记录、日报摘要和迟到口径。"
+  },
+  "capabilities": {
+    "provides": [
+      "attendance.import",
+      "operations.supervisor_policy.attendance",
+      "operations.external_sync.attendance"
+    ],
+    "requires": [
+      "kernel.profile-registry"
+    ]
+  },
+  "dependencies": [
+    "kernel.profile_registry",
+    "kernel.rule_governance",
+    "kernel.runtime",
+    "platform.agent_runtime",
+    "platform.evidence",
+    "platform.operations"
+  ],
+  "module_id": "attendance",
+  "module_version": "0.1.0-cp2",
+  "ownership": {
+    "record_types": [
+      {
+        "canonical_writer": "backend/modules/attendance/owner.py:apply_preview",
+        "owner_ref": "attendance:owner",
+        "record_type": "attendance_import",
+        "business_write": {
+          "domain": "attendance",
+          "auto_write_enabled": true,
+          "allowed_auto_entrypoints": [
+            "scripts/import_deli_attendance.py:main"
+          ],
+          "allowed_review_entrypoint": "backend/modules/platform/agent_runtime/business_agent_manual_review.py:apply_business_agent_review_edit",
+          "business_fact_tables": [
+            "attendance_import_batches",
+            "attendance_daily_records"
+          ],
+          "notes": "Deli Excel is parsed into AttendanceImportCandidate values before the single Attendance Owner performs one atomic append-only apply and exact readback. The compatibility CLI never writes SQLite.",
+          "order": 32
+        }
+      }
+    ],
+    "tables": [
+      {
+        "mode": "formal_writer",
+        "owner_ref": "attendance:owner",
+        "table": "attendance_import_batches"
+      },
+      {
+        "mode": "formal_writer",
+        "owner_ref": "attendance:owner",
+        "table": "attendance_daily_records"
+      }
+    ]
+  },
+  "package": {
+    "backend": "backend.modules.attendance",
+    "frontend_entry": "frontend/src/views/AttendanceView.vue",
+    "public_api": "backend.modules.attendance.public:import_paths"
+  },
+  "schema_version": "bizhub.runtime-module-manifest.v1",
+  "source": {
+    "commit": "d4588ce03b88f689dcf3d7f3027613616230414d",
+    "kind": "generic"
+  },
+  "surfaces": {
+    "actions": [
+      {
+        "action_id": "attendance.import",
+        "owner_ref": "attendance:owner",
+        "record_types": [
+          "attendance_import"
+        ]
+      }
+    ],
+    "jobs": [
+      {
+        "entrypoint": "backend.modules.attendance.morning_followup_job:ensure_morning_attendance_followup",
+        "job_id": "attendance.morning-followup",
+        "runtime_ref": "create_task|backend/modules/platform/operations/clawbot_supervisor_service.py|_ensure_morning_attendance_followup(recipient=recipient, account=account, due_at=due_at)"
+      }
+    ],
+    "mcp_tools": [],
+    "migrations": [],
+    "routes": [],
+    "execution_entrypoints": [
+      {
+        "access": "mutating",
+        "gate_required": true,
+        "kind": "external_scheduler_script",
+        "ref": "scripts/import_deli_attendance.py:main"
+      },
+      {
+        "access": "read_only",
+        "gate_required": false,
+        "kind": "read_only_projection",
+        "ref": "frontend/src/erpnext/office.ts:useAttendance"
+      }
+    ],
+    "ui_routes": [
+      {
+        "frontend_entry": "frontend/src/views/AttendanceView.vue",
+        "navigation_key": "考勤",
+        "path": "/attendance",
+        "surface_id": "management_web"
+      },
+      {
+        "frontend_entry": "frontend/src/views/AttendanceView.vue",
+        "navigation_key": null,
+        "path": "/attendance/records",
+        "surface_id": "management_web"
+      },
+      {
+        "frontend_entry": "frontend/src/views/HrView.vue",
+        "navigation_key": null,
+        "path": "/hr",
+        "surface_id": "management_web"
+      }
+    ]
+  }
+}

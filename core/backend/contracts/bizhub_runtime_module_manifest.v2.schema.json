@@ -1,0 +1,170 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://bizhub.example/schemas/bizhub_runtime_module_manifest.v2.schema.json",
+  "title": "BizHub generated rule-governance module manifest",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "lifecycle",
+    "module_id",
+    "module_version",
+    "source_kind",
+    "source_commit",
+    "package",
+    "dependencies",
+    "capabilities",
+    "rule_ownership",
+    "surface_bindings",
+    "runtime_manifest_sha256"
+  ],
+  "$defs": {
+    "non_empty_string": {"type": "string", "minLength": 1},
+    "nullable_non_empty_string": {
+      "oneOf": [
+        {"type": "null"},
+        {"$ref": "#/$defs/non_empty_string"}
+      ]
+    },
+    "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "string_array": {
+      "type": "array",
+      "items": {"$ref": "#/$defs/non_empty_string"},
+      "uniqueItems": true
+    },
+    "fingerprint": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "ref", "sha256"],
+      "properties": {
+        "kind": {"enum": ["runtime_manifest", "module_source_tree", "authority_source"]},
+        "ref": {"$ref": "#/$defs/non_empty_string"},
+        "sha256": {"$ref": "#/$defs/sha256"}
+      }
+    },
+    "surface_binding": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "surface_key",
+        "kind",
+        "ref",
+        "source_ref",
+        "surface_owner_module_id",
+        "mechanism_module_id",
+        "mechanism_public_api",
+        "customer_provider_module_id",
+        "target_binding_kind",
+        "target_binding_ref",
+        "activation",
+        "placement_status"
+      ],
+      "properties": {
+        "surface_key": {"$ref": "#/$defs/non_empty_string"},
+        "kind": {
+          "enum": [
+            "route",
+            "ui_route",
+            "job",
+            "startup_hook",
+            "mcp_tool",
+            "agent_tool",
+            "action",
+            "execution_entrypoint",
+            "migration",
+            "model",
+            "table",
+            "record_type"
+          ]
+        },
+        "ref": {"$ref": "#/$defs/non_empty_string"},
+        "source_ref": {"$ref": "#/$defs/non_empty_string"},
+        "surface_owner_module_id": {"$ref": "#/$defs/non_empty_string"},
+        "mechanism_module_id": {"$ref": "#/$defs/nullable_non_empty_string"},
+        "mechanism_public_api": {"$ref": "#/$defs/nullable_non_empty_string"},
+        "customer_provider_module_id": {"$ref": "#/$defs/nullable_non_empty_string"},
+        "target_binding_kind": {
+          "enum": [
+            "router_provider",
+            "frontend_entry",
+            "job_factory",
+            "startup_provider",
+            "mcp_tool_provider",
+            "agent_tool_runner",
+            "action_owner",
+            "execution_provider",
+            "migration_lineage",
+            "model_catalog",
+            "table_lineage",
+            "record_type_owner"
+          ]
+        },
+        "target_binding_ref": {"$ref": "#/$defs/non_empty_string"},
+        "activation": {"enum": ["mandatory_substrate", "profile_selected"]},
+        "placement_status": {"const": "formal"}
+      }
+    }
+  },
+  "properties": {
+    "schema_version": {"const": "bizhub.runtime-module-manifest.v2"},
+    "lifecycle": {"const": "formal"},
+    "module_id": {"type": "string", "pattern": "^[a-z][a-z0-9]*(?:[._-][a-z0-9]+)*$"},
+    "module_version": {"$ref": "#/$defs/non_empty_string"},
+    "source_kind": {"enum": ["kernel", "generic", "customer-private"]},
+    "source_commit": {"type": "string", "pattern": "^[0-9a-f]{40}$"},
+    "package": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["backend", "public_api", "frontend_entry"],
+      "properties": {
+        "backend": {"$ref": "#/$defs/non_empty_string"},
+        "public_api": {"$ref": "#/$defs/non_empty_string"},
+        "frontend_entry": {"$ref": "#/$defs/nullable_non_empty_string"},
+        "source_paths": {"type": "array", "uniqueItems": true, "items": {"$ref": "#/$defs/non_empty_string"}}
+      }
+    },
+    "dependencies": {"$ref": "#/$defs/string_array"},
+    "capabilities": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["provides", "requires"],
+      "properties": {
+        "provides": {"$ref": "#/$defs/string_array"},
+        "requires": {"$ref": "#/$defs/string_array"}
+      }
+    },
+    "rule_ownership": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "rule_namespaces",
+        "policy_owner_refs",
+        "public_rule_apis",
+        "compiler_entrypoints",
+        "prompt_contracts",
+        "mapping_packages",
+        "deterministic_fingerprints"
+      ],
+      "properties": {
+        "rule_namespaces": {"$ref": "#/$defs/string_array"},
+        "policy_owner_refs": {"$ref": "#/$defs/string_array"},
+        "public_rule_apis": {"$ref": "#/$defs/string_array"},
+        "compiler_entrypoints": {"$ref": "#/$defs/string_array"},
+        "prompt_contracts": {"$ref": "#/$defs/string_array"},
+        "mapping_packages": {"$ref": "#/$defs/string_array"},
+        "deterministic_fingerprints": {
+          "type": "array",
+          "items": {"$ref": "#/$defs/fingerprint"},
+          "minItems": 1,
+          "uniqueItems": true
+        }
+      }
+    },
+    "surface_bindings": {
+      "type": "array",
+      "items": {"$ref": "#/$defs/surface_binding"},
+      "uniqueItems": true
+    },
+    "runtime_manifest_sha256": {"$ref": "#/$defs/sha256"}
+  }
+}

@@ -1,0 +1,85 @@
+{
+  "activation": {
+    "disabled_error_code": "inventory_stocktake_module_disabled",
+    "mode": "build-time",
+    "retains_existing_data_when_disabled": true
+  },
+  "capabilities": {
+    "provides": [
+      "business.cards.inventory_stocktake"
+    ],
+    "requires": [
+      "kernel.profile-registry"
+    ]
+  },
+  "dependencies": [
+    "platform.operations",
+    "kernel.profile_registry",
+    "kernel.runtime",
+    "platform.agent_runtime",
+    "platform.evidence"
+  ],
+  "module_id": "inventory_stocktake",
+  "module_version": "0.1.0",
+  "ownership": {
+    "record_types": [],
+    "tables": []
+  },
+  "package": {
+    "backend": "backend.modules.inventory_stocktake",
+    "frontend_entry": null,
+    "public_api": "backend.modules.inventory_stocktake.public:module_is_enabled"
+  },
+  "schema_version": "bizhub.runtime-module-manifest.v1",
+  "source": {
+    "commit": "9ca06ce3fc64036b70d89781a7e62c83b3b0e224",
+    "kind": "generic"
+  },
+  "surfaces": {
+    "actions": [],
+    "execution_entrypoints": [
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/components/inventory/StocktakeBatchLines.vue:StocktakeBatchLines",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/components/inventory/StocktakeComparison.vue:StocktakeComparison",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/erpnext/inventoryStocktakes.ts:useStocktakeHistory",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/erpnext/nativeStock.ts:useNativeStock",
+        "access": "read_only",
+        "gate_required": false
+      }
+    ],
+    "jobs": [],
+    "mcp_tools": [],
+    "migrations": [],
+    "routes": [],
+    "ui_routes": [
+      {
+        "frontend_entry": "frontend/src/views/InventoryNativeStockView.vue",
+        "navigation_key": null,
+        "path": "/inventory/balance",
+        "surface_id": "management_web"
+      },
+      {
+        "frontend_entry": "frontend/src/views/InventoryStocktakeDemoView.vue",
+        "navigation_key": null,
+        "path": "/inventory/stocktake",
+        "surface_id": "management_web"
+      }
+    ]
+  }
+}

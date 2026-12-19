@@ -1,0 +1,429 @@
+{
+ "doctype": "DocType",
+ "name": "Electricity Record",
+ "module": "BizHub ERP",
+ "engine": "InnoDB",
+ "autoname": "field:record_key",
+ "naming_rule": "By fieldname",
+ "sort_field": "record_date",
+ "sort_order": "DESC",
+ "field_order": [
+  "bizhub_source_key",
+  "record_key",
+  "record_kind",
+  "record_date",
+  "company_key",
+  "account_label_masked",
+  "account_name",
+  "user_id_tail",
+  "source",
+  "usage_source_key",
+  "usage_collected_at",
+  "usage_fields",
+  "total_usage_kwh",
+  "tip_usage_kwh",
+  "peak_usage_kwh",
+  "flat_usage_kwh",
+  "valley_usage_kwh",
+  "charge_yuan",
+  "balance_source_key",
+  "balance_collected_at",
+  "balance_fields",
+  "account_balance_yuan",
+  "balance_amount_due_yuan",
+  "as_of_text",
+  "summary_source_key",
+  "summary_collected_at",
+  "summary_fields",
+  "summary_total_usage_kwh",
+  "summary_charge_yuan",
+  "summary_begin_date",
+  "summary_end_date",
+  "meter_read_time",
+  "bill_source_key",
+  "bill_collected_at",
+  "bill_fields",
+  "bill_begin_date",
+  "bill_end_date",
+  "bill_total_usage_kwh",
+  "total_charge_yuan",
+  "year_usage_kwh",
+  "year_charge_yuan",
+  "bill_tip_usage_kwh",
+  "bill_peak_usage_kwh",
+  "bill_flat_usage_kwh",
+  "bill_valley_usage_kwh",
+  "amount_due_yuan",
+  "power_factor_adjustment_yuan",
+  "transformer_loss_usage_kwh",
+  "transformer_loss_charge_yuan",
+  "line_items_json",
+  "bill_analysis_json"
+ ],
+ "fields": [
+  {
+   "fieldname": "bizhub_source_key",
+   "label": "来源键",
+   "fieldtype": "Data",
+   "read_only": 1,
+   "unique": 1,
+   "reqd": 1
+  },
+  {
+   "fieldname": "record_key",
+   "label": "账号账期键",
+   "fieldtype": "Data",
+   "read_only": 1,
+   "unique": 1,
+   "reqd": 1
+  },
+  {
+   "fieldname": "record_kind",
+   "label": "类别",
+   "fieldtype": "Select",
+   "read_only": 1,
+   "options": "Daily\nMonthly",
+   "reqd": 1,
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "record_date",
+   "label": "日期或账期首日",
+   "fieldtype": "Date",
+   "read_only": 1,
+   "reqd": 1,
+   "search_index": 1,
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "company_key",
+   "label": "电表或账号",
+   "fieldtype": "Data",
+   "read_only": 1,
+   "reqd": 1,
+   "search_index": 1,
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "account_label_masked",
+   "label": "账号显示",
+   "fieldtype": "Data",
+   "read_only": 1
+  },
+  {
+   "fieldname": "account_name",
+   "label": "账号名称",
+   "fieldtype": "Data",
+   "read_only": 1
+  },
+  {
+   "fieldname": "user_id_tail",
+   "label": "户号尾号",
+   "fieldtype": "Data",
+   "read_only": 1
+  },
+  {
+   "fieldname": "source",
+   "label": "来源",
+   "fieldtype": "Data",
+   "read_only": 1,
+   "reqd": 1
+  },
+  {
+   "fieldname": "usage_source_key",
+   "label": "日读数来源键",
+   "fieldtype": "Data",
+   "read_only": 1
+  },
+  {
+   "fieldname": "usage_collected_at",
+   "label": "日读数采集时间",
+   "fieldtype": "Datetime",
+   "read_only": 1
+  },
+  {
+   "fieldname": "usage_fields",
+   "label": "日读数实收字段",
+   "fieldtype": "Small Text",
+   "read_only": 1
+  },
+  {
+   "fieldname": "total_usage_kwh",
+   "label": "总用电",
+   "fieldtype": "Float",
+   "read_only": 1,
+   "precision": "6"
+  },
+  {
+   "fieldname": "tip_usage_kwh",
+   "label": "尖段",
+   "fieldtype": "Float",
+   "read_only": 1,
+   "precision": "6"
+  },
+  {
+   "fieldname": "peak_usage_kwh",
+   "label": "峰段",
+   "fieldtype": "Float",
+   "read_only": 1,
+   "precision": "6"
+  },
+  {
+   "fieldname": "flat_usage_kwh",
+   "label": "平段",
+   "fieldtype": "Float",
+   "read_only": 1,
+   "precision": "6"
+  },
+  {
+   "fieldname": "valley_usage_kwh",
+   "label": "谷段",
+   "fieldtype": "Float",
+   "read_only": 1,
+   "precision": "6"
+  },
+  {
+   "fieldname": "charge_yuan",
+   "label": "日电费",
+   "fieldtype": "Currency",
+   "read_only": 1,
+   "precision": "6"
+  },
+  {
+   "fieldname": "balance_source_key",
+   "label": "余额来源键",
+   "fieldtype": "Data",
+   "read_only": 1
+  },
+  {
+   "fieldname": "balance_collected_at",
+   "label": "余额采集时间",
+   "fieldtype": "Datetime",
+   "read_only": 1
+  },
+  {
+   "fieldname": "balance_fields",
+   "label": "余额实收字段",
+   "fieldtype": "Small Text",
+   "read_only": 1
+  },
+  {
+   "fieldname": "account_balance_yuan",
+   "label": "余额",
+   "fieldtype": "Currency",
+   "read_only": 1,
+   "precision": "6"
+  },
+  {
+   "fieldname": "balance_amount_due_yuan",
+   "label": "应付金额",
+   "fieldtype": "Currency",
+   "read_only": 1,
+   "precision": "6"
+  },
+  {
+   "fieldname": "as_of_text",
+   "label": "余额截至",
+   "fieldtype": "Data",
+   "read_only": 1
+  },
+  {
+   "fieldname": "summary_source_key",
+   "label": "月汇总来源键",
+   "fieldtype": "Data",
+   "read_only": 1
+  },
+  {
+   "fieldname": "summary_collected_at",
+   "label": "月汇总采集时间",
+   "fieldtype": "Datetime",
+   "read_only": 1
+  },
+  {
+   "fieldname": "summary_fields",
+   "label": "月汇总实收字段",
+   "fieldtype": "Small Text",
+   "read_only": 1
+  },
+  {
+   "fieldname": "summary_total_usage_kwh",
+   "label": "月汇总用电",
+   "fieldtype": "Float",
+   "read_only": 1,
+   "precision": "6"
+  },
+  {
+   "fieldname": "summary_charge_yuan",
+   "label": "月汇总金额",
+   "fieldtype": "Currency",
+   "read_only": 1,
+   "precision": "6"
+  },
+  {
+   "fieldname": "summary_begin_date",
+   "label": "汇总开始日",
+   "fieldtype": "Date",
+   "read_only": 1
+  },
+  {
+   "fieldname": "summary_end_date",
+   "label": "汇总结束日",
+   "fieldtype": "Date",
+   "read_only": 1
+  },
+  {
+   "fieldname": "meter_read_time",
+   "label": "抄表时间",
+   "fieldtype": "Data",
+   "read_only": 1
+  },
+  {
+   "fieldname": "bill_source_key",
+   "label": "月账单来源键",
+   "fieldtype": "Data",
+   "read_only": 1
+  },
+  {
+   "fieldname": "bill_collected_at",
+   "label": "月账单采集时间",
+   "fieldtype": "Datetime",
+   "read_only": 1
+  },
+  {
+   "fieldname": "bill_fields",
+   "label": "月账单实收字段",
+   "fieldtype": "Small Text",
+   "read_only": 1
+  },
+  {
+   "fieldname": "bill_begin_date",
+   "label": "账单开始日",
+   "fieldtype": "Date",
+   "read_only": 1
+  },
+  {
+   "fieldname": "bill_end_date",
+   "label": "账单结束日",
+   "fieldtype": "Date",
+   "read_only": 1
+  },
+  {
+   "fieldname": "bill_total_usage_kwh",
+   "label": "账单总用电",
+   "fieldtype": "Float",
+   "read_only": 1,
+   "precision": "6"
+  },
+  {
+   "fieldname": "total_charge_yuan",
+   "label": "账单金额",
+   "fieldtype": "Currency",
+   "read_only": 1,
+   "precision": "6"
+  },
+  {
+   "fieldname": "year_usage_kwh",
+   "label": "年累计用电",
+   "fieldtype": "Float",
+   "read_only": 1,
+   "precision": "6"
+  },
+  {
+   "fieldname": "year_charge_yuan",
+   "label": "年累计金额",
+   "fieldtype": "Currency",
+   "read_only": 1,
+   "precision": "6"
+  },
+  {
+   "fieldname": "bill_tip_usage_kwh",
+   "label": "账单尖段",
+   "fieldtype": "Float",
+   "read_only": 1,
+   "precision": "6"
+  },
+  {
+   "fieldname": "bill_peak_usage_kwh",
+   "label": "账单峰段",
+   "fieldtype": "Float",
+   "read_only": 1,
+   "precision": "6"
+  },
+  {
+   "fieldname": "bill_flat_usage_kwh",
+   "label": "账单平段",
+   "fieldtype": "Float",
+   "read_only": 1,
+   "precision": "6"
+  },
+  {
+   "fieldname": "bill_valley_usage_kwh",
+   "label": "账单谷段",
+   "fieldtype": "Float",
+   "read_only": 1,
+   "precision": "6"
+  },
+  {
+   "fieldname": "amount_due_yuan",
+   "label": "账单应付金额",
+   "fieldtype": "Currency",
+   "read_only": 1,
+   "precision": "6"
+  },
+  {
+   "fieldname": "power_factor_adjustment_yuan",
+   "label": "功率因数调整电费",
+   "fieldtype": "Currency",
+   "read_only": 1,
+   "precision": "6"
+  },
+  {
+   "fieldname": "transformer_loss_usage_kwh",
+   "label": "变损电量",
+   "fieldtype": "Float",
+   "read_only": 1,
+   "precision": "6"
+  },
+  {
+   "fieldname": "transformer_loss_charge_yuan",
+   "label": "变损电费",
+   "fieldtype": "Currency",
+   "read_only": 1,
+   "precision": "6"
+  },
+  {
+   "fieldname": "line_items_json",
+   "label": "费用明细",
+   "fieldtype": "Long Text",
+   "read_only": 1
+  },
+  {
+   "fieldname": "bill_analysis_json",
+   "fieldtype": "Long Text",
+   "label": "账单用能分析",
+   "read_only": 1
+  }
+ ],
+ "permissions": [
+  {
+   "role": "System Manager",
+   "read": 1,
+   "report": 1
+  },
+  {
+   "role": "Accounts Manager",
+   "read": 1,
+   "report": 1
+  },
+  {
+   "role": "Accounts User",
+   "read": 1,
+   "report": 1
+  },
+  {
+   "role": "BizHub Ledger Writer",
+   "read": 1,
+   "report": 1
+  }
+ ]
+}

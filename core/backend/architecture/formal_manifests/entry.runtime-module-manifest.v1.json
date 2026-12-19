@@ -1,0 +1,270 @@
+{
+  "activation": {
+    "disabled_error_code": "entry_module_disabled",
+    "mode": "build-time",
+    "retains_existing_data_when_disabled": true
+  },
+  "capabilities": {
+    "provides": [
+      "entry.manual-drafts"
+    ],
+    "requires": [
+      "kernel.profile-registry",
+      "trade.order-lifecycle"
+    ]
+  },
+  "dependencies": [
+    "kernel.profile_registry",
+    "kernel.runtime",
+    "platform.agent_runtime",
+    "platform.operations",
+    "trade_core",
+    "sales",
+    "procurement"
+  ],
+  "module_id": "entry",
+  "module_version": "0.1.0",
+  "ownership": {
+    "record_types": [],
+    "tables": []
+  },
+  "package": {
+    "backend": "backend.modules.entry",
+    "frontend_entry": null,
+    "public_api": "backend.modules.entry.public:module_is_enabled"
+  },
+  "schema_version": "bizhub.runtime-module-manifest.v1",
+  "source": {
+    "commit": "e6e379d26085ee54b89045038a6581f8efe9b77d",
+    "kind": "generic"
+  },
+  "surfaces": {
+    "actions": [],
+    "execution_entrypoints": [
+      {
+        "access": "mutating",
+        "gate_required": true,
+        "kind": "http_wrapper",
+        "ref": "backend.modules.entry.router:router"
+      },
+      {
+        "access": "read_only",
+        "gate_required": true,
+        "kind": "read_only_projection",
+        "ref": "backend.modules.entry.service:item_details"
+      },
+      {
+        "access": "mutating",
+        "gate_required": true,
+        "kind": "canonical_service_writer",
+        "ref": "backend.modules.entry.service:save_order_draft"
+      },
+      {
+        "access": "mutating",
+        "gate_required": true,
+        "kind": "canonical_service_writer",
+        "ref": "backend.modules.entry.service:order_apply"
+      },
+      {
+        "access": "read_only",
+        "gate_required": true,
+        "kind": "read_only_projection",
+        "ref": "backend.modules.entry.prefill:prefill"
+      },
+      {
+        "access": "mutating",
+        "gate_required": true,
+        "kind": "canonical_service_writer",
+        "ref": "backend.modules.entry.expense:submit"
+      },
+      {
+        "access": "read_only",
+        "gate_required": false,
+        "kind": "read_only_projection",
+        "ref": "frontend/src/erpnext/entry.ts:searchLink"
+      },
+      {
+        "access": "read_only",
+        "gate_required": false,
+        "kind": "read_only_projection",
+        "ref": "frontend/src/composables/useEntryPrefill.ts:useEntryPrefill"
+      },
+      {
+        "access": "read_only",
+        "gate_required": false,
+        "kind": "read_only_projection",
+        "ref": "frontend/src/components/entry/EntryPrefillCard.vue:EntryPrefillCard"
+      },
+      {
+        "access": "read_only",
+        "gate_required": true,
+        "kind": "read_only_projection",
+        "ref": "backend.modules.entry.service:scan_lookup"
+      },
+      {
+        "access": "mutating",
+        "gate_required": true,
+        "kind": "canonical_service_writer",
+        "ref": "backend.modules.entry.service:transfer_apply"
+      },
+      {
+        "access": "mutating",
+        "gate_required": true,
+        "kind": "canonical_service_writer",
+        "ref": "backend.modules.entry.service:job_card_apply"
+      },
+      {
+        "access": "mutating",
+        "gate_required": true,
+        "kind": "canonical_service_writer",
+        "ref": "backend.modules.entry.service:quality_apply"
+      },
+      {
+        "access": "read_only",
+        "gate_required": false,
+        "kind": "read_only_projection",
+        "ref": "frontend/src/composables/useBarcodeScanner.ts:useBarcodeScanner"
+      }
+    ],
+    "jobs": [],
+    "mcp_tools": [],
+    "migrations": [],
+    "routes": [
+      {
+        "method": "GET",
+        "path": "/api/entry/boot",
+        "surface_id": "management_api"
+      },
+      {
+        "method": "GET",
+        "path": "/api/entry/scan/boot",
+        "surface_id": "management_api"
+      },
+      {
+        "method": "POST",
+        "path": "/api/entry/assign",
+        "surface_id": "management_api"
+      },
+      {
+        "method": "POST",
+        "path": "/api/entry/discard",
+        "surface_id": "management_api"
+      },
+      {
+        "method": "POST",
+        "path": "/api/entry/expense",
+        "surface_id": "management_api"
+      },
+      {
+        "method": "POST",
+        "path": "/api/entry/fulfillment/apply",
+        "surface_id": "management_api"
+      },
+      {
+        "method": "POST",
+        "path": "/api/entry/fulfillment/draft",
+        "surface_id": "management_api"
+      },
+      {
+        "method": "POST",
+        "path": "/api/entry/fulfillment/preview",
+        "surface_id": "management_api"
+      },
+      {
+        "method": "POST",
+        "path": "/api/entry/fulfillment/review",
+        "surface_id": "management_api"
+      },
+      {
+        "method": "POST",
+        "path": "/api/entry/item-details",
+        "surface_id": "management_api"
+      },
+      {
+        "method": "POST",
+        "path": "/api/entry/order/apply",
+        "surface_id": "management_api"
+      },
+      {
+        "method": "POST",
+        "path": "/api/entry/order/draft",
+        "surface_id": "management_api"
+      },
+      {
+        "method": "POST",
+        "path": "/api/entry/order/preview",
+        "surface_id": "management_api"
+      },
+      {
+        "method": "POST",
+        "path": "/api/entry/prefill",
+        "surface_id": "management_api"
+      },
+      {
+        "method": "POST",
+        "path": "/api/entry/roles/apply",
+        "surface_id": "management_api"
+      },
+      {
+        "method": "POST",
+        "path": "/api/entry/roles/preview",
+        "surface_id": "management_api"
+      },
+      {
+        "method": "POST",
+        "path": "/api/entry/scan/job-card/apply",
+        "surface_id": "management_api"
+      },
+      {
+        "method": "POST",
+        "path": "/api/entry/scan/job-card/preview",
+        "surface_id": "management_api"
+      },
+      {
+        "method": "POST",
+        "path": "/api/entry/scan/lookup",
+        "surface_id": "management_api"
+      },
+      {
+        "method": "POST",
+        "path": "/api/entry/scan/quality/apply",
+        "surface_id": "management_api"
+      },
+      {
+        "method": "POST",
+        "path": "/api/entry/scan/quality/preview",
+        "surface_id": "management_api"
+      },
+      {
+        "method": "POST",
+        "path": "/api/entry/scan/transfer/apply",
+        "surface_id": "management_api"
+      },
+      {
+        "method": "POST",
+        "path": "/api/entry/scan/transfer/preview",
+        "surface_id": "management_api"
+      }
+    ],
+    "ui_routes": [
+      {
+        "frontend_entry": "frontend/src/views/EntryWorkbenchView.vue",
+        "navigation_key": null,
+        "path": "/entry",
+        "surface_id": "management_web"
+      },
+      {
+        "frontend_entry": "frontend/src/views/mobile/MobileEntry.vue",
+        "navigation_key": null,
+        "path": "/mobile/entry",
+        "surface_id": "management_web"
+      },
+      {
+        "frontend_entry": "frontend/src/views/mobile/MobileScan.vue",
+        "navigation_key": null,
+        "path": "/mobile/scan",
+        "surface_id": "management_web"
+      }
+    ]
+  }
+}

@@ -63,6 +63,7 @@ codex plugin list --json
 | 硬件要求、从零装一套、安全边界 | [自己动手装](docs/install.md) |
 | 备份、恢复、升级、回退、卸载 | [运维手册](docs/operations.md) |
 | 通用产物身份与镜像边界 | [Common artifact delivery](docs/common-artifact-delivery.md) |
+| 通用三镜像的源码与构建配方（后端、前端、账本扩展包，由上游单向导出；外人可用官方托管机原样重建） | [`core/`](core/)、[构建工作流](.github/workflows/generic-images.yml) |
 | **接入一家企业** | |
 | 交付路线、企业参数包和标准接口 | [必知 · BizHub BOS 三件套总纲](plugins/bizhub-core/docs/generic-bos-kit/README.md) |
 | 企业页面怎么设计、怎么审 | [企业页面设计技能](docs/generic-bos-kit/bos-design/SKILL.md) |
@@ -143,7 +144,7 @@ immutable public container images; the target never builds frontend code.
   [AGPL-3.0-or-later](LICENSES/AGPL-3.0-or-later.txt)，另可向维护者取得[商业授权](COMMERCIAL.md)。
 - **安装清单、插件说明与样例**（`install`、`plugins/bizhub-core`、`examples`、`AGENTS.md` 等）：
   [MIT](LICENSES/MIT.txt)，方便直接参考、集成和修改。
-- **账本扩展包**（后续导出）：[GPL-3.0-or-later](LICENSES/GPL-3.0-or-later.txt)，与 ERPNext 一致。
+- **账本扩展包**（`core/erpnext_apps/bizhub_erp`）：[GPL-3.0-or-later](LICENSES/GPL-3.0-or-later.txt)，与 ERPNext 一致。
 - **第三方组件**保留原许可，清单见 [NOTICE](NOTICE)。
 
 想参与贡献，先读 [CONTRIBUTING.md](CONTRIBUTING.md)：提交合并请求即同意其中写明的授权条款（含允许维护者另行商业授权）。
@@ -151,5 +152,5 @@ immutable public container images; the target never builds frontend code.
 **English**: per-directory licenses as stated in [LICENSE](LICENSE) — AGPL-3.0-or-later for the
 main body and documentation, with an optional [commercial license](COMMERCIAL.md); MIT for the
 install manifests, plugin guidance and samples; GPL-3.0-or-later for the ERPNext ledger extension
-package (exported later); third-party components keep their original licenses (see [NOTICE](NOTICE)).
+package (`core/erpnext_apps/bizhub_erp`); third-party components keep their original licenses (see [NOTICE](NOTICE)).
 Contributions are accepted under the terms in [CONTRIBUTING.md](CONTRIBUTING.md).

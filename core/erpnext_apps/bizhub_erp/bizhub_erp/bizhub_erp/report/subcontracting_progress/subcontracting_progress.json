@@ -1,0 +1,18 @@
+{
+ "doctype": "Report",
+ "is_standard": "Yes",
+ "module": "BizHub ERP",
+ "name": "Subcontracting Progress",
+ "ref_doctype": "Subcontracting Order",
+ "report_name": "Subcontracting Progress",
+ "report_type": "Script Report",
+ "prepared_report": 0,
+ "roles": [
+  {"role": "Stock User"},
+  {"role": "Stock Manager"},
+  {"role": "Purchase User"},
+  {"role": "Purchase Manager"},
+  {"role": "BizHub 页面写账"},
+  {"role": "System Manager"}
+ ]
+}

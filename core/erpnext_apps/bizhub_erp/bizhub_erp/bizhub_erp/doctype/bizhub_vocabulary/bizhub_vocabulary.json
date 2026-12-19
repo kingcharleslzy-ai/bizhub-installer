@@ -1,0 +1,91 @@
+{
+ "doctype": "DocType",
+ "name": "BizHub Vocabulary",
+ "module": "BizHub ERP",
+ "custom": 0,
+ "autoname": "format:{purpose}:{value_key}",
+ "naming_rule": "Expression",
+ "istable": 0,
+ "track_changes": 1,
+ "title_field": "display_name",
+ "show_title_field_in_link": 1,
+ "search_fields": "purpose,display_name",
+ "description": "企业受控词表：一种用途下的一个受控值（加工质量、生长工序、单据角色、付款方式、规格家族等）及它的叫法。所有者 11-25 批（改表摘要第十三节）。",
+ "field_order": [
+  "purpose",
+  "value_key",
+  "display_name",
+  "disabled",
+  "bizhub_aliases",
+  "bizhub_source_key"
+ ],
+ "fields": [
+  {
+   "fieldname": "purpose",
+   "label": "用途",
+   "fieldtype": "Data",
+   "reqd": 1,
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "search_index": 1,
+   "set_only_once": 1
+  },
+  {
+   "fieldname": "value_key",
+   "label": "稳定键",
+   "fieldtype": "Data",
+   "reqd": 1,
+   "in_list_view": 1,
+   "set_only_once": 1,
+   "description": "同一用途内唯一，后台按它认值；单据名就是“用途:稳定键”。"
+  },
+  {
+   "fieldname": "display_name",
+   "label": "显示名",
+   "fieldtype": "Data",
+   "reqd": 1,
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "disabled",
+   "label": "停用",
+   "fieldtype": "Check",
+   "default": "0"
+  },
+  {
+   "fieldname": "bizhub_aliases",
+   "label": "叫法",
+   "fieldtype": "Table",
+   "options": "BizHub Alias"
+  },
+  {
+   "fieldname": "bizhub_source_key",
+   "label": "BizHub Source Key",
+   "fieldtype": "Data",
+   "hidden": 1,
+   "read_only": 1,
+   "no_copy": 1,
+   "unique": 1
+  }
+ ],
+ "permissions": [
+  {
+   "role": "System Manager",
+   "read": 1,
+   "write": 1,
+   "create": 1,
+   "delete": 1,
+   "report": 1
+  },
+  {
+   "role": "BizHub Ledger Writer",
+   "read": 1,
+   "write": 1,
+   "create": 1,
+   "report": 1
+  }
+ ],
+ "engine": "InnoDB",
+ "sort_field": "modified",
+ "sort_order": "DESC"
+}

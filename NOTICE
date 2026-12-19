@@ -16,8 +16,9 @@ extract-zip (BizHub-bounded compatibility copy, 2.0.2-bizhub.1)
 ------------------------------------------------------------------------------
 Design skill (bos-design), adapted from ui-ux-pro-max-skill v2.15.0
   Upstream:  https://github.com/nextlevelbuilder/ui-ux-pro-max-skill
-  Path:      docs/generic-bos-kit/bos-design/
-  License:   MIT — docs/generic-bos-kit/bos-design/LICENSE
+  Path:      docs/generic-bos-kit/bos-design/, core/skills/bizhub-bos-design/
+  License:   MIT — docs/generic-bos-kit/bos-design/LICENSE,
+             core/skills/bizhub-bos-design/LICENSE
   Copyright (c) 2024 Next Level Builder
 
 ------------------------------------------------------------------------------
@@ -48,6 +49,8 @@ Capacitor native project templates — https://github.com/ionic-team/capacitor
   Copyright (c) 2017-present Drifty Co.
 
 ------------------------------------------------------------------------------
-npm dependencies of desktop/ and mobile/ are not stored in this repository;
-they are installed from the registry at build time and keep their own
-licenses as recorded in desktop/package-lock.json and mobile/package-lock.json.
+npm dependencies of desktop/ and mobile/, and the npm and Python
+dependencies of core/, are not stored in this repository; they are installed
+from the registry at build time and keep their own licenses as recorded in
+desktop/package-lock.json, mobile/package-lock.json,
+core/frontend/package-lock.json and core/requirements-runtime.lock.

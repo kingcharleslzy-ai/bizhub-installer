@@ -1,0 +1,70 @@
+{
+ "doctype": "DocType",
+ "name": "BizHub Workflow Step",
+ "module": "BizHub ERP",
+ "engine": "InnoDB",
+ "field_order": [
+  "step_key",
+  "title",
+  "status",
+  "runner_ref",
+  "input_ref",
+  "output_ref",
+  "error_detail",
+  "started_at",
+  "finished_at"
+ ],
+ "fields": [
+  {
+   "fieldname": "step_key",
+   "label": "步骤",
+   "fieldtype": "Data",
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "title",
+   "label": "标题",
+   "fieldtype": "Data"
+  },
+  {
+   "fieldname": "status",
+   "label": "状态",
+   "fieldtype": "Data",
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "runner_ref",
+   "label": "执行入口",
+   "fieldtype": "Long Text"
+  },
+  {
+   "fieldname": "input_ref",
+   "label": "输入",
+   "fieldtype": "Long Text"
+  },
+  {
+   "fieldname": "output_ref",
+   "label": "输出",
+   "fieldtype": "Long Text"
+  },
+  {
+   "fieldname": "error_detail",
+   "label": "出错",
+   "fieldtype": "Long Text"
+  },
+  {
+   "fieldname": "started_at",
+   "label": "开始",
+   "fieldtype": "Datetime"
+  },
+  {
+   "fieldname": "finished_at",
+   "label": "结束",
+   "fieldtype": "Datetime"
+  }
+ ],
+ "permissions": [],
+ "track_changes": 0,
+ "istable": 1,
+ "editable_grid": 0
+}

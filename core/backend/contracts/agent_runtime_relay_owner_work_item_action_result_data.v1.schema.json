@@ -1,0 +1,11 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "bizhub://contracts/agent_runtime.relay_owner_work_item_action.result-data.v1",
+  "title": "Owner work-item action relay result data (example operation)",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["item_key"],
+  "properties": {
+    "item_key": {"type": "string", "minLength": 1, "maxLength": 300}
+  }
+}

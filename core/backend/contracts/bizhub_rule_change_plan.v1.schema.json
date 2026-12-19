@@ -1,0 +1,29 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://bizhub.example/schemas/bizhub_rule_change_plan.v1.schema.json",
+  "title": "BizHub read-only rule change placement plan",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "status",
+    "read_only",
+    "profile_id",
+    "request",
+    "placement",
+    "matched_surfaces",
+    "checks",
+    "authority"
+  ],
+  "properties": {
+    "schema_version": {"const": "bizhub.rule-change-plan.v1"},
+    "status": {"enum": ["ready", "blocked_missing_owner", "blocked_ambiguous_owner", "blocked_stale_indexes"]},
+    "read_only": {"const": true},
+    "profile_id": {"type": "string", "minLength": 1},
+    "request": {"type": "object"},
+    "placement": {"type": "object"},
+    "matched_surfaces": {"type": "array", "items": {"type": "object"}},
+    "checks": {"type": "array", "items": {"type": "object"}},
+    "authority": {"type": "object"}
+  }
+}

@@ -1,0 +1,162 @@
+{
+  "modules": [
+    {
+      "module_id": "kernel.profile_registry",
+      "module_manifest_sha256": "f53d624974880f15f32c0b8bbbda0f7594ebd498e1a2761f6fbdd089911e0f88",
+      "module_version": "0.1.0-cp1c",
+      "source_commit": "d4588ce03b88f689dcf3d7f3027613616230414d"
+    },
+    {
+      "module_id": "kernel.numeric",
+      "module_manifest_sha256": "d7a15f042fb834be50aa19189ae40ad9b1181ddb7f2e956d37877b0b3ca212d6",
+      "module_version": "0.1.0",
+      "source_commit": "cec66900e3eb46130edd157ce79beffb76808f88"
+    },
+    {
+      "module_id": "kernel.identity",
+      "module_manifest_sha256": "68a008f45c3b7ba99885d51625a351c791a2ccff4454cbb2426e296ee63cb3a3",
+      "module_version": "0.1.0-rg2",
+      "source_commit": "d4588ce03b88f689dcf3d7f3027613616230414d"
+    },
+    {
+      "module_id": "kernel.rule_governance",
+      "module_manifest_sha256": "f05b018291c7d4d24c9f09fbb7f2d2759f30c3431b4ef8dbd690e98b92efb7e9",
+      "module_version": "0.9.0-rg9d",
+      "source_commit": "31fa76339d09c40c45598e65f35aaaeb42e75d41"
+    },
+    {
+      "module_id": "kernel.runtime",
+      "module_manifest_sha256": "492e63720d4492253227d22a0c2d56a75f236d7fb43120e3520f1423f95d626e",
+      "module_version": "0.1.0-rg2",
+      "source_commit": "d4588ce03b88f689dcf3d7f3027613616230414d"
+    },
+    {
+      "module_id": "kernel.ui_shell",
+      "module_manifest_sha256": "4dd96ea2ee6e6b85d75afa0c630e14c5891741ac27e231bed12a81986db77361",
+      "module_version": "0.1.0-rg2",
+      "source_commit": "d4588ce03b88f689dcf3d7f3027613616230414d"
+    },
+    {
+      "module_id": "platform.agent_attention",
+      "module_manifest_sha256": "c2bb693f1aeb93fe387da8276c70f83803eae3042d9453e7ad89d70502ecf68f",
+      "module_version": "0.1.0-rg2",
+      "source_commit": "d4588ce03b88f689dcf3d7f3027613616230414d"
+    },
+    {
+      "module_id": "platform.agent_interface",
+      "module_manifest_sha256": "198fb5fa0e32e9bc275ead2faf402a30f7ac1b04b6a3622a315cd6a421ee5365",
+      "module_version": "0.1.0-rg2",
+      "source_commit": "d4588ce03b88f689dcf3d7f3027613616230414d"
+    },
+    {
+      "module_id": "platform.agent_runtime",
+      "module_manifest_sha256": "0ed676dfa79c68c72c8f68fe10ce4fd14e0745ce75f37365ad5299bb0de03890",
+      "module_version": "0.1.5-rg2",
+      "source_commit": "4543ad8ddbdef8d6e6b09ca071b484d577008c05"
+    },
+    {
+      "module_id": "platform.business_edit",
+      "module_manifest_sha256": "437ce67ea8c9091d2c548f5fdba72298743e1516dc8bf466494e975cb7e836a8",
+      "module_version": "0.1.0-rg2",
+      "source_commit": "d4588ce03b88f689dcf3d7f3027613616230414d"
+    },
+    {
+      "module_id": "platform.evidence",
+      "module_manifest_sha256": "3e7142ceba27565cc919c95ae377f4bde4b5e3e7458df0d4b9c9915b25ce2f0b",
+      "module_version": "0.1.0-rg2",
+      "source_commit": "d4588ce03b88f689dcf3d7f3027613616230414d"
+    },
+    {
+      "module_id": "platform.message_operations",
+      "module_manifest_sha256": "411acb6ee09f9e245d5099aa442bb212ce39c9450543de84bcf2ae4f596cdefb",
+      "module_version": "0.1.0-rg2",
+      "source_commit": "d4588ce03b88f689dcf3d7f3027613616230414d"
+    },
+    {
+      "module_id": "platform.notification",
+      "module_manifest_sha256": "adee62578073d30c8ba886b2be48c3cf054f81f027f8fe92b6f2a75c314d7f31",
+      "module_version": "0.1.3-rg2",
+      "source_commit": "b8d33dc7902124592cdda3bc59be2ac585455aff"
+    },
+    {
+      "module_id": "platform.operations",
+      "module_manifest_sha256": "d7bc4cf8bc0f9a29425372460b03980862753babb83fd7c9ceed76ad2570ba2c",
+      "module_version": "0.1.1-rg2",
+      "source_commit": "d4588ce03b88f689dcf3d7f3027613616230414d"
+    },
+    {
+      "module_id": "platform.source_ingress",
+      "module_manifest_sha256": "6c7b0be180e5c6e9fcaadb396a9ad8c083d47ef2ff7ee26550d4600138f0d4e6",
+      "module_version": "0.2.0-rg9d",
+      "source_commit": "d4588ce03b88f689dcf3d7f3027613616230414d"
+    },
+    {
+      "module_id": "platform.workflow",
+      "module_manifest_sha256": "444afae377c1d371b1ce7a20880b1cf91539651fc3200a612a18ed48e671231b",
+      "module_version": "0.1.0-rg2",
+      "source_commit": "d4588ce03b88f689dcf3d7f3027613616230414d"
+    },
+    {
+      "module_id": "trade_core",
+      "module_manifest_sha256": "3e2e09a16bc3038211f37ed1afeecd92cbf503e52c55c3bec508abcc6cb43186",
+      "module_version": "0.1.0-cp4",
+      "source_commit": "f67e653086d62cd82860687b38f9352a49b09bb3"
+    },
+    {
+      "module_id": "master_data",
+      "module_manifest_sha256": "cdd8c06a1f2cd7e0804db9d2e6365642bb084f14b8ed10dc8234ecfce475f441",
+      "module_version": "0.1.0-cp3",
+      "source_commit": "519355fdeeb6cc6bb47eded9208a316f39248d37"
+    },
+    {
+      "module_id": "inventory",
+      "module_manifest_sha256": "352cf957d1a7be43e71160e70d6a75204469ce48ca62491afa70f0ffa3881cac",
+      "module_version": "0.1.0-cp3",
+      "source_commit": "519355fdeeb6cc6bb47eded9208a316f39248d37"
+    },
+    {
+      "module_id": "procurement",
+      "module_manifest_sha256": "66c693ff9629d329bc077d7706acac09614dfb36206f33a67eed5179436b9f7c",
+      "module_version": "0.2.0-settlement-retired",
+      "source_commit": "2e0d35689d30292352fdf82603d3a07df815513c"
+    },
+    {
+      "module_id": "sales",
+      "module_manifest_sha256": "81c282cd3541d8ef31f5bc9009603f9c57c1d16a4536aae01540b49fcb0379ac",
+      "module_version": "0.5.0-settlement-retired",
+      "source_commit": "519355fdeeb6cc6bb47eded9208a316f39248d37"
+    },
+    {
+      "module_id": "attendance",
+      "module_manifest_sha256": "0cc775fe243f66f206e30a6098cbce77fcf4900eabb19c9e546f8f28780ef506",
+      "module_version": "0.1.0-cp2",
+      "source_commit": "d4588ce03b88f689dcf3d7f3027613616230414d"
+    },
+    {
+      "module_id": "electricity",
+      "module_manifest_sha256": "5d9f78b9719f5a859f04944e9ddba88fa8b153e9b1d71d041d0493a83c9f9680",
+      "module_version": "0.1.0-mcl3",
+      "source_commit": "d4588ce03b88f689dcf3d7f3027613616230414d"
+    },
+    {
+      "module_id": "inventory_stocktake",
+      "module_manifest_sha256": "50c05bd32e39edabcaa6baac6bd390913cc1d0f5e5c25a1dc7538d3f93a4c47d",
+      "module_version": "0.1.0",
+      "source_commit": "9ca06ce3fc64036b70d89781a7e62c83b3b0e224"
+    },
+    {
+      "module_id": "master_data_entry",
+      "module_manifest_sha256": "59570671eb5cf8cd5558b8685a9ddc819ce10ed261549028a5a0a2cf89a4923b",
+      "module_version": "0.1.0",
+      "source_commit": "9ca06ce3fc64036b70d89781a7e62c83b3b0e224"
+    },
+    {
+      "module_id": "entry",
+      "module_manifest_sha256": "1284b0a78764b577cbcc948d00fb79707ada11efae7f32688b8e13e242adb565",
+      "module_version": "0.1.0",
+      "source_commit": "e6e379d26085ee54b89045038a6581f8efe9b77d"
+    }
+  ],
+  "profile_id": "generic",
+  "schema_version": "bizhub.profile-lock.v1"
+}

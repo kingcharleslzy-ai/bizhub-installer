@@ -1,0 +1,1667 @@
+{
+  "activation": {
+    "disabled_error_code": "platform_module_disabled",
+    "mode": "build-time",
+    "retains_existing_data_when_disabled": true
+  },
+  "agent_context": {
+    "anomalies": [
+      {
+        "anomaly_id": "external_source_stale",
+        "business_impact": "May affect module-level attention, dashboard warning, or manual follow-up until formal readback closes it.",
+        "close_rule": "对应来源快照或正式导入批次回读闭合",
+        "current_lookup": {
+          "live_fetch_required": false,
+          "mode": "reuse_existing_source",
+          "read_api": "/api/ops/external-sync/status",
+          "source": "external_sync_status"
+        },
+        "evidence_refs": [
+          "external_sync:status",
+          "external_sync:business_record",
+          "external_sync:health_snapshot"
+        ],
+        "handling_entrypoint": "/api/ops/external-sync/status",
+        "label": "外部采集来源滞后",
+        "read_api": "/api/ops/external-sync/status",
+        "severity": "warning",
+        "source": "external_sync_status"
+      }
+    ],
+    "anomaly_sources": [
+      {
+        "anomaly_id": "external_source_stale",
+        "attention_sources": [
+          "external_sync_status",
+          "ERPNext ToDo"
+        ],
+        "business_impact": "May affect module-level attention, dashboard warning, or manual follow-up until formal readback closes it.",
+        "evidence_refs": [
+          "external_sync:status",
+          "external_sync:business_record",
+          "external_sync:health_snapshot"
+        ],
+        "handling_entrypoint": "/api/ops/external-sync/status",
+        "read_api": "/api/ops/external-sync/status",
+        "rule_origin": "existing_module_source",
+        "severity": "warning",
+        "source": "external_sync_status"
+      }
+    ],
+    "attention_sources": [
+      "external_sync_status",
+      "ERPNext ToDo"
+    ],
+    "brainmaps": [
+      "公司数据库脑图/maps/80-ops.md"
+    ],
+    "category": "operations",
+    "contracts": [
+      "docs/current-contracts/external-sync-center.md",
+      "docs/current-contracts/ops-health-contract.md"
+    ],
+    "custom_rules": [
+      "外部采集中心只读，不触发采集，不替代业务页面事实。",
+      "runtime health、消息渠道 Critical、operations dashboard 必须消费统一 health 口径。"
+    ],
+    "data_sources": [
+      "sf_laas_route_sync.json",
+      "attendance_import_batches",
+      "sgcc_electricity_sync.json"
+    ],
+    "display_name": "外部采集中心",
+    "entities": [
+      "external_source_status",
+      "runtime_health_service",
+      "collector_snapshot"
+    ],
+    "evidence_refs": [
+      {
+        "access_method": "read-only health API/script output",
+        "description": "四源采集状态聚合。",
+        "evidence_type": "health_snapshot",
+        "fields": [
+          "overall_status",
+          "alerts_json",
+          "checks_json",
+          "module_digest_json",
+          "generated_at"
+        ],
+        "legacy_type": "collector_snapshot",
+        "locator": {
+          "kind": "api",
+          "value": "/api/ops/external-sync/status"
+        },
+        "not_found": {
+          "next_steps": [
+            "Confirm the module_id and evidence ref/type.",
+            "Use the listed formal API with auth, or the erpnext MCP read tools (list_documents/get_document) for the current ERPNext record.",
+            "Check the module contract before treating missing evidence as a business fact."
+          ],
+          "reason": "No live evidence was fetched by this tool; use the listed owner/API/table to read current evidence."
+        },
+        "owner": "backend/modules/platform/operations/ops_health_contract.py",
+        "read_api": "/api/ops/external-sync/status or scripts/check_tencent_live_runtime_health.py --json",
+        "ref": "external_sync:status",
+        "schema_version": "module_evidence_ref.v1",
+        "source": "/api/ops/external-sync/status",
+        "tables": [],
+        "type": "health_snapshot"
+      },
+      {
+        "access_method": "formal read API or ERPNext readonly read tools (erpnext MCP)",
+        "description": "外部采集中心 formal read API record pointer.",
+        "evidence_type": "business_record",
+        "fields": [
+          "id",
+          "business_date",
+          "status",
+          "source_message_id"
+        ],
+        "legacy_type": null,
+        "locator": {
+          "kind": "api",
+          "value": "/api/ops/external-sync/status"
+        },
+        "not_found": {
+          "next_steps": [
+            "Confirm the module_id and evidence ref/type.",
+            "Use the listed formal API with auth, or the erpnext MCP read tools (list_documents/get_document) for the current ERPNext record.",
+            "Check the module contract before treating missing evidence as a business fact."
+          ],
+          "reason": "No live evidence was fetched by this tool; use the listed owner/API/table to read current evidence."
+        },
+        "owner": "module owner / existing backend read API",
+        "read_api": "module read_api",
+        "ref": "external_sync:business_record",
+        "schema_version": "module_evidence_ref.v1",
+        "source": "/api/ops/external-sync/status",
+        "tables": [],
+        "type": "business_record"
+      },
+      {
+        "access_method": "read-only health API/script output",
+        "description": "外部采集中心 health / attention source pointer.",
+        "evidence_type": "health_snapshot",
+        "fields": [
+          "overall_status",
+          "alerts_json",
+          "checks_json",
+          "module_digest_json",
+          "generated_at"
+        ],
+        "legacy_type": null,
+        "locator": {
+          "kind": "table_or_artifact",
+          "value": "ops.external_sync"
+        },
+        "not_found": {
+          "next_steps": [
+            "Confirm the module_id and evidence ref/type.",
+            "Use the listed formal API with auth, or the erpnext MCP read tools (list_documents/get_document) for the current ERPNext record.",
+            "Check the module contract before treating missing evidence as a business fact."
+          ],
+          "reason": "No live evidence was fetched by this tool; use the listed owner/API/table to read current evidence."
+        },
+        "owner": "backend/modules/platform/operations/ops_health_contract.py",
+        "read_api": "/api/ops/external-sync/status or scripts/check_tencent_live_runtime_health.py --json",
+        "ref": "external_sync:health_snapshot",
+        "schema_version": "module_evidence_ref.v1",
+        "source": "ops.external_sync",
+        "tables": [],
+        "type": "health_snapshot"
+      },
+      {
+        "access_method": "read-only artifact pointer; do not execute runner",
+        "description": "外部采集中心 existing runner or script output artifact pointer.",
+        "evidence_type": "runner_artifact",
+        "fields": [
+          "artifact_ref",
+          "summary_json",
+          "status",
+          "error",
+          "created_at"
+        ],
+        "legacy_type": null,
+        "locator": {
+          "kind": "table_or_artifact",
+          "value": "backend/modules/platform/operations/external_sync_service.py + backend/modules/platform/operations/ops_health_contract.py"
+        },
+        "not_found": {
+          "next_steps": [
+            "Confirm the module_id and evidence ref/type.",
+            "Use the listed formal API with auth, or the erpnext MCP read tools (list_documents/get_document) for the current ERPNext record.",
+            "Check the module contract before treating missing evidence as a business fact."
+          ],
+          "reason": "No live evidence was fetched by this tool; use the listed owner/API/table to read current evidence."
+        },
+        "owner": "existing agent/script runner owner",
+        "read_api": "runner output summary or registered artifact path",
+        "ref": "external_sync:runner_artifact",
+        "schema_version": "module_evidence_ref.v1",
+        "source": "backend/modules/platform/operations/external_sync_service.py + backend/modules/platform/operations/ops_health_contract.py",
+        "tables": [
+          "workflow_artifacts",
+          "mail_agent_runs",
+          "resident_ai_action_logs"
+        ],
+        "type": "runner_artifact"
+      },
+      {
+        "access_method": "ERPNext readonly read of BizHub Workflow Run / Step / Artifact",
+        "description": "外部采集中心 workflow ledger run / artifact pointer.",
+        "evidence_type": "workflow_run",
+        "fields": [
+          "workflow_id",
+          "status",
+          "environment",
+          "commit_short",
+          "output_summary_json"
+        ],
+        "legacy_type": null,
+        "locator": {
+          "kind": "table_or_artifact",
+          "value": "workflow_runs / workflow_artifacts"
+        },
+        "not_found": {
+          "next_steps": [
+            "Confirm the module_id and evidence ref/type.",
+            "Use the listed formal API with auth, or the erpnext MCP read tools (list_documents/get_document) for the current ERPNext record.",
+            "Check the module contract before treating missing evidence as a business fact."
+          ],
+          "reason": "No live evidence was fetched by this tool; use the listed owner/API/table to read current evidence."
+        },
+        "owner": "backend/modules/platform/workflow/workflow_readonly_runner.py",
+        "read_api": "workflow ledger readback",
+        "ref": "external_sync:workflow_run",
+        "schema_version": "module_evidence_ref.v1",
+        "source": "workflow_runs / workflow_artifacts",
+        "tables": [
+          "workflow_runs",
+          "workflow_steps",
+          "workflow_artifacts",
+          "workflow_business_links"
+        ],
+        "type": "workflow_run"
+      }
+    ],
+    "evidence_types": [
+      "business_record",
+      "health_snapshot",
+      "runner_artifact",
+      "workflow_run"
+    ],
+    "health_sources": [
+      "ops.external_sync",
+      "ops_health_contract"
+    ],
+    "metrics": [
+      {
+        "calculation": "Count external-sync sources with severity=warning from the existing control-plane payload.",
+        "description": "统一状态里 severity=warning 的来源数量。",
+        "fields": [
+          "source_key",
+          "severity",
+          "status",
+          "freshness",
+          "error_code"
+        ],
+        "label": "观察来源数",
+        "metric_id": "external_warning_count",
+        "read_apis": [
+          "/api/ops/external-sync/status"
+        ],
+        "service": "backend/modules/platform/operations/external_sync_service.py:build_external_sync_status_payload",
+        "source_refs": {
+          "code_owner": "backend/modules/platform/operations/external_sync_service.py:build_external_sync_status_payload",
+          "module_manifest": true
+        },
+        "sources": [
+          "/api/ops/external-sync/status"
+        ],
+        "tables": [
+          "attendance_import_batches",
+          "mail_messages",
+          "electricity_sync_batches"
+        ],
+        "unit": "个"
+      },
+      {
+        "calculation": "Count external-sync sources where hard_failure=true after ops_health_contract normalization.",
+        "description": "统一状态里 hard_failure=true 的来源数量，runtime health 和微信 Critical 共用。",
+        "fields": [
+          "source_key",
+          "hard_failure",
+          "alert_eligible",
+          "runtime_service_key"
+        ],
+        "label": "硬失败来源数",
+        "metric_id": "external_hard_failure_count",
+        "read_apis": [
+          "/api/ops/external-sync/status"
+        ],
+        "service": "backend/modules/platform/operations/ops_health_contract.py",
+        "source_refs": {
+          "code_owner": "backend/modules/platform/operations/ops_health_contract.py",
+          "module_manifest": true
+        },
+        "sources": [
+          "/api/ops/external-sync/status"
+        ],
+        "tables": [],
+        "unit": "个"
+      },
+      {
+        "calculation": "summary.total = 已启用模块通过 operations.external_sync.<module_id> 能力登记的外部采集来源个数（按 order 排序、重复 key 直接报错），每个来源调用一次自己的状态函数后计数；来源数随启用模块变化，不是写死的固定个数。各来源状态读的是模块自己的状态 JSON 文件或正式表（如考勤导入批次、销项发票、电量表），这些表只影响状态不影响计数。",
+        "description": "统一外部同步状态里登记的外部来源数量。",
+        "fields": [
+          "summary.total",
+          "sources",
+          "source_key",
+          "external_sync_sources()",
+          "operations.external_sync.<module_id>"
+        ],
+        "label": "外部来源数",
+        "metric_id": "external_source_count",
+        "read_apis": [
+          "/api/ops/external-sync/status",
+          "/api/ops/external-sync/business-attention"
+        ],
+        "service": "backend/modules/platform/operations/external_sync_service.py:build_external_sync_status_payload",
+        "source_refs": {
+          "code_owner": "backend/modules/platform/operations/external_sync_service.py:build_external_sync_status_payload",
+          "module_manifest": true
+        },
+        "sources": [
+          "/api/ops/external-sync/status",
+          "/api/ops/external-sync/business-attention"
+        ],
+        "tables": [
+          "attendance_import_batches",
+          "tax_invoices",
+          "electricity_daily_usages",
+          "electricity_balance_snapshots"
+        ],
+        "unit": "个"
+      },
+      {
+        "calculation": "每个来源在 _source_status 里统一判定 needs_human：适配器上报需人工或硬失败、严重度为 error/critical/blocked、或新鲜度为 overdue（连续错过规定次数的到期同步）任一成立即为真；summary.needs_human 统计为真的来源个数。另有 external_sync_needs_human_count 供消费方再取 max(上述个数, 严重度属 critical/error/blocked 或状态属登录失效/安全校验/采集器不可用/导入失败等的来源数)。",
+        "description": "状态明确需要人工恢复的来源数量。",
+        "fields": [
+          "summary.needs_human",
+          "needs_human",
+          "hard_failure",
+          "severity",
+          "freshness.status",
+          "status"
+        ],
+        "label": "需人工来源数",
+        "metric_id": "external_needs_human_count",
+        "read_apis": [
+          "/api/ops/external-sync/status",
+          "/api/ops/external-sync/business-attention"
+        ],
+        "service": "backend/modules/platform/operations/external_sync_service.py:_source_status",
+        "source_refs": {
+          "code_owner": "backend/modules/platform/operations/external_sync_service.py:_source_status",
+          "module_manifest": true
+        },
+        "sources": [
+          "/api/ops/external-sync/status",
+          "/api/ops/external-sync/business-attention"
+        ],
+        "tables": [
+          "attendance_import_batches",
+          "tax_invoices",
+          "electricity_daily_usages",
+          "electricity_balance_snapshots"
+        ],
+        "unit": "个"
+      },
+      {
+        "calculation": "age_minutes = 本次查询时刻减去来源上报的 last_success_at（无时区按 UTC），四舍五入到 0.1 分钟、最小 0；无成功记录时为空、状态 unknown（显示尚无成功同步记录）。黄色与否不是固定 60 分钟阈值，而是按来源声明的调度：宽限期后错过最近一次到期同步记 stale（黄），连续错过 overdue_after_missed 次记 overdue 并需人工，间隔型采集允许提前一个间隔的成功覆盖该到期点。",
+        "description": "age_minutes = 本次查询时刻减去来源上报的 last_success_at（无时区按 UTC），四舍五入到 0.1 分钟、最小 0；无成功记录时为空、状态 unknown（显示尚无成功同步记录）。黄色与否不是固定 60 分钟阈值，而是按来源声明的调度：宽限期后错过最近一次到期同步记 stale（黄），连续错过 overdue_after_missed 次记 overdue 并需人工，间隔型采集允许提前一个间隔的成功覆盖该到期点。",
+        "fields": [
+          "freshness.age_minutes",
+          "freshness.status",
+          "last_success_at",
+          "missed_runs",
+          "missed_due_at",
+          "grace_minutes",
+          "overdue_after_missed"
+        ],
+        "label": "采集新鲜度",
+        "metric_id": "external_freshness_age",
+        "read_apis": [
+          "/api/ops/external-sync/status",
+          "/api/ops/external-sync/business-attention"
+        ],
+        "service": "backend/modules/platform/operations/ops_health_contract.py:sync_freshness",
+        "source_refs": {
+          "code_owner": "backend/modules/platform/operations/ops_health_contract.py:sync_freshness",
+          "module_manifest": true
+        },
+        "sources": [
+          "/api/ops/external-sync/status",
+          "/api/ops/external-sync/business-attention"
+        ],
+        "tables": [
+          "attendance_import_batches",
+          "tax_invoices",
+          "electricity_daily_usages",
+          "electricity_balance_snapshots"
+        ],
+        "unit": "分钟"
+      },
+      {
+        "calculation": "读取最近一行总监健康快照（只读，不触发刷新），告警数为快照 alerts 列表长度，其中按 severity 分别计 critical_count 与 warning_count；快照内容由 build_supervisor_health_snapshot 周期汇总各模块检查结果生成，刷新失败时会在沿用的旧快照上追加一条刷新失败告警。",
+        "description": "总监快照当前告警数。",
+        "fields": [
+          "alerts_json",
+          "alerts",
+          "severity",
+          "critical_count",
+          "warning_count",
+          "overall_status",
+          "generated_at"
+        ],
+        "label": "总监告警",
+        "metric_id": "alert_count",
+        "read_apis": [
+          "/api/supervisor/bootstrap",
+          "/api/supervisor/bootstrap/refresh",
+          "/api/supervisor/chat",
+          "/api/supervisor/chat/stream",
+          "/api/supervisor/history",
+          "/api/supervisor/ui-receipt",
+          "/api/supervisor/unresolved-phrases",
+          "/api/supervisor/pins",
+          "/api/supervisor/pins/{pin_id}",
+          "/api/supervisor/resolve-view",
+          "/api/supervisor/views",
+          "/api/supervisor/alerts",
+          "/api/supervisor/wechat",
+          "/api/supervisor/wechat/events"
+        ],
+        "service": "backend/modules/platform/operations/supervisor_service.py:get_supervisor_alerts_payload",
+        "source_refs": {
+          "code_owner": "backend/modules/platform/operations/supervisor_service.py:get_supervisor_alerts_payload",
+          "module_manifest": true
+        },
+        "sources": [
+          "/api/supervisor/bootstrap",
+          "/api/supervisor/bootstrap/refresh",
+          "/api/supervisor/chat",
+          "/api/supervisor/chat/stream",
+          "/api/supervisor/history",
+          "/api/supervisor/ui-receipt",
+          "/api/supervisor/unresolved-phrases",
+          "/api/supervisor/pins",
+          "/api/supervisor/pins/{pin_id}",
+          "/api/supervisor/resolve-view",
+          "/api/supervisor/views",
+          "/api/supervisor/alerts",
+          "/api/supervisor/wechat",
+          "/api/supervisor/wechat/events"
+        ],
+        "tables": [],
+        "unit": "条"
+      },
+      {
+        "calculation": "最近一次成功的深度回答里，从开始调用模型到第一段文字推送出来的毫秒数（deep_first_visible_ms），成功后写入 supervisor_runtime_states.last_first_visible_ms；不是整轮总耗时，也不是模型总耗时。总监推送页从健康快照里的总监通道摘要读出。",
+        "description": "总监最近一次深度回答的首段可见耗时。",
+        "fields": [
+          "channel_status.last_first_visible_ms",
+          "last_first_visible_ms"
+        ],
+        "label": "回答耗时",
+        "metric_id": "answer_latency_ms",
+        "read_apis": [
+          "/api/supervisor/wechat"
+        ],
+        "service": "backend/modules/platform/operations/supervisor_service.py:_build_supervisor_channel_digest",
+        "source_refs": {
+          "code_owner": "backend/modules/platform/operations/supervisor_service.py:_build_supervisor_channel_digest",
+          "module_manifest": true
+        },
+        "sources": [
+          "/api/supervisor/wechat"
+        ],
+        "tables": [
+          "supervisor_runtime_states"
+        ],
+        "unit": "ms"
+      },
+      {
+        "calculation": "ERPNext 往来记录（聊天，来源键 wechat_out/wechat_in）里按页面同一组筛选（事件类型、接收人、严重度、日期）数原始记录条数；不受分页和每页 100 条上限影响，也不按同类告警合并。",
+        "description": "早晚报、微信入站/出站和告警推送记录数。",
+        "fields": [
+          "total",
+          "event_type",
+          "recipient_name",
+          "severity",
+          "created_at"
+        ],
+        "label": "微信推送事件",
+        "metric_id": "wechat_event_count",
+        "read_apis": [
+          "/api/supervisor/wechat/events"
+        ],
+        "service": "backend/modules/platform/operations/supervisor_wechat_event_service.py:count_wechat_events",
+        "source_refs": {
+          "code_owner": "backend/modules/platform/operations/supervisor_wechat_event_service.py:count_wechat_events",
+          "module_manifest": true
+        },
+        "sources": [
+          "/api/supervisor/wechat/events"
+        ],
+        "tables": [],
+        "unit": "条"
+      }
+    ],
+    "productization": {
+      "bizhub_specific_rules": [],
+      "foundation_capabilities": [
+        "workflow health",
+        "source status",
+        "采集控制面"
+      ],
+      "plugin_shape": "外部采集治理模块"
+    },
+    "read_api_effects": [
+      {
+        "api": "/api/ops/external-sync/status",
+        "method": "GET",
+        "effect": "pure_read",
+        "reason": "Audited 2026-10-31 against the route code: the GET path reaches no commit, report import or snapshot rebuild.",
+        "strict_live_readonly_allowed": true,
+        "writes": []
+      },
+      {
+        "api": "/api/ops/external-sync/business-attention",
+        "method": "GET",
+        "effect": "pure_read",
+        "reason": "Audited 2026-10-31 against the route code: the GET path reaches no commit, report import or snapshot rebuild.",
+        "strict_live_readonly_allowed": true,
+        "writes": []
+      }
+    ],
+    "schema_version": "bizhub.agent-module-context.v1",
+    "summary": "物流渠道、考勤渠道、邮件渠道邮件、能源渠道四源只读状态聚合和 runtime health 事实源。",
+    "business_facts": [
+      {
+        "fact_id": "erpnext_daily_health",
+        "title": "正式站每日体检：错误日志和待办数",
+        "tool": "erpnext_daily_health",
+        "entrypoint": "backend.modules.platform.operations.erpnext_daily_health:read_erpnext_daily_health",
+        "requires_modules": [
+          "platform.operations",
+          "platform.agent_attention"
+        ],
+        "params": {
+          "allowed": [],
+          "required": [],
+          "example": {}
+        },
+        "official_sources": [
+          "ERPNext Error Log",
+          "ERPNext ToDo"
+        ],
+        "page": "/messages",
+        "example_questions": [
+          "正式站最近一天有哪些报错，有没有新原因"
+        ],
+        "notes": "只回报错原因归并后的件数、最早和最晚时刻、每类一句截短的报错和近 14 天第一次出现的时刻；不回堆栈和请求内容。另回开着的待办数和最近一天新建的待办数。"
+      }
+    ]
+  },
+  "capabilities": {
+    "provides": [
+      "platform.operations.read",
+      "platform.operations.composition",
+      "operations.worktool_send.platform.operations",
+      "operations.supervisor_chat.platform.operations",
+      "attention.policy.platform.operations"
+    ],
+    "requires": [
+      "kernel.profile-registry"
+    ]
+  },
+  "dependencies": [
+    "kernel.identity",
+    "kernel.profile_registry",
+    "kernel.runtime",
+    "platform.agent_attention",
+    "platform.agent_runtime",
+    "platform.evidence",
+    "platform.message_operations",
+    "platform.source_ingress",
+    "platform.workflow"
+  ],
+  "implementation_dependencies": [],
+  "module_id": "platform.operations",
+  "module_version": "0.1.1-rg2",
+  "ownership": {
+    "models": [],
+    "record_types": [],
+    "tables": [
+      {
+        "mode": "delegated_writer",
+        "owner_ref": "platform.operations:existing-platform-owner",
+        "table": "dashboard_director_briefs"
+      },
+      {
+        "mode": "delegated_writer",
+        "owner_ref": "platform.operations:existing-platform-owner",
+        "table": "director_pinned_views"
+      },
+      {
+        "mode": "delegated_writer",
+        "owner_ref": "platform.operations:existing-platform-owner",
+        "table": "director_unresolved_phrases"
+      },
+      {
+        "mode": "delegated_writer",
+        "owner_ref": "platform.operations:existing-platform-owner",
+        "table": "supervisor_health_snapshots"
+      },
+      {
+        "mode": "delegated_writer",
+        "owner_ref": "platform.operations:existing-platform-owner",
+        "table": "supervisor_messages"
+      },
+      {
+        "mode": "delegated_writer",
+        "owner_ref": "platform.operations:existing-platform-owner",
+        "table": "supervisor_runtime_states"
+      },
+      {
+        "mode": "delegated_writer",
+        "owner_ref": "platform.operations:existing-platform-owner",
+        "table": "supervisor_wechat_events"
+      }
+    ]
+  },
+  "package": {
+    "backend": "backend.modules.platform.operations",
+    "frontend_entry": "frontend/src/views/AgentTeamView.vue",
+    "public_api": "backend.modules.platform.operations.public:module_is_enabled",
+    "source_paths": [
+      "erpnext_apps/bizhub_erp"
+    ]
+  },
+  "schema_version": "bizhub.runtime-module-manifest.v1",
+  "source": {
+    "commit": "d4588ce03b88f689dcf3d7f3027613616230414d",
+    "kind": "generic"
+  },
+  "surfaces": {
+    "actions": [
+      {
+        "action_id": "external_sync:collect_evidence",
+        "business_fact_write_enabled": false,
+        "execution_enabled": false,
+        "owner_ref": "platform.operations:existing-platform-owner",
+        "record_types": []
+      },
+      {
+        "action_id": "external_sync:read_context",
+        "business_fact_write_enabled": false,
+        "execution_enabled": false,
+        "owner_ref": "platform.operations:existing-platform-owner",
+        "record_types": []
+      },
+      {
+        "action_id": "external_sync:record_attention",
+        "business_fact_write_enabled": false,
+        "execution_enabled": false,
+        "owner_ref": "platform.operations:existing-platform-owner",
+        "record_types": []
+      }
+    ],
+    "execution_entrypoints": [
+      {
+        "access": "mutating",
+        "gate_required": true,
+        "kind": "canonical_service_writer",
+        "ref": "backend/modules/platform/operations/erpnext_attachments.py:link_mail_communication"
+      },
+      {
+        "access": "mutating",
+        "gate_required": true,
+        "kind": "canonical_service_writer",
+        "ref": "backend/modules/platform/operations/director_brief.py:refresh_director_brief_once"
+      },
+      {
+        "access": "mutating",
+        "gate_required": true,
+        "kind": "canonical_service_writer",
+        "ref": "backend/modules/platform/operations/director_brief.py:refresh_resident_attention_once"
+      },
+      {
+        "access": "read_only",
+        "gate_required": false,
+        "kind": "http_wrapper",
+        "ref": "backend.modules.platform.operations.attention_view_router:company_operations_router"
+      },
+      {
+        "access": "read_only",
+        "gate_required": false,
+        "kind": "read_only_projection",
+        "ref": "frontend/src/components/agent-team/agentTeamDisplay.ts:ROLE_GROUPS"
+      },
+      {
+        "access": "read_only",
+        "gate_required": false,
+        "kind": "read_only_projection",
+        "ref": "frontend/src/components/agent-team/AgentCard.vue:AgentCard"
+      },
+      {
+        "access": "read_only",
+        "gate_required": false,
+        "kind": "read_only_projection",
+        "ref": "frontend/src/components/agent-team/AgentOffice.vue:AgentOffice"
+      },
+      {
+        "access": "read_only",
+        "gate_required": false,
+        "kind": "read_only_projection",
+        "ref": "frontend/src/components/agent-team/ModelRoomCard.vue:ModelRoomCard"
+      },
+      {
+        "access": "read_only",
+        "gate_required": false,
+        "kind": "read_only_projection",
+        "ref": "frontend/src/components/rule-map/ruleMapTypes.ts:RuleMap"
+      },
+      {
+        "access": "read_only",
+        "gate_required": false,
+        "kind": "read_only_projection",
+        "ref": "frontend/src/components/agent-team/officeScene.ts:OfficeScene"
+      },
+      {
+        "access": "read_only",
+        "gate_required": false,
+        "kind": "read_only_projection",
+        "ref": "frontend/src/components/agent-team/OpsStatusList.vue:OpsStatusList"
+      },
+      {
+        "access": "read_only",
+        "gate_required": false,
+        "kind": "read_only_projection",
+        "ref": "frontend/src/components/agent-team/PushRecords.vue:PushRecords"
+      },
+      {
+        "access": "read_only",
+        "gate_required": false,
+        "kind": "read_only_projection",
+        "ref": "frontend/src/components/agent-team/TeamBoard.vue:TeamBoard"
+      },
+      {
+        "access": "read_only",
+        "gate_required": false,
+        "kind": "read_only_projection",
+        "ref": "frontend/src/components/agent-team/CompanySettingsPanel.vue:CompanySettingsPanel"
+      },
+      {
+        "access": "read_only",
+        "gate_required": false,
+        "kind": "read_only_projection",
+        "ref": "frontend/src/components/agent-team/opsBoard.ts:useOpsBoard"
+      },
+      {
+        "access": "read_only",
+        "gate_required": false,
+        "kind": "read_only_projection",
+        "ref": "frontend/src/api/index.ts:AgentModelOption"
+      },
+      {
+        "access": "read_only",
+        "gate_required": false,
+        "kind": "read_only_projection",
+        "ref": "frontend/src/api/index.ts:AgentEffort"
+      },
+      {
+        "access": "read_only",
+        "gate_required": false,
+        "kind": "read_only_projection",
+        "ref": "frontend/src/api/index.ts:AgentRouteView"
+      },
+      {
+        "access": "read_only",
+        "gate_required": false,
+        "kind": "read_only_projection",
+        "ref": "frontend/src/api/index.ts:AgentActivity"
+      },
+      {
+        "access": "read_only",
+        "gate_required": false,
+        "kind": "read_only_projection",
+        "ref": "frontend/src/api/index.ts:AgentSummary"
+      },
+      {
+        "access": "read_only",
+        "gate_required": false,
+        "kind": "read_only_projection",
+        "ref": "frontend/src/api/index.ts:getAgentActivity"
+      },
+      {
+        "access": "read_only",
+        "gate_required": false,
+        "kind": "read_only_projection",
+        "ref": "frontend/src/api/index.ts:saveAgentRoute"
+      },
+      {
+        "access": "read_only",
+        "gate_required": false,
+        "kind": "read_only_projection",
+        "ref": "backend/modules/platform/operations/rule_map_view.py:build_rule_map"
+      },
+      {
+        "access": "read_only",
+        "gate_required": false,
+        "kind": "http_handler",
+        "ref": "backend/modules/platform/operations/attention_view_router.py:work_queue"
+      },
+      {
+        "access": "mutating",
+        "gate_required": true,
+        "kind": "external_scheduler_script",
+        "ref": "scripts/deploy_frontend_edge.ps1:main"
+      },
+      {
+        "access": "mutating",
+        "gate_required": true,
+        "kind": "external_scheduler_script",
+        "ref": "scripts/install_tencent_cliproxy_auth_pool_timer.sh:main"
+      },
+      {
+        "access": "mutating",
+        "gate_required": true,
+        "kind": "external_scheduler_script",
+        "ref": "scripts/install_tencent_live_backup_prune_timer.sh:main"
+      },
+      {
+        "access": "mutating",
+        "gate_required": true,
+        "kind": "external_scheduler_script",
+        "ref": "scripts/install_tencent_live_backup_timer.sh:main"
+      },
+      {
+        "access": "mutating",
+        "gate_required": true,
+        "kind": "external_scheduler_script",
+        "ref": "scripts/install_tencent_runtime_health_alert_timer.sh:main"
+      },
+      {
+        "access": "mutating",
+        "gate_required": true,
+        "kind": "external_scheduler_script",
+        "ref": "scripts/install_wecom_archive_live_ingest_timer.sh:main"
+      },
+      {
+        "access": "mutating",
+        "gate_required": true,
+        "kind": "external_scheduler_script",
+        "ref": "scripts/lib/deploy_release_helpers.sh:install_systemd_timer_units"
+      },
+      {
+        "access": "read_only",
+        "gate_required": false,
+        "kind": "read_only_projection",
+        "ref": "backend/schemas/supervisor.py:SupervisorChatIn"
+      },
+      {
+        "access": "read_only",
+        "gate_required": false,
+        "kind": "read_only_projection",
+        "ref": "backend/schemas/external_sync.py:ExternalSyncStatusPayloadOut"
+      },
+      {
+        "access": "read_only",
+        "gate_required": false,
+        "kind": "read_only_projection",
+        "ref": "frontend/src/components/settings/ConnectorHubPanel.vue:ConnectorHubPanel"
+      },
+      {
+        "access": "read_only",
+        "gate_required": false,
+        "kind": "read_only_projection",
+        "ref": "frontend/src/erpnext/supervisor.ts:useWechatRecords"
+      },
+      {
+        "access": "read_only",
+        "gate_required": false,
+        "kind": "read_only_projection",
+        "ref": "frontend/src/performanceTelemetry.ts:setupPerformanceTelemetry"
+      },
+      {
+        "access": "mutating",
+        "gate_required": true,
+        "kind": "external_scheduler_script",
+        "ref": "scripts/deploy_tencent_live_backend.sh:main"
+      },
+      {
+        "access": "mutating",
+        "gate_required": true,
+        "kind": "external_scheduler_script",
+        "ref": "scripts/deploy_frontend_clean.sh:main"
+      },
+      {
+        "access": "mutating",
+        "gate_required": true,
+        "kind": "external_scheduler_script",
+        "ref": "scripts/jdcloud_monitor_plugin.sh:main"
+      },
+      {
+        "access": "mutating",
+        "gate_required": true,
+        "kind": "external_scheduler_script",
+        "ref": "scripts/refresh_agent_instructions.sh:main"
+      },
+      {
+        "access": "mutating",
+        "gate_required": true,
+        "kind": "external_scheduler_script",
+        "ref": "scripts/replay_rehearsal.sh:main"
+      },
+      {
+        "access": "mutating",
+        "gate_required": true,
+        "kind": "external_scheduler_script",
+        "ref": "scripts/live_master_data_fix.sh:main"
+      },
+      {
+        "access": "mutating",
+        "gate_required": true,
+        "kind": "external_scheduler_script",
+        "ref": "scripts/ops/deploy_tencent_live_backend.sh:main"
+      },
+      {
+        "access": "mutating",
+        "gate_required": true,
+        "kind": "external_scheduler_script",
+        "ref": "scripts/ops/deploy_erpnext_image.sh:main"
+      },
+      {
+        "access": "mutating",
+        "gate_required": true,
+        "kind": "external_scheduler_script",
+        "ref": "scripts/ops/refresh_agent_instructions.sh:main"
+      },
+      {
+        "access": "mutating",
+        "gate_required": true,
+        "kind": "external_scheduler_script",
+        "ref": "scripts/ops/jdcloud_monitor_plugin.sh:main"
+      },
+      {
+        "access": "mutating",
+        "gate_required": true,
+        "kind": "external_scheduler_script",
+        "ref": "scripts/ops/deploy_frontend_clean.sh:main"
+      },
+      {
+        "access": "mutating",
+        "gate_required": true,
+        "kind": "external_scheduler_script",
+        "ref": "scripts/ops/replay_rehearsal.sh:main"
+      },
+      {
+        "access": "mutating",
+        "gate_required": true,
+        "kind": "external_scheduler_script",
+        "ref": "scripts/ops/live_master_data_fix.sh:main"
+      },
+      {
+        "access": "mutating",
+        "gate_required": true,
+        "kind": "external_scheduler_script",
+        "ref": "scripts/apply_profile_pack.sh:main"
+      },
+      {
+        "access": "mutating",
+        "gate_required": true,
+        "kind": "external_scheduler_script",
+        "ref": "scripts/ops/apply_profile_pack.sh:main"
+      },
+      {
+        "access": "mutating",
+        "gate_required": true,
+        "kind": "external_scheduler_script",
+        "ref": "scripts/requeue_source_cluster.sh:main"
+      },
+      {
+        "access": "mutating",
+        "gate_required": true,
+        "kind": "external_scheduler_script",
+        "ref": "scripts/ops/requeue_source_cluster.sh:main"
+      },
+      {
+        "access": "mutating",
+        "gate_required": true,
+        "kind": "external_scheduler_script",
+        "ref": "scripts/dev_handoff_issues.py:main"
+      },
+      {
+        "access": "mutating",
+        "gate_required": true,
+        "kind": "external_scheduler_script",
+        "ref": "scripts/ops/dev_handoff_issues.sh:main"
+      },
+      {
+        "access": "mutating",
+        "gate_required": true,
+        "kind": "external_scheduler_script",
+        "ref": "deploy/erpnext/deploy_image.sh:main"
+      },
+      {
+        "access": "mutating",
+        "gate_required": true,
+        "kind": "external_scheduler_script",
+        "ref": "scripts/install_tencent_live_backend_services.sh:main"
+      },
+      {
+        "access": "read_only",
+        "gate_required": false,
+        "kind": "external_scheduler_script",
+        "ref": "scripts/check_tencent_live_runtime_health.py:main"
+      },
+      {
+        "access": "mutating",
+        "gate_required": true,
+        "kind": "external_scheduler_script",
+        "ref": "scripts/run_clawbot_supervisor_bot.py:main"
+      },
+      {
+        "kind": "external_scheduler_script",
+        "ref": "scripts/external_sync_supervisor.py:main",
+        "access": "mutating",
+        "gate_required": true
+      },
+      {
+        "kind": "external_scheduler_script",
+        "ref": "scripts/ensure_external_sync_browser_tabs.py:main",
+        "access": "mutating",
+        "gate_required": true
+      },
+      {
+        "kind": "external_scheduler_script",
+        "ref": "scripts/run_mac_live_sqlite_offsite_backup.sh:main",
+        "access": "mutating",
+        "gate_required": true
+      },
+      {
+        "kind": "external_scheduler_script",
+        "ref": "scripts/install_mac_live_sqlite_offsite_backup_launch_agent.py:main",
+        "access": "mutating",
+        "gate_required": true
+      },
+      {
+        "kind": "external_scheduler_script",
+        "ref": "scripts/deploy_frontend_artifact.sh:main",
+        "access": "mutating",
+        "gate_required": true
+      },
+      {
+        "kind": "external_scheduler_script",
+        "ref": "deploy/frontend-edge/docker-compose.yml:services.nginx",
+        "access": "mutating",
+        "gate_required": true
+      },
+      {
+        "kind": "external_scheduler_script",
+        "ref": "deploy/erpnext/compose.yml:services",
+        "access": "mutating",
+        "gate_required": true
+      },
+      {
+        "kind": "external_scheduler_script",
+        "ref": "deploy/erpnext/refresh_sandbox.sh:main",
+        "access": "mutating",
+        "gate_required": true
+      },
+      {
+        "kind": "external_scheduler_script",
+        "ref": "scripts/replay_queue.py:main",
+        "access": "mutating",
+        "gate_required": true
+      },
+      {
+        "kind": "external_scheduler_script",
+        "ref": "scripts/replay_request.py:main",
+        "access": "mutating",
+        "gate_required": true
+      },
+      {
+        "kind": "external_scheduler_script",
+        "ref": "deploy/replay/replay-mouth.sh:main",
+        "access": "mutating",
+        "gate_required": true
+      },
+      {
+        "kind": "external_scheduler_script",
+        "ref": "deploy/replay/replay_copy.sh:main",
+        "access": "mutating",
+        "gate_required": true
+      },
+      {
+        "kind": "external_scheduler_script",
+        "ref": "deploy/replay/replay-wrap.sh:main",
+        "access": "mutating",
+        "gate_required": true
+      },
+      {
+        "kind": "external_scheduler_script",
+        "ref": "deploy/replay/check_customer_over_delivery_grams.sh:main",
+        "access": "mutating",
+        "gate_required": true
+      },
+      {
+        "kind": "external_scheduler_script",
+        "ref": "deploy/replay/sync_replay_compose.sh:main",
+        "access": "mutating",
+        "gate_required": true
+      },
+      {
+        "kind": "external_scheduler_script",
+        "ref": "deploy/replay/replay_compose.py:main",
+        "access": "read_only",
+        "gate_required": true
+      },
+      {
+        "kind": "external_scheduler_script",
+        "ref": "scripts/ops/sync_replay_compose.sh:main",
+        "access": "mutating",
+        "gate_required": true
+      },
+      {
+        "kind": "external_scheduler_script",
+        "ref": "deploy/replay/install_replay_facility.sh:main",
+        "access": "mutating",
+        "gate_required": true
+      },
+      {
+        "kind": "external_scheduler_script",
+        "ref": "scripts/ops/install_replay_facility.sh:main",
+        "access": "mutating",
+        "gate_required": true
+      },
+      {
+        "kind": "external_scheduler_script",
+        "ref": "deploy/erpnext/daily_backup_on_host.sh:main",
+        "access": "mutating",
+        "gate_required": true
+      },
+      {
+        "kind": "external_scheduler_script",
+        "ref": "deploy/erpnext/install_daily_backup_timer.sh:main",
+        "access": "mutating",
+        "gate_required": true
+      },
+      {
+        "kind": "external_scheduler_script",
+        "ref": "scripts/ops/install_erpnext_daily_backup_timer.sh:main",
+        "access": "mutating",
+        "gate_required": true
+      },
+      {
+        "kind": "external_scheduler_script",
+        "ref": "deploy/erpnext/ensure_readonly_db_user.sh:main",
+        "access": "mutating",
+        "gate_required": true
+      },
+      {
+        "kind": "external_scheduler_script",
+        "ref": "scripts/ops/ensure_erpnext_readonly_db_user.sh:main",
+        "access": "mutating",
+        "gate_required": true
+      },
+      {
+        "kind": "external_scheduler_script",
+        "ref": "scripts/build_frontend_release_artifact.py:main",
+        "access": "mutating",
+        "gate_required": true
+      },
+      {
+        "kind": "repository_generator",
+        "ref": "scripts/architecture/view_catalog.py:build_view_catalog",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "repository_generator",
+        "ref": "scripts/architecture/view_catalog_pinyin.py:pinyin_readings",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "http_handler",
+        "ref": "backend/modules/platform/operations/voice_asr_router.py:voice_asr",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "repository_generator",
+        "ref": "scripts/architecture/column_dictionary.py:build_column_dictionary",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "external_scheduler_script",
+        "ref": "scripts/prune_live_sqlite_backups.py:main",
+        "access": "mutating",
+        "gate_required": true
+      },
+      {
+        "kind": "external_scheduler_script",
+        "ref": "scripts/runtime_health_alert.py:main",
+        "access": "mutating",
+        "gate_required": true
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "backend/modules/platform/operations/attention_view_router.py:get_data_versions",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "external_scheduler_script",
+        "ref": "./docker-compose.yml:services.backend",
+        "access": "mutating",
+        "gate_required": true
+      },
+      {
+        "kind": "external_scheduler_script",
+        "ref": "scripts/backup_db.py:main",
+        "access": "mutating",
+        "gate_required": true
+      },
+      {
+        "kind": "external_scheduler_script",
+        "ref": "scripts/activate_frontend_nginx_config.sh:main",
+        "access": "mutating",
+        "gate_required": true
+      },
+      {
+        "kind": "external_scheduler_script",
+        "ref": "scripts/provision_frontend_tls.sh:main",
+        "access": "mutating",
+        "gate_required": true
+      },
+      {
+        "kind": "external_scheduler_script",
+        "ref": "scripts/install_clawbot_supervisor_bot_service.sh:main",
+        "access": "mutating",
+        "gate_required": true
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "scripts/synthetic_prod_check.py:main",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "external_scheduler_script",
+        "ref": "scripts/retire_tencent_legacy_host_certbot.py:main",
+        "access": "mutating",
+        "gate_required": true
+      },
+      {
+        "kind": "external_scheduler_script",
+        "ref": "scripts/refresh_us_cliproxy_auth_pool_status.sh:main",
+        "access": "mutating",
+        "gate_required": true
+      },
+      {
+        "kind": "external_scheduler_script",
+        "ref": "scripts/archive_live_history.py:main",
+        "access": "mutating",
+        "gate_required": true
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "scripts/lib/live_env.py:load_live_env_if_present",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "access": "mutating",
+        "gate_required": true,
+        "kind": "external_scheduler_script",
+        "ref": "scripts/replay_gate.py:main"
+      },
+      {
+        "access": "mutating",
+        "gate_required": true,
+        "kind": "external_scheduler_script",
+        "ref": "scripts/ops/replay_gate.sh:main"
+      },
+      {
+        "access": "mutating",
+        "gate_required": true,
+        "kind": "external_scheduler_script",
+        "ref": "scripts/private_fix_worker.sh:main"
+      },
+      {
+        "access": "mutating",
+        "gate_required": true,
+        "kind": "external_scheduler_script",
+        "ref": "scripts/ops/private_fix_worker.sh:main"
+      },
+      {
+        "access": "mutating",
+        "gate_required": true,
+        "kind": "external_scheduler_script",
+        "ref": "scripts/public_issue.py:main"
+      }
+    ],
+    "jobs": [
+      {
+        "entrypoint": "backend.modules.platform.operations.public:job_factory",
+        "job_id": "control_room_document_updates",
+        "runtime_ref": "create_task|backend/modules/platform/operations/control_room_realtime.py|self.follow()"
+      },
+      {
+        "entrypoint": "backend.modules.platform.operations.public:supervisor_health_job",
+        "job_id": "health",
+        "runtime_ref": "worker-role|backend/worker_main.py|health"
+      },
+      {
+        "entrypoint": "backend.modules.platform.operations.public:job_factory",
+        "job_id": "operations_answer_clawbot_message_from_store_account_id_account_id_message_dict_mes",
+        "runtime_ref": "create_task|backend/modules/platform/operations/clawbot_supervisor_service.py|_answer_clawbot_message_from_store(account_id=account_id, message=dict(message))"
+      },
+      {
+        "entrypoint": "backend.modules.platform.operations.public:job_factory",
+        "job_id": "operations_poll_account_loop_account_id",
+        "runtime_ref": "create_task|backend/modules/platform/operations/clawbot_supervisor_service.py|_poll_account_loop(account_id)"
+      },
+      {
+        "entrypoint": "backend.modules.platform.operations.public:job_factory",
+        "job_id": "operations_run_clawbot_supervisor_bot",
+        "runtime_ref": "create_task|scripts/run_clawbot_supervisor_bot.py|run_clawbot_supervisor_bot()"
+      },
+      {
+        "entrypoint": "backend.modules.platform.operations.public:job_factory",
+        "job_id": "operations_scheduled_brief_loop",
+        "runtime_ref": "create_task|backend/modules/platform/operations/clawbot_supervisor_service.py|_scheduled_brief_loop()"
+      },
+      {
+        "entrypoint": "backend.modules.platform.operations.public:job_factory",
+        "job_id": "operations_stop_event_wait",
+        "runtime_ref": "create_task|scripts/run_clawbot_supervisor_bot.py|stop_event.wait()"
+      },
+      {
+        "entrypoint": "backend.modules.platform.operations.public:job_factory",
+        "job_id": "operations_voice_asr_recognize",
+        "runtime_ref": "create_task|backend/modules/platform/operations/voice_asr_router.py|recognize()"
+      },
+      {
+        "entrypoint": "backend.modules.platform.operations.public:job_factory",
+        "job_id": "operations_volc_asr_receive_final",
+        "runtime_ref": "create_task|backend/modules/platform/operations/volc_asr_client.py|_receive_final(ws, api_key, on_partial)"
+      },
+      {
+        "entrypoint": "backend.modules.platform.operations.public:job_factory",
+        "job_id": "operations_wecom_archive_qa_loop",
+        "runtime_ref": "create_task|backend/modules/platform/operations/clawbot_supervisor_service.py|_wecom_archive_qa_loop()"
+      },
+      {
+        "entrypoint": "backend.modules.platform.operations.public:job_factory",
+        "job_id": "operations_worker",
+        "runtime_ref": "create_task|backend/modules/platform/operations/supervisor_service.py|worker()"
+      },
+      {
+        "entrypoint": "backend.modules.platform.operations.public:job_factory",
+        "job_id": "supervisor_health",
+        "runtime_ref": "create_task|backend/main.py|supervisor_health_loop()"
+      }
+    ],
+    "mcp_tools": [
+      {
+        "tool_id": "live_read_health",
+        "entrypoint": "backend.modules.platform.operations.public:registered_tool_ids",
+        "read_only": true,
+        "agent_surfaces": [
+          "data"
+        ],
+        "live_readonly": true,
+        "duty_desk": {}
+      },
+      {
+        "tool_id": "ops_find_related_scripts",
+        "entrypoint": "backend.modules.platform.operations.public:registered_tool_ids",
+        "read_only": true,
+        "agent_surfaces": [
+          "dev"
+        ],
+        "live_readonly": true,
+        "duty_desk": {}
+      },
+      {
+        "tool_id": "ops_get_registered_script",
+        "entrypoint": "backend.modules.platform.operations.public:registered_tool_ids",
+        "read_only": true,
+        "agent_surfaces": [
+          "dev"
+        ],
+        "live_readonly": true,
+        "duty_desk": {}
+      },
+      {
+        "tool_id": "ops_list_registered_scripts",
+        "entrypoint": "backend.modules.platform.operations.public:registered_tool_ids",
+        "read_only": true,
+        "agent_surfaces": [
+          "dev"
+        ]
+      },
+      {
+        "tool_id": "ops_plan_registered_script",
+        "entrypoint": "backend.modules.platform.operations.public:registered_tool_ids",
+        "read_only": true,
+        "agent_surfaces": [
+          "dev"
+        ]
+      },
+      {
+        "tool_id": "ops_run_registered_script",
+        "entrypoint": "backend.modules.platform.operations.public:registered_tool_ids",
+        "read_only": false,
+        "agent_surfaces": [
+          "data"
+        ]
+      }
+    ],
+    "migrations": [],
+    "routes": [
+      {
+        "method": "GET",
+        "path": "/api/dashboard/work-queue",
+        "surface_id": "management_api"
+      },
+      {
+        "method": "GET",
+        "path": "/api/supervisor/agent-team",
+        "surface_id": "management_api"
+      },
+      {
+        "method": "GET",
+        "path": "/api/supervisor/agent-team/activity",
+        "surface_id": "management_api"
+      },
+      {
+        "method": "GET",
+        "path": "/api/supervisor/agent-team/usage",
+        "surface_id": "management_api"
+      },
+      {
+        "method": "GET",
+        "path": "/api/supervisor/agent-team/channels",
+        "surface_id": "management_api"
+      },
+      {
+        "method": "POST",
+        "path": "/api/supervisor/agent-team/channels/probe",
+        "surface_id": "management_api"
+      },
+      {
+        "method": "GET",
+        "path": "/api/supervisor/agent-team/agents/{agent_id}",
+        "surface_id": "management_api"
+      },
+      {
+        "method": "POST",
+        "path": "/api/supervisor/agent-team/agents/{agent_id}/route",
+        "surface_id": "management_api"
+      },
+      {
+        "method": "POST",
+        "path": "/api/supervisor/agent-team/agents/{agent_id}/route/reset",
+        "surface_id": "management_api"
+      },
+      {
+        "method": "GET",
+        "path": "/api/supervisor/agent-team/board",
+        "surface_id": "management_api"
+      },
+      {
+        "method": "GET",
+        "path": "/api/supervisor/agent-team/templates",
+        "surface_id": "management_api"
+      },
+      {
+        "method": "GET",
+        "path": "/api/supervisor/company-settings",
+        "surface_id": "management_api"
+      },
+      {
+        "method": "GET",
+        "path": "/api/supervisor/company-settings/history",
+        "surface_id": "management_api"
+      },
+      {
+        "method": "POST",
+        "path": "/api/supervisor/company-settings/preview",
+        "surface_id": "management_api"
+      },
+      {
+        "method": "POST",
+        "path": "/api/supervisor/company-settings/adopt",
+        "surface_id": "management_api"
+      },
+      {
+        "method": "POST",
+        "path": "/api/supervisor/company-settings/trial-run",
+        "surface_id": "management_api"
+      },
+      {
+        "method": "GET",
+        "path": "/api/attention/rule-map",
+        "surface_id": "management_api"
+      },
+      {
+        "method": "GET",
+        "path": "/api/attention/stream",
+        "surface_id": "management_api"
+      },
+      {
+        "method": "GET",
+        "path": "/api/attention/version",
+        "surface_id": "management_api"
+      },
+      {
+        "method": "GET",
+        "stability": "stable",
+        "path": "/api/ops/external-sync/business-attention",
+        "surface_id": "management_api"
+      },
+      {
+        "method": "GET",
+        "stability": "stable",
+        "path": "/api/ops/external-sync/status",
+        "surface_id": "management_api"
+      },
+      {
+        "method": "GET",
+        "stability": "stable",
+        "path": "/api/supervisor/alerts",
+        "surface_id": "management_api"
+      },
+      {
+        "method": "GET",
+        "stability": "stable",
+        "path": "/api/supervisor/bootstrap",
+        "surface_id": "management_api"
+      },
+      {
+        "method": "GET",
+        "stability": "stable",
+        "path": "/api/supervisor/today-brief",
+        "surface_id": "management_api"
+      },
+      {
+        "method": "GET",
+        "path": "/api/supervisor/nav-badges",
+        "surface_id": "management_api"
+      },
+      {
+        "method": "GET",
+        "path": "/api/supervisor/views",
+        "surface_id": "management_api"
+      },
+      {
+        "method": "GET",
+        "stability": "stable",
+        "path": "/api/supervisor/wechat",
+        "surface_id": "management_api"
+      },
+      {
+        "method": "GET",
+        "path": "/api/supervisor/wechat/events",
+        "surface_id": "management_api"
+      },
+      {
+        "method": "POST",
+        "path": "/api/ops/client-performance",
+        "surface_id": "management_api"
+      },
+      {
+        "method": "POST",
+        "path": "/api/supervisor/bootstrap/refresh",
+        "surface_id": "management_api"
+      },
+      {
+        "method": "GET",
+        "path": "/api/data-versions",
+        "surface_id": "management_api"
+      },
+      {
+        "method": "GET",
+        "path": "/api/ops/workflow/summary",
+        "surface_id": "management_api"
+      },
+      {
+        "method": "POST",
+        "path": "/api/ops/office-drop",
+        "surface_id": "management_api"
+      }
+    ],
+    "startup_hooks": [],
+    "ui_routes": [
+      {
+        "frontend_entry": "frontend/src/views/AgentTeamView.vue",
+        "navigation_key": null,
+        "path": "/ops/external-sync",
+        "surface_id": "management_web"
+      },
+      {
+        "frontend_entry": "frontend/src/views/AgentTeamView.vue",
+        "navigation_key": null,
+        "path": "/supervisor",
+        "surface_id": "management_web"
+      },
+      {
+        "frontend_entry": "frontend/src/views/AgentTeamView.vue",
+        "navigation_key": null,
+        "path": "/supervisor/wechat",
+        "surface_id": "management_web"
+      },
+      {
+        "frontend_entry": "frontend/src/views/AgentTeamView.vue",
+        "navigation_key": "智能助手",
+        "path": "/agents",
+        "surface_id": "management_web"
+      },
+      {
+        "frontend_entry": "frontend/src/views/RuleMapView.vue",
+        "navigation_key": "规则地图",
+        "path": "/rules",
+        "surface_id": "management_web"
+      },
+      {
+        "frontend_entry": "frontend/src/views/RuleMapView.vue",
+        "navigation_key": null,
+        "path": "/:module/rules",
+        "surface_id": "management_web"
+      }
+    ],
+    "duty_desk_sources": [
+      {
+        "provider": "backend.modules.platform.operations.erpnext_daily_health:duty_desk_source",
+        "event_kinds": [
+          {
+            "event_kind": "erpnext_daily_health",
+            "incident_scope": "erpnext-daily",
+            "incident_id": "object_id",
+            "technical": true,
+            "closes_on_report": true,
+            "case_priority": 5
+          }
+        ]
+      }
+    ]
+  }
+}

@@ -1,0 +1,57 @@
+{
+ "doctype": "DocType",
+ "name": "BizHub Workflow Artifact",
+ "module": "BizHub ERP",
+ "engine": "InnoDB",
+ "field_order": [
+  "step_key",
+  "artifact_type",
+  "storage_kind",
+  "artifact_ref",
+  "checksum",
+  "redaction_level",
+  "summary_json"
+ ],
+ "fields": [
+  {
+   "fieldname": "step_key",
+   "label": "步骤",
+   "fieldtype": "Data"
+  },
+  {
+   "fieldname": "artifact_type",
+   "label": "种类",
+   "fieldtype": "Data",
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "storage_kind",
+   "label": "存放方式",
+   "fieldtype": "Data"
+  },
+  {
+   "fieldname": "artifact_ref",
+   "label": "位置",
+   "fieldtype": "Long Text"
+  },
+  {
+   "fieldname": "checksum",
+   "label": "指纹",
+   "fieldtype": "Data"
+  },
+  {
+   "fieldname": "redaction_level",
+   "label": "脱敏级别",
+   "fieldtype": "Data"
+  },
+  {
+   "fieldname": "summary_json",
+   "label": "摘要",
+   "fieldtype": "Long Text"
+  }
+ ],
+ "permissions": [],
+ "track_changes": 0,
+ "istable": 1,
+ "editable_grid": 0
+}

@@ -1,0 +1,25 @@
+{
+  "schema_version": "bizhub.agent-operation-result.v1",
+  "operation_id": "agent_runtime.relay_owner_work_item_action",
+  "operation_version": "1.0.0",
+  "trace_id": "trace.demo.001",
+  "status": "ok",
+  "data": {
+    "item_key": "review:wechat:1"
+  },
+  "evidence_refs": [
+    "fixture://duty_desk/review-wechat-1",
+    "readback://duty_desk/work_item/review-wechat-1"
+  ],
+  "diagnostics": [],
+  "mutation": {
+    "risk_level": "business_write",
+    "plan_digest": null,
+    "apply_id": "synthetic-apply-001",
+    "readback_status": "verified",
+    "readback_refs": [
+      "readback://duty_desk/work_item/review-wechat-1"
+    ],
+    "rollback_ref": "bizhub://duty_desk/correction-policy"
+  }
+}

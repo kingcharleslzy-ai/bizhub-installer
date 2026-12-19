@@ -1,0 +1,111 @@
+{
+  "activation": {
+    "disabled_error_code": "platform_module_disabled",
+    "mode": "build-time",
+    "retains_existing_data_when_disabled": true
+  },
+  "capabilities": {
+    "provides": [
+      "kernel.identity.read",
+      "kernel.identity.composition"
+    ],
+    "requires": [
+      "kernel.profile-registry"
+    ]
+  },
+  "dependencies": [
+    "kernel.runtime"
+  ],
+  "implementation_dependencies": [],
+  "module_id": "kernel.identity",
+  "module_version": "0.1.0-rg2",
+  "ownership": {
+    "models": [],
+    "record_types": [],
+    "tables": [],
+    "schema_observations": []
+  },
+  "package": {
+    "backend": "backend.kernel.identity",
+    "frontend_entry": null,
+    "public_api": "backend.kernel.identity.public:module_is_enabled"
+  },
+  "schema_version": "bizhub.runtime-module-manifest.v1",
+  "source": {
+    "commit": "d4588ce03b88f689dcf3d7f3027613616230414d",
+    "kind": "kernel"
+  },
+  "surfaces": {
+    "actions": [],
+    "execution_entrypoints": [
+      {
+        "kind": "read_only_projection",
+        "ref": "scripts/audit_tencent_api_read_compat.py:main",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/components/settings/AccountPasswordPanel.vue:AccountPasswordPanel",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "frontend/src/erpnext/accounts.ts:readOwnAccount",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "access": "read_only",
+        "gate_required": false,
+        "kind": "read_only_projection",
+        "ref": "frontend/src/components/settings/OwnPasswordForm.vue:OwnPasswordForm"
+      },
+      {
+        "access": "read_only",
+        "gate_required": false,
+        "kind": "read_only_projection",
+        "ref": "frontend/src/components/settings/PersonalAccountPanel.vue:PersonalAccountPanel"
+      },
+      {
+        "access": "read_only",
+        "gate_required": false,
+        "kind": "read_only_projection",
+        "ref": "frontend/src/components/settings/accountPresentation.ts:accountRoleLabel"
+      }
+    ],
+    "jobs": [],
+    "mcp_tools": [],
+    "migrations": [],
+    "routes": [
+      {
+        "method": "GET",
+        "path": "/api/auth/cost-rpc-access",
+        "surface_id": "management_api"
+      },
+      {
+        "method": "GET",
+        "path": "/api/auth/desk-access",
+        "surface_id": "management_api"
+      },
+      {
+        "method": "POST",
+        "path": "/api/auth/desktop-workspaces/resolve",
+        "surface_id": "management_api"
+      },
+      {
+        "method": "POST",
+        "path": "/api/auth/logout",
+        "surface_id": "management_api"
+      },
+      {
+        "method": "GET",
+        "path": "/api/auth/me",
+        "surface_id": "management_api"
+      }
+    ],
+    "startup_hooks": [],
+    "ui_routes": []
+  }
+}

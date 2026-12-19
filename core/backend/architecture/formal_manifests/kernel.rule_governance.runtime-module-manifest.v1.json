@@ -1,0 +1,301 @@
+{
+  "schema_version": "bizhub.runtime-module-manifest.v1",
+  "module_id": "kernel.rule_governance",
+  "module_version": "0.9.0-rg9d",
+  "source": {
+    "kind": "kernel",
+    "commit": "31fa76339d09c40c45598e65f35aaaeb42e75d41"
+  },
+  "package": {
+    "backend": "backend.kernel.rule_governance",
+    "public_api": "backend.kernel.rule_governance.public:plan_rule_change",
+    "frontend_entry": null
+  },
+  "dependencies": [
+    "kernel.profile_registry",
+    "kernel.runtime"
+  ],
+  "capabilities": {
+    "provides": [
+      "architecture.rule-governance"
+    ],
+    "requires": [
+      "kernel.profile-registry"
+    ]
+  },
+  "surfaces": {
+    "routes": [],
+    "ui_routes": [],
+    "jobs": [],
+    "execution_entrypoints": [
+      {
+        "kind": "read_only_projection",
+        "ref": "backend.modules.platform.agent_interface.bizhub_mcp_service:BizhubMcpService._tool_architecture_plan_rule_change",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "repository_guard",
+        "ref": "scripts.architecture.check_rule_change_placement:main",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "repository_generator",
+        "ref": "scripts.architecture.generate_rule_governance_indexes:main",
+        "access": "mutating",
+        "gate_required": false
+      },
+      {
+        "kind": "repository_generator",
+        "ref": "scripts.architecture.generate_cp1b_runtime_registry:main",
+        "access": "mutating",
+        "gate_required": false
+      },
+      {
+        "kind": "repository_generator",
+        "ref": "scripts.architecture.generate_cp1c_generic_kernel:main",
+        "access": "mutating",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "scripts.architecture.plan_rule_change:main",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "repository_guard",
+        "ref": "scripts.registry.script_registry:main",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "repository_guard",
+        "ref": "scripts.tool:main",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "repository_guard",
+        "ref": "scripts.audit_business_agent_decision_authority:main",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "repository_generator",
+        "ref": "scripts.build_script_index:main",
+        "access": "mutating",
+        "gate_required": false
+      },
+      {
+        "kind": "repository_guard",
+        "ref": "scripts/submit_guardrails.ps1:ProfileReleaseStage",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "repository_guard",
+        "ref": ".github/workflows/ci.yml:repository",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "repository_guard",
+        "ref": "./.pre-commit-config.yaml:hooks",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "repository_guard",
+        "ref": "CURRENT_RULES.md:release_flow",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "repository_guard",
+        "ref": "scripts/dev_guardrails.ps1:main",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "scripts.plan_change_checks:main",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "repository_guard",
+        "ref": "scripts.audits.check_documentation_history_snapshots:main",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "repository_guard",
+        "ref": ".codex-plugin/plugin.json:bizhub-ops",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "repository_guard",
+        "ref": "hooks/hooks.json:hooks",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "repository_guard",
+        "ref": "scripts.prepare_bizhub_worktree:main",
+        "access": "mutating",
+        "gate_required": false
+      },
+      {
+        "kind": "repository_guard",
+        "ref": "scripts.codex_task_runner:task_pytest",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "repository_guard",
+        "ref": "scripts.check_shell_one_liners:main",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "repository_guard",
+        "ref": "scripts/lint_powershell.ps1:main",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "repository_guard",
+        "ref": "scripts.lib.common:existing_files",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "repository_guard",
+        "ref": "scripts/lib/worktree_environment.ps1:Initialize-BizhubWorktreeEnvironment",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "repository_guard",
+        "ref": "frontend/vite.config.ts:test_workspace",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "repository_guard",
+        "ref": "frontend/tsconfig.app.json:test_workspace",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "repository_guard",
+        "ref": "frontend/tsconfig.node.json:test_workspace",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "repository_guard",
+        "ref": "frontend/package.json:test_workspace",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "scripts/architecture/audit_cp1a_system_map.py:model_source_index",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "backend/kernel/rule_governance/__init__.py:plan_rule_change",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "read_only_projection",
+        "ref": "backend/kernel/rule_governance/module_manifest_service.py:check_module_manifest_drift",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "repository_generator",
+        "ref": "scripts.architecture.register_surface:main",
+        "access": "mutating",
+        "gate_required": false
+      },
+      {
+        "kind": "repository_generator",
+        "ref": "scripts.build_changelog_index:main",
+        "access": "mutating",
+        "gate_required": false
+      },
+      {
+        "kind": "repository_generator",
+        "ref": "scripts.build_install_parts:main",
+        "access": "mutating",
+        "gate_required": false
+      },
+      {
+        "kind": "repository_guard",
+        "ref": "deploy/install-parts/parts.json:parts",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "repository_generator",
+        "ref": "scripts.architecture.rebase_regenerated:main",
+        "access": "mutating",
+        "gate_required": false
+      },
+      {
+        "kind": "repository_generator",
+        "ref": "scripts.regenerate_governance:main",
+        "access": "mutating",
+        "gate_required": false
+      },
+      {
+        "kind": "repository_guard",
+        "ref": "backend.architecture.module_dependencies:main",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "repository_guard",
+        "ref": "backend.architecture.document_ledger_guard:check_document_ledger_guards",
+        "access": "read_only",
+        "gate_required": false
+      },
+      {
+        "kind": "repository_guard",
+        "ref": "packaging/generic.allowlist.json:generic_artifact_allowlist",
+        "access": "read_only",
+        "gate_required": false
+      }
+    ],
+    "mcp_tools": [
+      {
+        "tool_id": "architecture_plan_rule_change",
+        "entrypoint": "backend.modules.platform.agent_interface.bizhub_mcp_service:BizhubMcpService._tool_architecture_plan_rule_change",
+        "read_only": true,
+        "agent_surfaces": [
+          "dev"
+        ],
+        "live_readonly": true,
+        "duty_desk": {}
+      }
+    ],
+    "actions": [],
+    "migrations": []
+  },
+  "ownership": {
+    "record_types": [],
+    "tables": []
+  },
+  "activation": {
+    "mode": "build-time",
+    "retains_existing_data_when_disabled": true
+  }
+}

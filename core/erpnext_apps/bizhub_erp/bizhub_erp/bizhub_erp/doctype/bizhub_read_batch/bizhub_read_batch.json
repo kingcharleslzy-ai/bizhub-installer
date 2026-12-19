@@ -1,0 +1,248 @@
+{
+ "doctype": "DocType",
+ "name": "BizHub Read Batch",
+ "module": "BizHub ERP",
+ "engine": "InnoDB",
+ "field_order": [
+  "execution_key",
+  "cluster_id",
+  "agent_name",
+  "business_date",
+  "status",
+  "next_retry_at",
+  "lease_expires_at",
+  "claim_token",
+  "claim_generation",
+  "attempt_count",
+  "model_call_count",
+  "retryable",
+  "failure_category",
+  "error_fingerprint",
+  "last_error",
+  "source_scope",
+  "runtime_version",
+  "runtime_fingerprint",
+  "inference_fingerprint",
+  "visual_fingerprint",
+  "deterministic_fingerprint",
+  "code_version",
+  "manifest_hash",
+  "manifest_json",
+  "coverage_json",
+  "result_json",
+  "expected_source_count",
+  "expected_part_count",
+  "processed_source_count",
+  "processed_part_count",
+  "started_at",
+  "completed_at",
+  "members"
+ ],
+ "fields": [
+  {
+   "fieldname": "execution_key",
+   "label": "执行号",
+   "fieldtype": "Data",
+   "reqd": 1,
+   "unique": 1
+  },
+  {
+   "fieldname": "cluster_id",
+   "label": "分组号",
+   "fieldtype": "Data",
+   "search_index": 1,
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "agent_name",
+   "label": "读单助手",
+   "fieldtype": "Data",
+   "reqd": 1,
+   "search_index": 1,
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "business_date",
+   "label": "业务日",
+   "fieldtype": "Data",
+   "search_index": 1,
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "status",
+   "label": "状态",
+   "fieldtype": "Select",
+   "options": "pending\nrunning\nretry_pending\nawaiting_owner_apply\npromotion_running\nreview_pending\ncompleted\ncompleted_with_quarantine\nquarantined\npromotion_quarantined\nsuperseded",
+   "reqd": 1,
+   "search_index": 1,
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "next_retry_at",
+   "label": "下次重试时刻",
+   "fieldtype": "Datetime",
+   "search_index": 1
+  },
+  {
+   "fieldname": "lease_expires_at",
+   "label": "租约到期",
+   "fieldtype": "Datetime"
+  },
+  {
+   "fieldname": "claim_token",
+   "label": "领活凭据",
+   "fieldtype": "Data"
+  },
+  {
+   "fieldname": "claim_generation",
+   "label": "领活代次",
+   "fieldtype": "Int"
+  },
+  {
+   "fieldname": "attempt_count",
+   "label": "尝试次数",
+   "fieldtype": "Int"
+  },
+  {
+   "fieldname": "model_call_count",
+   "label": "模型调用次数",
+   "fieldtype": "Int"
+  },
+  {
+   "fieldname": "retryable",
+   "label": "可重试",
+   "fieldtype": "Check",
+   "default": "1"
+  },
+  {
+   "fieldname": "failure_category",
+   "label": "失败种类",
+   "fieldtype": "Data"
+  },
+  {
+   "fieldname": "error_fingerprint",
+   "label": "出错指纹",
+   "fieldtype": "Data"
+  },
+  {
+   "fieldname": "last_error",
+   "label": "最后出错",
+   "fieldtype": "Long Text"
+  },
+  {
+   "fieldname": "source_scope",
+   "label": "来源范围",
+   "fieldtype": "Long Text"
+  },
+  {
+   "fieldname": "runtime_version",
+   "label": "运行版本",
+   "fieldtype": "Data"
+  },
+  {
+   "fieldname": "runtime_fingerprint",
+   "label": "运行指纹",
+   "fieldtype": "Data"
+  },
+  {
+   "fieldname": "inference_fingerprint",
+   "label": "推理指纹",
+   "fieldtype": "Data"
+  },
+  {
+   "fieldname": "visual_fingerprint",
+   "label": "看图指纹",
+   "fieldtype": "Data"
+  },
+  {
+   "fieldname": "deterministic_fingerprint",
+   "label": "规则指纹",
+   "fieldtype": "Data"
+  },
+  {
+   "fieldname": "code_version",
+   "label": "代码版本",
+   "fieldtype": "Data"
+  },
+  {
+   "fieldname": "manifest_hash",
+   "label": "清单指纹",
+   "fieldtype": "Data",
+   "search_index": 1
+  },
+  {
+   "fieldname": "manifest_json",
+   "label": "清单",
+   "fieldtype": "Long Text"
+  },
+  {
+   "fieldname": "coverage_json",
+   "label": "覆盖",
+   "fieldtype": "Long Text"
+  },
+  {
+   "fieldname": "result_json",
+   "label": "结果",
+   "fieldtype": "Long Text"
+  },
+  {
+   "fieldname": "expected_source_count",
+   "label": "应读来源数",
+   "fieldtype": "Int"
+  },
+  {
+   "fieldname": "expected_part_count",
+   "label": "应读部分数",
+   "fieldtype": "Int"
+  },
+  {
+   "fieldname": "processed_source_count",
+   "label": "已读来源数",
+   "fieldtype": "Int"
+  },
+  {
+   "fieldname": "processed_part_count",
+   "label": "已读部分数",
+   "fieldtype": "Int"
+  },
+  {
+   "fieldname": "started_at",
+   "label": "开始时刻",
+   "fieldtype": "Datetime"
+  },
+  {
+   "fieldname": "completed_at",
+   "label": "完成时刻",
+   "fieldtype": "Datetime"
+  },
+  {
+   "fieldname": "members",
+   "label": "成员",
+   "fieldtype": "Table",
+   "options": "BizHub Read Batch Member"
+  }
+ ],
+ "permissions": [
+  {
+   "role": "System Manager",
+   "read": 1,
+   "report": 1,
+   "write": 1,
+   "create": 1,
+   "delete": 1
+  },
+  {
+   "role": "BizHub Ledger Writer",
+   "read": 1,
+   "report": 1,
+   "write": 1,
+   "create": 1,
+   "delete": 1
+  }
+ ],
+ "track_changes": 0,
+ "autoname": "autoincrement",
+ "sort_field": "creation",
+ "sort_order": "DESC",
+ "description": "读单程序给自己记的批次账（原后台小库 business_agent_source_clusters 及成员）。自带组件做不到的一点：要按“状态＋下次重试时刻＋租约到期”挑活、领活租约、执行号唯一，自带的评论、附件、待办都没有这些。"
+}

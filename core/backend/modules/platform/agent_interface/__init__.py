@@ -1,0 +1,1 @@
+"""Agent-neutral interface module."""

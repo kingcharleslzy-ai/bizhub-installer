@@ -1,0 +1,60 @@
+{
+  "activation": {
+    "disabled_error_code": "platform_module_disabled",
+    "mode": "build-time",
+    "retains_existing_data_when_disabled": true
+  },
+  "capabilities": {
+    "provides": [
+      "platform.notification.read",
+      "platform.notification.composition"
+    ],
+    "requires": [
+      "kernel.profile-registry"
+    ]
+  },
+  "dependencies": [
+    "kernel.runtime",
+    "kernel.identity"
+  ],
+  "implementation_dependencies": [],
+  "metrics": [],
+  "module_id": "platform.notification",
+  "module_version": "0.1.3-rg2",
+  "ownership": {
+    "models": [],
+    "record_types": [],
+    "tables": [
+      {
+        "mode": "delegated_writer",
+        "owner_ref": "platform.notification:existing-platform-owner",
+        "table": "pwa_push_deliveries"
+      },
+      {
+        "mode": "delegated_writer",
+        "owner_ref": "platform.notification:existing-platform-owner",
+        "table": "pwa_push_subscriptions"
+      }
+    ]
+  },
+  "package": {
+    "backend": "backend.modules.platform.notification",
+    "frontend_entry": null,
+    "public_api": "backend.modules.platform.notification.public:module_is_enabled"
+  },
+  "schema_version": "bizhub.runtime-module-manifest.v1",
+  "source": {
+    "commit": "b8d33dc7902124592cdda3bc59be2ac585455aff",
+    "kind": "generic"
+  },
+  "surfaces": {
+    "actions": [],
+    "execution_entrypoints": [],
+    "jobs": [],
+    "mcp_tools": [],
+    "migrations": [],
+    "routes": [],
+    "startup_hooks": [],
+    "ui_routes": []
+  }
+}

@@ -1,0 +1,51 @@
+# BizHub 的 ERPNext 镜像：官方镜像上只加一层扩展包（结构定义、报表、读写方法，不带数据，也不带页面：
+# 页面只有桌面版一套，在 frontend/，不由 ERPNext 提供）。
+# 在构建机上构建，生产机只拉镜像、不构建。构建范围是仓库根，但只放进通用扩展包（见同目录 Containerfile.dockerignore）。
+# 镜像是公开的，企业私有的登记不进镜像，部署时由私有层注入站点配置 bizhub_profile_pack。
+#
+# 分两段（所有者 11-30“改，交运维”：平时换镜像只拉扩展包那一小层）：
+# - 底座 base＝官方 frappe/erpnext（按摘要钉死，不认版本标签：官方会用同一版本号重推）＋人事扩展 hrms。只在升 ERPNext/hrms
+#   版本或官方同号重推时构建一次：手动触发 ERPNext image 选“构建底座”，推到同一个公开镜像库的 base-<提交号> 标签，
+#   再把推出来的摘要写进下面 BIZHUB_BASE_IMAGE。只含官方代码，不含我们的东西。
+# - 日常镜像只增加通用扩展包。
+ARG ERPNEXT_IMAGE=frappe/erpnext:v16.64.0@sha256:0651fe4d4702173f43cf45a0ce486a8058089f805f074d83bf9003d4c43af31c
+ARG BIZHUB_BASE_IMAGE=ghcr.io/kingcharleslzy-ai/bizhub-erp:base-3f87438232edf262c2bb65fea116e6dd5e704bb3@sha256:502a9744e9bfb6ecd00804d8661839073066d7137ae498b15d0018e108b74584
+
+FROM ${ERPNEXT_IMAGE} AS base
+# 中文字体（第三期：中文打印格式出 PDF 时不出方块字）：官方镜像不带中日韩字体，PDF 引擎按系统字体库找字，
+# 装 Debian 自带的 Noto CJK 一包即可；只装它本身、清掉包索引，不带推荐包。
+# DEBIAN_MIRROR 空着就用官方源；构建机给了就换成那个镜像站并直连（12-18 实测本仓构建机上官方源直连 2.6KB/s、
+# 走代理 502，换镜像站 17MB/s，第一次构建卡在这一包上一个多小时）。
+ARG DEBIAN_MIRROR=
+USER root
+RUN if [ -n "${DEBIAN_MIRROR}" ]; then \
+        sed -i "s#http://deb.debian.org/#${DEBIAN_MIRROR}/#g" /etc/apt/sources.list.d/debian.sources; \
+        unset http_proxy https_proxy HTTP_PROXY HTTPS_PROXY; \
+    fi \
+    && apt-get update \
+    && apt-get install --no-install-recommends -y fonts-noto-cjk \
+    && rm -rf /var/lib/apt/lists/*
+USER frappe
+WORKDIR /home/frappe/frappe-bench
+# 官方人事扩展 Frappe HR（考勤等）：钉住和 frappe/erpnext 16.6x 相配的发布版。镜像只带代码，
+# 站点要 install-app hrms 才启用。先照 bench get-app 的做法按锁装它的前端依赖；
+# 先建 assets/hrms → public 的链接再打包（dist 经链接写进 public，和其他应用同样放法）；
+# sites/assets 构建时不存在，临时链到 ../assets 打包完再删；打包好的在 hrms/public，运行时不用 node_modules，删掉。
+ARG HRMS_VERSION=v16.61.0
+RUN git clone --depth 1 --recurse-submodules --shallow-submodules --branch ${HRMS_VERSION} https://github.com/frappe/hrms apps/hrms \
+    && ./env/bin/pip install --no-cache-dir -e apps/hrms \
+    && (cd apps/hrms && yarn install --frozen-lockfile --non-interactive) \
+    && ln -sfn /home/frappe/frappe-bench/apps/hrms/hrms/public assets/hrms \
+    && ln -sfn ../assets sites/assets \
+    && bench build --app hrms \
+    && rm sites/assets \
+    && find apps/hrms -name node_modules -type d -prune -exec rm -rf {} +
+
+FROM ${BIZHUB_BASE_IMAGE}
+USER frappe
+WORKDIR /home/frappe/frappe-bench
+COPY --chown=frappe:frappe erpnext_apps/bizhub_erp apps/bizhub_erp
+# 官方镜像的静态文件放在 /home/frappe/frappe-bench/assets（启动时链到 sites/assets），每个应用一条链接指到它的 public；
+# 跟 bench build 给 frappe、erpnext 建的一样，/assets/bizhub_erp/ 就跟着镜像走。
+RUN ./env/bin/pip install --no-cache-dir --no-deps -e apps/bizhub_erp \
+    && ln -sfn /home/frappe/frappe-bench/apps/bizhub_erp/bizhub_erp/public assets/bizhub_erp
