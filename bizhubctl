@@ -71,9 +71,9 @@ WORKERS = ("channel_intake", "cloud_duty_desk", "collector", "duty_board_service
 STARTABLE_WORKERS = ("channel_intake", "cloud_duty_desk", "collector", "generic_reader", "health")
 INGRESS_ROLES = ("collector",)
 PUBLIC_REPOSITORY = "kingcharleslzy-ai/bizhub-bos"
-# The reviewed manifest bytes (including the private build workflow, run,
-# attempt and SHA), pinned together with the three public image pins.
-REVIEWED_MANIFEST_SHA256 = "79070b3dd0f54f6e1c76c6e8c8f99716739c350615dfc0b924c9a435c33fc8b3"
+# The reviewed manifest bytes (including this repository's public image workflow,
+# run, attempt and SHA), pinned together with the three public image pins.
+REVIEWED_MANIFEST_SHA256 = "8e67bec130269a7e16896840c33ecc9e80c3e13236495cba829e8315937cb1ba"
 CLOUD_DUTY_TRACKS = ("off", "agno_api")
 MODEL_KEYS = ("DEEPSEEK_API_KEY", "KIMI_CODE_API_KEY", "DASHSCOPE_API_KEY", "SUPERVISOR_CLIPROXY_API_KEY")
 MODEL_ENV_VARS = (*MODEL_KEYS, "KIMI_CODE_BASE_URL", "SUPERVISOR_CLIPROXY_BASE_URL", "BIZHUB_AGENT_MODEL", "BIZHUB_AGENT_VISUAL_MODEL")
@@ -110,15 +110,15 @@ REQUIRED_SERVICES = (
 
 # Pinned immutable public container images (updated together with install/bootstrap.yaml).
 PINNED_IMAGES: dict[str, str] = {
-    "erp": "ghcr.io/kingcharleslzy-ai/bizhub-erp@sha256:6b244cb85cceee68f5d6e8fa397d27fc50ef21ff34fd5b0e4e6f274a6a188c43",
-    "runtime": "ghcr.io/kingcharleslzy-ai/bizhub-generic-runtime@sha256:8cd531074ebb90f5b1bfd4399b55d65f193ef40449b923304565eb7898514e5b",
-    "edge": "ghcr.io/kingcharleslzy-ai/bizhub-generic-edge@sha256:981a97fa63d6f0b5d9f10c51419660573d604082a0b3221ee3228b78267078d8",
+    "erp": "ghcr.io/kingcharleslzy-ai/bizhub-erp@sha256:fcdb52e3f7c5b2c03e790071c630ee08893a89b5f2ea166c5808568736eabd3c",
+    "runtime": "ghcr.io/kingcharleslzy-ai/bizhub-generic-runtime@sha256:d1083a27e4e18b6a0f3f42ed9c03476b2a0d6170f7fe64bf3b0a0d46a9dcb852",
+    "edge": "ghcr.io/kingcharleslzy-ai/bizhub-generic-edge@sha256:d4c3cea6256291644cc7ab4f377948ed1e4dd15cdfbe9ea226cd872d309dac02",
     "mariadb": "mariadb:11.8@sha256:f9c8e1499321d4fef75cd16828bfa6e64a108710ab50c27a27e27812f22afc24",
     "redis": "redis:6.2-alpine@sha256:3f9c6e23ed6bea3b41d0ef709fc164c1a0b7c00d5a21a60e0e9c33ada5496881",
 }
 # Registry releases pull every image by digest; archive bundles stay empty.
 IMAGE_BUNDLES: dict[str, dict[str, str]] = {}
-CORE_SOURCE_COMMIT = "5f35bf8674112d143c0c28000ebc2546657309e7"
+CORE_SOURCE_COMMIT = "ab3337d6450fb02b400f0a968098d8fcc78f0eeb"
 # Registry-transport manifests may only name these repositories, each pinned by
 # "@" plus the manifest's own OCI digest; never a tag or another repository.
 REGISTRY_REPOSITORIES = {
